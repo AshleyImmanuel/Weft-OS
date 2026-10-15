@@ -10,6 +10,7 @@ set(KERNEL_C_FLAGS
     -ffreestanding
     -mno-red-zone
     -fno-stack-protector
+    -mno-stack-arg-probe
     -fno-pie
     -m64
     -O2
@@ -93,6 +94,11 @@ set(ZEFITE_SYSCALL_SOURCES
     kernel/arch/x86_64/boundary.c
 )
 
+# Filesystem subsystem
+set(ZEFITE_FS_SOURCES
+    kernel/fs/ext2.c
+)
+
 # Composite kernel runtime bundle for process / syscall / integration tests
 set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_LIB_SOURCES}
@@ -100,6 +106,7 @@ set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_MM_SOURCES}
     ${ZEFITE_SCHED_SOURCES}
     ${ZEFITE_SYSCALL_SOURCES}
+    ${ZEFITE_FS_SOURCES}
 )
 
 # Complete Kernel Target Sources
@@ -426,6 +433,20 @@ add_executable(unit_tests_fs_decision
 target_include_directories(unit_tests_fs_decision PRIVATE kernel/include)
 target_compile_definitions(unit_tests_fs_decision PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_fs_decision COMMAND unit_tests_fs_decision)
+
+add_executable(unit_tests_ext2_read
+    tests/unit/test_ext2_read.c
+    kernel/fs/ext2.c
+    kernel/core/bcache.c
+    kernel/drivers/vblk.c
+    kernel/core/device.c
+    kernel/core/sync.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_ext2_read PRIVATE kernel/include)
+target_compile_definitions(unit_tests_ext2_read PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_ext2_read COMMAND unit_tests_ext2_read)
+
 
 
 

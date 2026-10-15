@@ -127,4 +127,28 @@ typedef struct __attribute__((packed)) ext2_dir_entry {
     char     name[EXT2_NAME_MAX];     /* Variable length name (padded to 4 bytes) */
 } ext2_dir_entry_t;
 
+#define EXT2_MAX_GROUP_DESCS 64
+
+/* In-Memory ext2 Filesystem Instance */
+typedef struct ext2_fs {
+    device_t* dev;
+    ext2_superblock_t sb;
+    ext2_group_desc_t group_desc[EXT2_MAX_GROUP_DESCS];
+    uint32_t block_size;
+    uint32_t block_groups_count;
+    uint32_t inodes_per_block;
+    uint32_t sectors_per_block;
+    bool is_mounted;
+} ext2_fs_t;
+
+/* ext2 Lifecycle and Read Operations */
+int ext2_mount(device_t* dev, ext2_fs_t* fs);
+int ext2_unmount(ext2_fs_t* fs);
+int ext2_read_inode(ext2_fs_t* fs, uint32_t inode_num, ext2_inode_t* out_inode);
+int ext2_bmap(ext2_fs_t* fs, const ext2_inode_t* inode, uint32_t logical_block, uint32_t* out_physical_block);
+int ext2_read_file(ext2_fs_t* fs, const ext2_inode_t* inode, uint64_t offset, void* buf, size_t count, size_t* bytes_read);
+int ext2_lookup(ext2_fs_t* fs, const ext2_inode_t* dir_inode, const char* name, uint32_t* out_inode_num);
+int ext2_resolve_path(ext2_fs_t* fs, const char* path, ext2_inode_t* out_inode, uint32_t* out_inode_num);
+
 #endif /* ZEFITE_FS_EXT2_H */
+
