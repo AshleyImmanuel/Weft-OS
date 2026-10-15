@@ -100,6 +100,7 @@ Zefite OS adheres to the negative `errno` convention:
 | `40` | `SYS_channel_create` | `0` | Creates a bidirectional IPC message channel. |
 | `41` | `SYS_channel_send` | `3` (`handle_t ch`, `const void *msg`, `uint32_t flags`) | Sends bounded message over IPC channel. |
 | `42` | `SYS_channel_recv` | `3` (`handle_t ch`, `void *msg_buf`, `uint64_t timeout`) | Receives message from IPC channel. |
+| `45` | `SYS_service_ctrl` | `3` (`uint32_t op`, `service_id_t id`, `void *arg`) | Service supervisor lifecycle management. |
 | `50` | `SYS_sysinfo`| `1` (`struct sysinfo *info`) | Populates system memory and scheduling statistics. |
 | `51` | `SYS_time` | `0` | Returns monotonic system uptime in milliseconds. |
 
