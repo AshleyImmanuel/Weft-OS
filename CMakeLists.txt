@@ -32,6 +32,7 @@ set(KERNEL_SOURCES
     kernel/arch/x86_64/pic.c
     kernel/core/bootinfo.c
     kernel/core/irq.c
+    kernel/core/mmap.c
     kernel/drivers/serial.c
     kernel/kernel_main.c
     kernel/lib/kstring.c
@@ -89,6 +90,14 @@ add_executable(unit_tests_irq
 )
 target_include_directories(unit_tests_irq PRIVATE kernel/include)
 add_test(NAME unit_tests_irq COMMAND unit_tests_irq)
+
+add_executable(unit_tests_mmap
+    tests/unit/test_mmap.c
+    kernel/core/mmap.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_mmap PRIVATE kernel/include)
+add_test(NAME unit_tests_mmap COMMAND unit_tests_mmap)
 
 
 

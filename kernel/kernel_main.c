@@ -6,6 +6,7 @@
 #include "zefite/arch/x86_64/cpu.h"
 #include "zefite/arch/x86_64/pic.h"
 #include "zefite/irq.h"
+#include "zefite/mm/mmap.h"
 
 static void vga_puts(const char *msg) {
     volatile uint16_t *vga = (volatile uint16_t *)0xb8000;
@@ -47,9 +48,20 @@ void kernel_main(struct zefite_boot_info *info) {
         int valid = bootinfo_validate(info);
         if (valid == BOOTINFO_OK) {
             uint64_t usable = bootinfo_get_usable_memory(info);
-            serial_puts("Boot Info Validated. Usable RAM bytes: ");
+            serial_puts("Boot Info Validated. Raw usable bytes: ");
             serial_put_hex(usable);
             serial_puts("\n");
+
+            extern char __kernel_start[];
+            extern char __kernel_end[];
+            int mmap_rc = mmap_parse(info, (uint64_t)&__kernel_start, (uint64_t)&__kernel_end);
+            if (mmap_rc == MMAP_OK) {
+                mmap_dump_summary();
+            } else {
+                serial_puts("[MMAP] Error parsing memory map: ");
+                serial_put_hex((uint64_t)mmap_rc);
+                serial_puts("\n");
+            }
         } else {
             serial_puts("Boot Info Invalid, code: ");
             serial_put_hex((uint64_t)valid);

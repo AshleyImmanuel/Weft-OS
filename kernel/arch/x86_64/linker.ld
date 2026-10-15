@@ -6,6 +6,7 @@ SECTIONS
 {
     /* Base memory address: 1 MiB physical load address */
     . = 0x100000;
+    __kernel_start = .;
 
     .text ALIGN(4K) :
     {
@@ -29,6 +30,7 @@ SECTIONS
         *(.bss*)
         *(COMMON)
     }
+    __kernel_end = .;
 
     /DISCARD/ :
     {
