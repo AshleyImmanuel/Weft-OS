@@ -27,6 +27,7 @@ set(KERNEL_SOURCES
     kernel/arch/x86_64/boot.asm
     kernel/drivers/serial.c
     kernel/kernel_main.c
+    kernel/lib/kstring.c
 )
 
 add_executable(zefite_kernel ${KERNEL_SOURCES})
@@ -51,3 +52,11 @@ add_custom_command(TARGET zefite_kernel POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:zefite_kernel> ${CMAKE_BINARY_DIR}/zefite_kernel.bin
     COMMENT "Generating raw kernel binary zefite_kernel.bin"
 )
+
+# Host-executable unit tests (Tier 1)
+add_executable(unit_tests_kstring
+    tests/unit/test_kstring.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_kstring PRIVATE kernel/include)
+
