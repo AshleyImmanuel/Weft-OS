@@ -7,6 +7,7 @@
 #include "zefite/arch/x86_64/pic.h"
 #include "zefite/irq.h"
 #include "zefite/mm/mmap.h"
+#include "zefite/mm/pmm.h"
 
 static void vga_puts(const char *msg) {
     volatile uint16_t *vga = (volatile uint16_t *)0xb8000;
@@ -57,6 +58,19 @@ void kernel_main(struct zefite_boot_info *info) {
             int mmap_rc = mmap_parse(info, (uint64_t)&__kernel_start, (uint64_t)&__kernel_end);
             if (mmap_rc == MMAP_OK) {
                 mmap_dump_summary();
+
+                /* Initialize Physical Page Allocator */
+                int pmm_rc = pmm_init_from_mmap();
+                if (pmm_rc == 0) {
+                    uint64_t test_frame = pmm_alloc_frame();
+                    if (test_frame != PMM_FRAME_INVALID) {
+                        serial_puts("[PMM] Verified frame allocation at: ");
+                        serial_put_hex(test_frame);
+                        serial_puts("\n");
+                        pmm_free_frame(test_frame);
+                        serial_puts("[PMM] Verified frame release OK\n");
+                    }
+                }
             } else {
                 serial_puts("[MMAP] Error parsing memory map: ");
                 serial_put_hex((uint64_t)mmap_rc);

@@ -33,6 +33,7 @@ set(KERNEL_SOURCES
     kernel/core/bootinfo.c
     kernel/core/irq.c
     kernel/core/mmap.c
+    kernel/core/pmm.c
     kernel/drivers/serial.c
     kernel/kernel_main.c
     kernel/lib/kstring.c
@@ -98,6 +99,15 @@ add_executable(unit_tests_mmap
 )
 target_include_directories(unit_tests_mmap PRIVATE kernel/include)
 add_test(NAME unit_tests_mmap COMMAND unit_tests_mmap)
+
+add_executable(unit_tests_pmm
+    tests/unit/test_pmm.c
+    kernel/core/pmm.c
+    kernel/core/mmap.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_pmm PRIVATE kernel/include)
+add_test(NAME unit_tests_pmm COMMAND unit_tests_pmm)
 
 
 
