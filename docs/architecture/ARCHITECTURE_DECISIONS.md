@@ -35,11 +35,20 @@ Moving any user-space service into kernel space requires an approved Architectur
 | **Initial Platform Target** | DECIDED | x86-64 PC in QEMU | Universal developer availability; ARM64 evaluated only after x86-64 stabilization. |
 | **Clean Install Ceiling** | DECIDED | <= 30 GB standard install | Strict size budgeting to maintain portable, lean, and deterministic footprint. |
 | **Product Mode Strategy** | DECIDED | General Purpose default + optional Cybersecurity pack | Single shared base OS; no dual-kernel or divergent installations. |
-| **Kernel Languages** | PROPOSED | C (C17/C23) + NASM assembly routines | Mature toolchain (GCC 16.2), predictable ABI, zero hidden runtime bloat. Rust evaluated for isolated drivers later. |
+| **Kernel Languages** | DECIDED | C (C17) + NASM 64-bit Assembly | Industry standard (Windows NT, Linux, macOS/XNU). Zero runtime overhead, predictable ABI, deterministic freestanding execution. |
+| **Userland & Drivers** | DECIDED | Polyglot (C, C++, Rust, Zig, Go) | Industry standards used by top tech companies: C/Rust for drivers & security; C++ for compositor & graphics; Go/Zig/Rust for services & daemons. |
 | **Boot Protocol** | PROPOSED | Multiboot2 / UEFI handoff | Validated via research in Phase Z04 and frozen via ADR in Z05. Custom bootloader is an out-of-scope non-goal. |
 | **Build System** | PROPOSED | CMake + Ninja | Cross-platform, deterministic, already verified on host (CMake 4.4, Ninja 1.13). |
 | **IPC Transport** | PROPOSED | Synchronous capability-checked message passing with shared memory channels | Balances isolation security with data transfer throughput. |
 | **Graphics & UI Framework**| RESEARCH | Framebuffer-backed compositor prototype | Evaluated in Phase G-series; decoupled from underlying system services. |
+
+### 2.1 Language Strategy Across Architectural Layers
+Weft OS adopts an industry-standard, tier-appropriate language strategy aligned with the engineering practices of leading systems companies (Microsoft, Google, Apple, Linux Foundation):
+1. **Core Kernel (Zefite)**: Freestanding C17 and 64-bit NASM assembly. Provides universal C ABI contracts, zero runtime overhead, direct hardware control, and deterministic execution.
+2. **Device Drivers & High-Assurance Subsystems**: C and Rust for memory safety, concurrency guarantees, and isolated driver execution.
+3. **Compositor, Graphics & Multimedia**: C++ (C++20/C++23) and Rust for high-throughput frame composition, Wayland protocol processing, hardware acceleration, and font rasterization.
+4. **System Daemons, Services & Package Management**: Go, Rust, and Zig for networking daemons, package management, CLI utilities, and developer tooling.
+5. **Tooling, Testing & Build Automation**: Python 3.12+ and PowerShell for test harnesses, build orchestration, and distribution packaging.
 
 ---
 
