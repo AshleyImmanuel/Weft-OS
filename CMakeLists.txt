@@ -45,6 +45,7 @@ set(KERNEL_SOURCES
     kernel/core/sync.c
     kernel/core/thread.c
     kernel/core/sched.c
+    kernel/core/aspace.c
     kernel/core/uaccess.c
     kernel/core/syscall.c
     kernel/core/panic.c
@@ -282,5 +283,20 @@ add_executable(unit_tests_syscall_dispatch
 target_include_directories(unit_tests_syscall_dispatch PRIVATE kernel/include)
 target_compile_definitions(unit_tests_syscall_dispatch PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_syscall_dispatch COMMAND unit_tests_syscall_dispatch)
+
+add_executable(unit_tests_aspace
+    tests/unit/test_aspace.c
+    kernel/core/aspace.c
+    kernel/core/vmm.c
+    kernel/core/pmm.c
+    kernel/core/mmap.c
+    kernel/core/sync.c
+    kernel/core/heap.c
+    kernel/arch/x86_64/boundary.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_aspace PRIVATE kernel/include)
+target_compile_definitions(unit_tests_aspace PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_aspace COMMAND unit_tests_aspace)
 
 

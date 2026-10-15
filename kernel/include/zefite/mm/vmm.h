@@ -29,10 +29,17 @@
 #define VMM_PAGE_OFFSET(v)     ((v) & 0xFFFULL)
 
 /* System Constants */
-#define VMM_KERNEL_IDENTITY_MAP_SIZE 0x1000000ULL /* 16 MiB early identity map */
+#if defined(ZEFITE_HOST_TEST)
+#define VMM_KERNEL_IDENTITY_MAP_SIZE 0x80000ULL   /* 512 KiB early map in host test harness */
+#else
+#define VMM_KERNEL_IDENTITY_MAP_SIZE 0x1000000ULL /* 16 MiB early identity map on target */
+#endif
 #define VMM_TLB_FLUSH_THRESHOLD       32
 #define VMM_ENTRIES_PER_TABLE         512
 #define VMM_DIRECT_MAP_BASE           0xFFFF800000000000ULL
+#define VMM_USER_PML4_ENTRIES         256
+#define VMM_KERNEL_PML4_START         256
+#define VMM_KERNEL_PML4_ENTRIES       256
 
 /* Status Return Codes */
 #define VMM_OK                   0
@@ -109,5 +116,12 @@ int vmm_unmap_range(page_table_t *pml4, uint64_t virt_addr, size_t size);
 uint64_t vmm_virt_to_phys(const page_table_t *pml4, uint64_t virt_addr);
 int vmm_set_permissions(page_table_t *pml4, uint64_t virt_addr, uint64_t flags);
 void vmm_flush_tlb(void);
+
+/* User PML4 lifecycle and context switching */
+page_table_t *vmm_create_user_pml4(uint64_t *out_pml4_phys);
+int vmm_destroy_user_pml4(page_table_t *pml4, bool free_user_frames);
+uint64_t vmm_get_kernel_pml4_phys(void);
+int vmm_switch_pml4(uint64_t pml4_phys);
+uint64_t vmm_get_active_pml4(void);
 
 #endif /* ZEFITE_MM_VMM_H */

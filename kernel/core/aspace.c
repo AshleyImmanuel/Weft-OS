@@ -1,0 +1,322 @@
+#include "zefite/mm/aspace.h"
+#include "zefite/mm/heap.h"
+#include "zefite/kstring.h"
+
+static aspace_t kernel_aspace;
+static aspace_t *current_aspace = NULL;
+static spinlock_t aspace_subsys_lock = SPINLOCK_INIT;
+
+bool aspace_is_valid_user_range(uint64_t virt_addr, size_t size) {
+    if (size == 0) {
+        return (virt_addr >= ASPACE_USER_MIN_ADDR) && (virt_addr <= ASPACE_USER_MAX_ADDR);
+    }
+
+    if (virt_addr < ASPACE_USER_MIN_ADDR) {
+        return false;
+    }
+
+    uint64_t end = virt_addr + size - 1;
+    if (end < virt_addr) {
+        return false;
+    }
+
+    return (end <= ASPACE_USER_MAX_ADDR);
+}
+
+int aspace_init_subsystem(void) {
+    uint64_t flags = spinlock_irqsave(&aspace_subsys_lock);
+
+    kernel_aspace.pml4_virt = vmm_get_kernel_pml4();
+    kernel_aspace.pml4_phys = vmm_get_kernel_pml4_phys();
+    spinlock_init(&kernel_aspace.lock);
+    kernel_aspace.refcount = 1;
+    kernel_aspace.mapped_pages = 0;
+    kernel_aspace.is_kernel = true;
+
+    current_aspace = &kernel_aspace;
+
+    spinlock_irqrestore(&aspace_subsys_lock, flags);
+    return ASPACE_OK;
+}
+
+aspace_t *aspace_get_kernel(void) {
+    return &kernel_aspace;
+}
+
+aspace_t *aspace_get_current(void) {
+    return current_aspace;
+}
+
+aspace_t *aspace_create(void) {
+    aspace_t *aspace = (aspace_t *)kmalloc(sizeof(aspace_t));
+    if (!aspace) {
+        return NULL;
+    }
+
+    uint64_t pml4_phys = 0;
+    page_table_t *pml4_virt = vmm_create_user_pml4(&pml4_phys);
+    if (!pml4_virt) {
+        kfree(aspace);
+        return NULL;
+    }
+
+    aspace->pml4_phys = pml4_phys;
+    aspace->pml4_virt = pml4_virt;
+    spinlock_init(&aspace->lock);
+    aspace->refcount = 1;
+    aspace->mapped_pages = 0;
+    aspace->is_kernel = false;
+
+    return aspace;
+}
+
+void aspace_ref(aspace_t *aspace) {
+    if (!aspace) return;
+
+    uint64_t flags = spinlock_irqsave(&aspace->lock);
+    aspace->refcount++;
+    spinlock_irqrestore(&aspace->lock, flags);
+}
+
+static int aspace_switch_unlocked(aspace_t *aspace) {
+    if (!aspace) {
+        return ASPACE_ERR_NULL;
+    }
+    if (current_aspace == aspace) {
+        return ASPACE_OK;
+    }
+    int rc = vmm_switch_pml4(aspace->pml4_phys);
+    if (rc == VMM_OK) {
+        current_aspace = aspace;
+    }
+    return (rc == VMM_OK) ? ASPACE_OK : ASPACE_ERR_INVALID;
+}
+
+void aspace_unref(aspace_t *aspace) {
+    if (!aspace) return;
+
+    uint64_t flags = spinlock_irqsave(&aspace->lock);
+    aspace->refcount--;
+    bool should_destroy = (aspace->refcount <= 0 && !aspace->is_kernel);
+    spinlock_irqrestore(&aspace->lock, flags);
+
+    if (should_destroy) {
+        uint64_t subsys_flags = spinlock_irqsave(&aspace_subsys_lock);
+        if (current_aspace == aspace) {
+            aspace_switch_unlocked(&kernel_aspace);
+        }
+        spinlock_irqrestore(&aspace_subsys_lock, subsys_flags);
+
+        vmm_destroy_user_pml4(aspace->pml4_virt, true);
+        kfree(aspace);
+    }
+}
+
+int aspace_map(aspace_t *aspace, uint64_t virt_addr, uint64_t phys_addr, size_t size, uint64_t flags) {
+    if (!aspace || !aspace->pml4_virt) {
+        return ASPACE_ERR_NULL;
+    }
+    if (size == 0) {
+        return ASPACE_OK;
+    }
+
+    if (!aspace_is_valid_user_range(virt_addr, size)) {
+        return ASPACE_ERR_INVALID;
+    }
+
+    if ((virt_addr & (PAGE_SIZE - 1)) != 0 || (phys_addr & (PAGE_SIZE - 1)) != 0) {
+        return ASPACE_ERR_INVALID;
+    }
+
+    uint64_t map_flags = flags | VMM_FLAG_USER | VMM_FLAG_PRESENT;
+    size_t page_count = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+
+    uint64_t irq_flags = spinlock_irqsave(&aspace->lock);
+    int rc = vmm_map_range(aspace->pml4_virt, virt_addr, phys_addr, size, map_flags);
+    if (rc == VMM_OK) {
+        aspace->mapped_pages += page_count;
+    }
+    spinlock_irqrestore(&aspace->lock, irq_flags);
+
+    switch (rc) {
+        case VMM_OK:                  return ASPACE_OK;
+        case VMM_ERR_ALREADY_MAPPED: return ASPACE_ERR_ALREADY;
+        case VMM_ERR_OOM:             return ASPACE_ERR_OOM;
+        default:                      return ASPACE_ERR_INVALID;
+    }
+}
+
+int aspace_unmap(aspace_t *aspace, uint64_t virt_addr, size_t size, bool free_frames) {
+    if (!aspace || !aspace->pml4_virt) {
+        return ASPACE_ERR_NULL;
+    }
+    if (size == 0) {
+        return ASPACE_OK;
+    }
+
+    if (!aspace_is_valid_user_range(virt_addr, size)) {
+        return ASPACE_ERR_INVALID;
+    }
+
+    if ((virt_addr & (PAGE_SIZE - 1)) != 0) {
+        return ASPACE_ERR_INVALID;
+    }
+
+    size_t page_count = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+
+    uint64_t irq_flags = spinlock_irqsave(&aspace->lock);
+
+    if (free_frames) {
+        for (size_t i = 0; i < page_count; i++) {
+            uint64_t page_va = virt_addr + i * PAGE_SIZE;
+            uint64_t page_pa = vmm_virt_to_phys(aspace->pml4_virt, page_va);
+            if (page_pa != 0) {
+                pmm_free_frame(page_pa & VMM_FRAME_MASK);
+            }
+        }
+    }
+
+    int rc = vmm_unmap_range(aspace->pml4_virt, virt_addr, size);
+    if (aspace->mapped_pages >= page_count) {
+        aspace->mapped_pages -= page_count;
+    } else {
+        aspace->mapped_pages = 0;
+    }
+
+    spinlock_irqrestore(&aspace->lock, irq_flags);
+
+    return (rc == VMM_OK) ? ASPACE_OK : ASPACE_ERR_INVALID;
+}
+
+int aspace_alloc(aspace_t *aspace, uint64_t virt_addr, size_t size, uint64_t flags) {
+    if (!aspace || !aspace->pml4_virt) {
+        return ASPACE_ERR_NULL;
+    }
+    if (size == 0) {
+        return ASPACE_OK;
+    }
+
+    if (!aspace_is_valid_user_range(virt_addr, size)) {
+        return ASPACE_ERR_INVALID;
+    }
+
+    if ((virt_addr & (PAGE_SIZE - 1)) != 0) {
+        return ASPACE_ERR_INVALID;
+    }
+
+    size_t page_count = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+    uint64_t map_flags = flags | VMM_FLAG_USER | VMM_FLAG_PRESENT;
+
+    uint64_t irq_flags = spinlock_irqsave(&aspace->lock);
+
+    for (size_t i = 0; i < page_count; i++) {
+        uint64_t page_va = virt_addr + i * PAGE_SIZE;
+
+        if (vmm_virt_to_phys(aspace->pml4_virt, page_va) != 0) {
+            /* Roll back already mapped pages */
+            for (size_t j = 0; j < i; j++) {
+                uint64_t rollback_va = virt_addr + j * PAGE_SIZE;
+                uint64_t rollback_pa = vmm_virt_to_phys(aspace->pml4_virt, rollback_va);
+                vmm_unmap_page(aspace->pml4_virt, rollback_va);
+                if (rollback_pa != 0) {
+                    pmm_free_frame(rollback_pa & VMM_FRAME_MASK);
+                }
+            }
+            spinlock_irqrestore(&aspace->lock, irq_flags);
+            return ASPACE_ERR_ALREADY;
+        }
+
+        uint64_t frame = pmm_alloc_frame();
+        if (frame == PMM_FRAME_INVALID) {
+            for (size_t j = 0; j < i; j++) {
+                uint64_t rollback_va = virt_addr + j * PAGE_SIZE;
+                uint64_t rollback_pa = vmm_virt_to_phys(aspace->pml4_virt, rollback_va);
+                vmm_unmap_page(aspace->pml4_virt, rollback_va);
+                if (rollback_pa != 0) {
+                    pmm_free_frame(rollback_pa & VMM_FRAME_MASK);
+                }
+            }
+            spinlock_irqrestore(&aspace->lock, irq_flags);
+            return ASPACE_ERR_OOM;
+        }
+
+        /* Zero newly allocated frame to eliminate kernel data leak */
+        void *kvirt = vmm_phys_to_virt(frame);
+        kmemset(kvirt, 0, PAGE_SIZE);
+
+        int mrc = vmm_map_page(aspace->pml4_virt, page_va, frame, map_flags);
+        if (mrc != VMM_OK) {
+            pmm_free_frame(frame);
+            for (size_t j = 0; j < i; j++) {
+                uint64_t rollback_va = virt_addr + j * PAGE_SIZE;
+                uint64_t rollback_pa = vmm_virt_to_phys(aspace->pml4_virt, rollback_va);
+                vmm_unmap_page(aspace->pml4_virt, rollback_va);
+                if (rollback_pa != 0) {
+                    pmm_free_frame(rollback_pa & VMM_FRAME_MASK);
+                }
+            }
+            spinlock_irqrestore(&aspace->lock, irq_flags);
+            return ASPACE_ERR_OOM;
+        }
+    }
+
+    aspace->mapped_pages += page_count;
+    spinlock_irqrestore(&aspace->lock, irq_flags);
+    return ASPACE_OK;
+}
+
+int aspace_set_permissions(aspace_t *aspace, uint64_t virt_addr, size_t size, uint64_t flags) {
+    if (!aspace || !aspace->pml4_virt) {
+        return ASPACE_ERR_NULL;
+    }
+    if (size == 0) {
+        return ASPACE_OK;
+    }
+
+    if (!aspace_is_valid_user_range(virt_addr, size)) {
+        return ASPACE_ERR_INVALID;
+    }
+
+    if ((virt_addr & (PAGE_SIZE - 1)) != 0) {
+        return ASPACE_ERR_INVALID;
+    }
+
+    size_t page_count = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+    uint64_t perm_flags = flags | VMM_FLAG_USER | VMM_FLAG_PRESENT;
+
+    uint64_t irq_flags = spinlock_irqsave(&aspace->lock);
+
+    for (size_t i = 0; i < page_count; i++) {
+        uint64_t page_va = virt_addr + i * PAGE_SIZE;
+        int rc = vmm_set_permissions(aspace->pml4_virt, page_va, perm_flags);
+        if (rc != VMM_OK) {
+            spinlock_irqrestore(&aspace->lock, irq_flags);
+            return ASPACE_ERR_NOT_FOUND;
+        }
+    }
+
+    spinlock_irqrestore(&aspace->lock, irq_flags);
+    return ASPACE_OK;
+}
+
+uint64_t aspace_virt_to_phys(const aspace_t *aspace, uint64_t virt_addr) {
+    if (!aspace || !aspace->pml4_virt) {
+        return 0;
+    }
+
+    uint64_t irq_flags = spinlock_irqsave(&((aspace_t *)aspace)->lock);
+    uint64_t phys = vmm_virt_to_phys(aspace->pml4_virt, virt_addr);
+    spinlock_irqrestore(&((aspace_t *)aspace)->lock, irq_flags);
+    return phys;
+}
+
+int aspace_switch(aspace_t *aspace) {
+    uint64_t flags = spinlock_irqsave(&aspace_subsys_lock);
+    int rc = aspace_switch_unlocked(aspace);
+    spinlock_irqrestore(&aspace_subsys_lock, flags);
+    return rc;
+}
+
+int aspace_switch_kernel(void) {
+    return aspace_switch(&kernel_aspace);
+}

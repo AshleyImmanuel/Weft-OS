@@ -4,10 +4,16 @@
 #include "zefite/serial.h"
 
 static page_table_t *kernel_pml4 = NULL;
+static uint64_t kernel_pml4_phys = 0;
+static uint64_t active_pml4_phys = 0;
 static spinlock_t vmm_lock = SPINLOCK_INIT;
 
 page_table_t *vmm_get_kernel_pml4(void) {
     return kernel_pml4;
+}
+
+uint64_t vmm_get_kernel_pml4_phys(void) {
+    return kernel_pml4_phys;
 }
 
 void vmm_flush_tlb(void) {
@@ -18,6 +24,9 @@ static page_table_t *get_or_create_table(page_table_entry_t *entry, uint64_t fla
     if (!entry) return NULL;
 
     if (*entry & VMM_FLAG_PRESENT) {
+        if (flags & VMM_FLAG_USER) {
+            *entry |= VMM_FLAG_USER;
+        }
         uint64_t phys_frame = *entry & VMM_FRAME_MASK;
         return (page_table_t *)vmm_phys_to_virt(phys_frame);
     }
@@ -308,6 +317,8 @@ void vmm_init(void) {
         return;
     }
 
+    kernel_pml4_phys = pml4_frame;
+    active_pml4_phys = pml4_frame;
     kernel_pml4 = (page_table_t *)vmm_phys_to_virt(pml4_frame);
     kmemset(kernel_pml4, 0, sizeof(page_table_t));
 
@@ -322,4 +333,143 @@ void vmm_init(void) {
     serial_puts("  Kernel PML4: ");
     serial_put_hex(pml4_frame);
     serial_puts("\n");
+}
+
+int vmm_switch_pml4(uint64_t pml4_phys) {
+    if (pml4_phys == 0 || (pml4_phys & (PAGE_SIZE - 1)) != 0) {
+        return VMM_ERR_UNALIGNED;
+    }
+
+    uint64_t irq_flags = spinlock_irqsave(&vmm_lock);
+    active_pml4_phys = pml4_phys;
+#if !defined(ZEFITE_HOST_TEST) && (defined(__x86_64__) || defined(_M_X64))
+    write_cr3(pml4_phys);
+#endif
+    spinlock_irqrestore(&vmm_lock, irq_flags);
+    return VMM_OK;
+}
+
+uint64_t vmm_get_active_pml4(void) {
+    if (active_pml4_phys != 0) {
+        return active_pml4_phys;
+    }
+    return kernel_pml4_phys;
+}
+
+page_table_t *vmm_create_user_pml4(uint64_t *out_pml4_phys) {
+    if (!kernel_pml4) {
+        return NULL;
+    }
+
+    uint64_t frame = pmm_alloc_frame();
+    if (frame == PMM_FRAME_INVALID) {
+        return NULL;
+    }
+
+    page_table_t *user_pml4 = (page_table_t *)vmm_phys_to_virt(frame);
+    kmemset(user_pml4, 0, sizeof(page_table_t));
+
+    uint64_t irq_flags = spinlock_irqsave(&vmm_lock);
+    /* Clone higher-half kernel entries (256..511) */
+    for (size_t i = VMM_KERNEL_PML4_START; i < VMM_ENTRIES_PER_TABLE; i++) {
+        (*user_pml4)[i] = (*kernel_pml4)[i];
+    }
+    spinlock_irqrestore(&vmm_lock, irq_flags);
+
+    if (out_pml4_phys) {
+        *out_pml4_phys = frame;
+    }
+
+    return user_pml4;
+}
+
+int vmm_destroy_user_pml4(page_table_t *pml4, bool free_user_frames) {
+    if (!pml4) {
+        return VMM_ERR_NULL;
+    }
+    if (pml4 == kernel_pml4) {
+        return VMM_ERR_NON_CANONICAL;
+    }
+
+    uint64_t pml4_phys = vmm_virt_to_phys_direct(pml4);
+
+    uint64_t irq_flags = spinlock_irqsave(&vmm_lock);
+
+    /* If this pml4 is currently active in CR3, switch back to kernel_pml4 */
+    if (active_pml4_phys != 0 && active_pml4_phys == pml4_phys) {
+        active_pml4_phys = kernel_pml4_phys;
+#if !defined(ZEFITE_HOST_TEST) && (defined(__x86_64__) || defined(_M_X64))
+        if (kernel_pml4_phys != 0) {
+            write_cr3(kernel_pml4_phys);
+        }
+#endif
+    }
+
+    /* Only traverse user space entries: 0 to 255 */
+    for (size_t pml4_idx = 0; pml4_idx < VMM_USER_PML4_ENTRIES; pml4_idx++) {
+        page_table_entry_t pml4e = (*pml4)[pml4_idx];
+        if (!(pml4e & VMM_FLAG_PRESENT)) {
+            continue;
+        }
+
+        uint64_t pdpt_frame = pml4e & VMM_FRAME_MASK;
+        page_table_t *pdpt = (page_table_t *)vmm_phys_to_virt(pdpt_frame);
+
+        for (size_t pdpt_idx = 0; pdpt_idx < VMM_ENTRIES_PER_TABLE; pdpt_idx++) {
+            page_table_entry_t pdpte = (*pdpt)[pdpt_idx];
+            if (!(pdpte & VMM_FLAG_PRESENT)) {
+                continue;
+            }
+
+            if (pdpte & VMM_FLAG_HUGE) {
+                if (free_user_frames) {
+                    pmm_free_frame(pdpte & VMM_FRAME_MASK);
+                }
+                continue;
+            }
+
+            uint64_t pd_frame = pdpte & VMM_FRAME_MASK;
+            page_table_t *pd = (page_table_t *)vmm_phys_to_virt(pd_frame);
+
+            for (size_t pd_idx = 0; pd_idx < VMM_ENTRIES_PER_TABLE; pd_idx++) {
+                page_table_entry_t pde = (*pd)[pd_idx];
+                if (!(pde & VMM_FLAG_PRESENT)) {
+                    continue;
+                }
+
+                if (pde & VMM_FLAG_HUGE) {
+                    if (free_user_frames) {
+                        pmm_free_frame(pde & VMM_FRAME_MASK);
+                    }
+                    continue;
+                }
+
+                uint64_t pt_frame = pde & VMM_FRAME_MASK;
+                page_table_t *pt = (page_table_t *)vmm_phys_to_virt(pt_frame);
+
+                if (free_user_frames) {
+                    for (size_t pt_idx = 0; pt_idx < VMM_ENTRIES_PER_TABLE; pt_idx++) {
+                        page_table_entry_t pte = (*pt)[pt_idx];
+                        if (pte & VMM_FLAG_PRESENT) {
+                            pmm_free_frame(pte & VMM_FRAME_MASK);
+                        }
+                    }
+                }
+
+                pmm_free_frame(pt_frame);
+            }
+
+            pmm_free_frame(pd_frame);
+        }
+
+        pmm_free_frame(pdpt_frame);
+        (*pml4)[pml4_idx] = 0;
+    }
+
+    if (pml4_phys != 0) {
+        pmm_free_frame(pml4_phys);
+    }
+
+    spinlock_irqrestore(&vmm_lock, irq_flags);
+    return VMM_OK;
 }
