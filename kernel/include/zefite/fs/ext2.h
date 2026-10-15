@@ -144,11 +144,23 @@ typedef struct ext2_fs {
 /* ext2 Lifecycle and Read Operations */
 int ext2_mount(device_t* dev, ext2_fs_t* fs);
 int ext2_unmount(ext2_fs_t* fs);
+int ext2_sync(ext2_fs_t* fs);
 int ext2_read_inode(ext2_fs_t* fs, uint32_t inode_num, ext2_inode_t* out_inode);
+int ext2_write_inode(ext2_fs_t* fs, uint32_t inode_num, const ext2_inode_t* inode);
 int ext2_bmap(ext2_fs_t* fs, const ext2_inode_t* inode, uint32_t logical_block, uint32_t* out_physical_block);
 int ext2_read_file(ext2_fs_t* fs, const ext2_inode_t* inode, uint64_t offset, void* buf, size_t count, size_t* bytes_read);
+int ext2_write_file(ext2_fs_t* fs, uint32_t inode_num, uint64_t offset, const void* buf, size_t count, size_t* bytes_written);
 int ext2_lookup(ext2_fs_t* fs, const ext2_inode_t* dir_inode, const char* name, uint32_t* out_inode_num);
 int ext2_resolve_path(ext2_fs_t* fs, const char* path, ext2_inode_t* out_inode, uint32_t* out_inode_num);
 
+/* ext2 Write Path and Allocation Operations */
+int ext2_alloc_block(ext2_fs_t* fs, uint32_t* out_block);
+int ext2_free_block(ext2_fs_t* fs, uint32_t block);
+int ext2_alloc_inode(ext2_fs_t* fs, bool is_dir, uint32_t* out_inode_num);
+int ext2_free_inode(ext2_fs_t* fs, uint32_t inode_num);
+int ext2_create(ext2_fs_t* fs, const char* path, uint16_t mode, uint32_t* out_inode_num);
+int ext2_mkdir(ext2_fs_t* fs, const char* path, uint16_t mode);
+
 #endif /* ZEFITE_FS_EXT2_H */
+
 

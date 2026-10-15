@@ -3,6 +3,7 @@
 #include "zefite/kstring.h"
 #include "zefite/errno.h"
 
+/* Helper to read a logical filesystem block into buffer */
 static int ext2_read_raw_block(ext2_fs_t* fs, uint32_t block_num, void* buf) {
     if (!fs || !fs->dev || !buf) {
         return -EINVAL;
@@ -20,6 +21,52 @@ static int ext2_read_raw_block(ext2_fs_t* fs, uint32_t block_num, void* buf) {
         bcache_put(entry, false);
     }
     return EOK;
+}
+
+/* Helper to write a logical filesystem block from buffer */
+static int ext2_write_raw_block(ext2_fs_t* fs, uint32_t block_num, const void* buf) {
+    if (!fs || !fs->dev || !buf) {
+        return -EINVAL;
+    }
+    uint64_t start_lba = (uint64_t)block_num * fs->sectors_per_block;
+    uint32_t sector_sz = fs->dev->block_info.sector_size;
+
+    for (uint32_t s = 0; s < fs->sectors_per_block; s++) {
+        bcache_entry_t* entry = NULL;
+        int err = bcache_get(fs->dev, start_lba + s, &entry);
+        if (err != EOK) {
+            return err;
+        }
+        kmemcpy(entry->data, (const uint8_t*)buf + (s * sector_sz), sector_sz);
+        bcache_put(entry, true); /* Mark dirty in cache */
+    }
+    return EOK;
+}
+
+/* Commit superblock and group descriptors to storage */
+static int ext2_commit_metadata(ext2_fs_t* fs) {
+    /* 1. Write updated superblock */
+    size_t written = 0;
+    int err = device_write(fs->dev, EXT2_SUPERBLOCK_OFFSET, &fs->sb, sizeof(fs->sb), &written);
+    if (err != EOK) {
+        return err;
+    }
+
+    /* 2. Write updated group descriptors */
+    uint32_t gdt_block = (fs->block_size == 1024) ? 2 : 1;
+    uint8_t block_buf[BCACHE_MAX_BLOCK_SZ];
+    err = ext2_read_raw_block(fs, gdt_block, block_buf);
+    if (err != EOK) {
+        return err;
+    }
+
+    size_t gdt_bytes = fs->block_groups_count * sizeof(ext2_group_desc_t);
+    if (gdt_bytes > fs->block_size) {
+        gdt_bytes = fs->block_size;
+    }
+    kmemcpy(block_buf, fs->group_desc, gdt_bytes);
+
+    return ext2_write_raw_block(fs, gdt_block, block_buf);
 }
 
 int ext2_mount(device_t* dev, ext2_fs_t* fs) {
@@ -101,9 +148,21 @@ int ext2_unmount(ext2_fs_t* fs) {
     if (!fs || !fs->is_mounted) {
         return -EINVAL;
     }
+    ext2_commit_metadata(fs);
     bcache_flush_device(fs->dev);
     fs->is_mounted = false;
     return EOK;
+}
+
+int ext2_sync(ext2_fs_t* fs) {
+    if (!fs || !fs->is_mounted) {
+        return -EINVAL;
+    }
+    int err = ext2_commit_metadata(fs);
+    if (err != EOK) {
+        return err;
+    }
+    return bcache_flush_device(fs->dev);
 }
 
 int ext2_read_inode(ext2_fs_t* fs, uint32_t inode_num, ext2_inode_t* out_inode) {
@@ -135,6 +194,205 @@ int ext2_read_inode(ext2_fs_t* fs, uint32_t inode_num, ext2_inode_t* out_inode) 
     return EOK;
 }
 
+int ext2_write_inode(ext2_fs_t* fs, uint32_t inode_num, const ext2_inode_t* inode) {
+    if (!fs || !fs->is_mounted || !inode) {
+        return -EINVAL;
+    }
+    if (inode_num < 1 || inode_num > fs->sb.s_inodes_count) {
+        return -EINVAL;
+    }
+
+    uint16_t inode_sz = (fs->sb.s_rev_level >= 1) ? fs->sb.s_inode_size : 128;
+    uint32_t bg = (inode_num - 1) / fs->sb.s_inodes_per_group;
+    if (bg >= fs->block_groups_count) {
+        return -EINVAL;
+    }
+
+    uint32_t index = (inode_num - 1) % fs->sb.s_inodes_per_group;
+    uint32_t table_start = fs->group_desc[bg].bg_inode_table;
+    uint32_t block_offset = (index * inode_sz) / fs->block_size;
+    uint32_t byte_offset = (index * inode_sz) % fs->block_size;
+
+    uint8_t block_buf[BCACHE_MAX_BLOCK_SZ];
+    int err = ext2_read_raw_block(fs, table_start + block_offset, block_buf);
+    if (err != EOK) {
+        return err;
+    }
+
+    kmemcpy(block_buf + byte_offset, inode, sizeof(ext2_inode_t));
+    return ext2_write_raw_block(fs, table_start + block_offset, block_buf);
+}
+
+int ext2_alloc_block(ext2_fs_t* fs, uint32_t* out_block) {
+    if (!fs || !fs->is_mounted || !out_block) {
+        return -EINVAL;
+    }
+
+    uint8_t bitmap[BCACHE_MAX_BLOCK_SZ];
+
+    for (uint32_t bg = 0; bg < fs->block_groups_count; bg++) {
+        if (fs->group_desc[bg].bg_free_blocks_count == 0) {
+            continue;
+        }
+
+        uint32_t bitmap_block = fs->group_desc[bg].bg_block_bitmap;
+        int err = ext2_read_raw_block(fs, bitmap_block, bitmap);
+        if (err != EOK) {
+            return err;
+        }
+
+        uint32_t max_blocks = fs->sb.s_blocks_per_group;
+        for (uint32_t i = 0; i < max_blocks; i++) {
+            uint32_t byte_idx = i / 8;
+            uint8_t bit_mask = (uint8_t)(1U << (i % 8));
+
+            if ((bitmap[byte_idx] & bit_mask) == 0) {
+                /* Found free block */
+                bitmap[byte_idx] |= bit_mask;
+                err = ext2_write_raw_block(fs, bitmap_block, bitmap);
+                if (err != EOK) {
+                    return err;
+                }
+
+                fs->group_desc[bg].bg_free_blocks_count--;
+                if (fs->sb.s_free_blocks_count > 0) {
+                    fs->sb.s_free_blocks_count--;
+                }
+                ext2_commit_metadata(fs);
+
+                uint32_t allocated_block = fs->sb.s_first_data_block + (bg * fs->sb.s_blocks_per_group) + i;
+
+                /* Zero out allocated block */
+                uint8_t zero_buf[BCACHE_MAX_BLOCK_SZ];
+                kmemset(zero_buf, 0, fs->block_size);
+                ext2_write_raw_block(fs, allocated_block, zero_buf);
+
+                *out_block = allocated_block;
+                return EOK;
+            }
+        }
+    }
+
+    return -ENOSPC;
+}
+
+int ext2_free_block(ext2_fs_t* fs, uint32_t block) {
+    if (!fs || !fs->is_mounted || block < fs->sb.s_first_data_block) {
+        return -EINVAL;
+    }
+
+    uint32_t rel = block - fs->sb.s_first_data_block;
+    uint32_t bg = rel / fs->sb.s_blocks_per_group;
+    if (bg >= fs->block_groups_count) {
+        return -EINVAL;
+    }
+
+    uint32_t bit = rel % fs->sb.s_blocks_per_group;
+    uint32_t bitmap_block = fs->group_desc[bg].bg_block_bitmap;
+
+    uint8_t bitmap[BCACHE_MAX_BLOCK_SZ];
+    int err = ext2_read_raw_block(fs, bitmap_block, bitmap);
+    if (err != EOK) {
+        return err;
+    }
+
+    bitmap[bit / 8] &= ~(1U << (bit % 8));
+    err = ext2_write_raw_block(fs, bitmap_block, bitmap);
+    if (err != EOK) {
+        return err;
+    }
+
+    fs->group_desc[bg].bg_free_blocks_count++;
+    fs->sb.s_free_blocks_count++;
+    return ext2_commit_metadata(fs);
+}
+
+int ext2_alloc_inode(ext2_fs_t* fs, bool is_dir, uint32_t* out_inode_num) {
+    if (!fs || !fs->is_mounted || !out_inode_num) {
+        return -EINVAL;
+    }
+
+    uint8_t bitmap[BCACHE_MAX_BLOCK_SZ];
+    uint32_t first_usable_ino = (fs->sb.s_rev_level >= 1) ? fs->sb.s_first_ino : 11;
+
+    for (uint32_t bg = 0; bg < fs->block_groups_count; bg++) {
+        if (fs->group_desc[bg].bg_free_inodes_count == 0) {
+            continue;
+        }
+
+        uint32_t bitmap_block = fs->group_desc[bg].bg_inode_bitmap;
+        int err = ext2_read_raw_block(fs, bitmap_block, bitmap);
+        if (err != EOK) {
+            return err;
+        }
+
+        uint32_t max_inodes = fs->sb.s_inodes_per_group;
+        for (uint32_t i = 0; i < max_inodes; i++) {
+            uint32_t ino = (bg * fs->sb.s_inodes_per_group) + i + 1;
+            if (ino < first_usable_ino) {
+                continue; /* Skip reserved system inodes */
+            }
+
+            uint32_t byte_idx = i / 8;
+            uint8_t bit_mask = (uint8_t)(1U << (i % 8));
+
+            if ((bitmap[byte_idx] & bit_mask) == 0) {
+                bitmap[byte_idx] |= bit_mask;
+                err = ext2_write_raw_block(fs, bitmap_block, bitmap);
+                if (err != EOK) {
+                    return err;
+                }
+
+                fs->group_desc[bg].bg_free_inodes_count--;
+                if (fs->sb.s_free_inodes_count > 0) {
+                    fs->sb.s_free_inodes_count--;
+                }
+                if (is_dir) {
+                    fs->group_desc[bg].bg_used_dirs_count++;
+                }
+                ext2_commit_metadata(fs);
+
+                /* Clear on-disk inode record */
+                ext2_inode_t clean_inode;
+                kmemset(&clean_inode, 0, sizeof(clean_inode));
+                clean_inode.i_links_count = 1;
+                ext2_write_inode(fs, ino, &clean_inode);
+
+                *out_inode_num = ino;
+                return EOK;
+            }
+        }
+    }
+
+    return -ENOSPC;
+}
+
+int ext2_free_inode(ext2_fs_t* fs, uint32_t inode_num) {
+    if (!fs || !fs->is_mounted || inode_num < 1 || inode_num > fs->sb.s_inodes_count) {
+        return -EINVAL;
+    }
+
+    uint32_t bg = (inode_num - 1) / fs->sb.s_inodes_per_group;
+    uint32_t bit = (inode_num - 1) % fs->sb.s_inodes_per_group;
+    uint32_t bitmap_block = fs->group_desc[bg].bg_inode_bitmap;
+
+    uint8_t bitmap[BCACHE_MAX_BLOCK_SZ];
+    int err = ext2_read_raw_block(fs, bitmap_block, bitmap);
+    if (err != EOK) {
+        return err;
+    }
+
+    bitmap[bit / 8] &= ~(1U << (bit % 8));
+    err = ext2_write_raw_block(fs, bitmap_block, bitmap);
+    if (err != EOK) {
+        return err;
+    }
+
+    fs->group_desc[bg].bg_free_inodes_count++;
+    fs->sb.s_free_inodes_count++;
+    return ext2_commit_metadata(fs);
+}
+
 int ext2_bmap(ext2_fs_t* fs, const ext2_inode_t* inode, uint32_t logical_block, uint32_t* out_physical_block) {
     if (!fs || !inode || !out_physical_block) {
         return -EINVAL;
@@ -154,7 +412,7 @@ int ext2_bmap(ext2_fs_t* fs, const ext2_inode_t* inode, uint32_t logical_block, 
     if (logical_block < ptrs_per_block) {
         uint32_t ind_block = inode->i_block[12];
         if (ind_block == 0) {
-            *out_physical_block = 0; /* Sparse hole */
+            *out_physical_block = 0;
             return EOK;
         }
         int err = ext2_read_raw_block(fs, ind_block, ind_buf);
@@ -230,7 +488,6 @@ int ext2_read_file(ext2_fs_t* fs, const ext2_inode_t* inode, uint64_t offset, vo
         }
 
         if (phys_block == 0) {
-            /* Sparse hole: fill with zeroes */
             kmemset(dest + total_read, 0, to_copy);
         } else {
             err = ext2_read_raw_block(fs, phys_block, block_buf);
@@ -245,6 +502,395 @@ int ext2_read_file(ext2_fs_t* fs, const ext2_inode_t* inode, uint64_t offset, vo
 
     *bytes_read = total_read;
     return EOK;
+}
+
+int ext2_write_file(ext2_fs_t* fs, uint32_t inode_num, uint64_t offset, const void* buf, size_t count, size_t* bytes_written) {
+    if (!fs || !fs->is_mounted || !buf || !bytes_written) {
+        return -EINVAL;
+    }
+    if (fs->dev->flags & DEV_FLAG_READONLY) {
+        return -EROFS;
+    }
+
+    *bytes_written = 0;
+    if (count == 0) {
+        return EOK;
+    }
+
+    ext2_inode_t inode;
+    int err = ext2_read_inode(fs, inode_num, &inode);
+    if (err != EOK) {
+        return err;
+    }
+
+    if ((inode.i_mode & EXT2_S_IFMT) != EXT2_S_IFREG) {
+        return -EINVAL;
+    }
+
+    size_t total_written = 0;
+    const uint8_t* src = (const uint8_t*)buf;
+    uint8_t block_buf[BCACHE_MAX_BLOCK_SZ];
+
+    while (total_written < count) {
+        uint32_t logical_block = (uint32_t)((offset + total_written) / fs->block_size);
+        size_t block_offset = (size_t)((offset + total_written) % fs->block_size);
+        size_t to_write = fs->block_size - block_offset;
+        if (to_write > count - total_written) {
+            to_write = count - total_written;
+        }
+
+        uint32_t phys_block = 0;
+        err = ext2_bmap(fs, &inode, logical_block, &phys_block);
+        if (err != EOK) {
+            return err;
+        }
+
+        if (phys_block == 0) {
+            /* Allocate new block */
+            if (logical_block < 12) {
+                err = ext2_alloc_block(fs, &phys_block);
+                if (err != EOK) {
+                    return err;
+                }
+                inode.i_block[logical_block] = phys_block;
+                inode.i_blocks += fs->sectors_per_block;
+            } else {
+                /* Singly indirect block allocation */
+                uint32_t ptrs_per_block = fs->block_size / sizeof(uint32_t);
+                uint32_t rel_idx = logical_block - 12;
+                if (rel_idx >= ptrs_per_block) {
+                    return -EFBIG;
+                }
+
+                if (inode.i_block[12] == 0) {
+                    uint32_t ind_blk = 0;
+                    err = ext2_alloc_block(fs, &ind_blk);
+                    if (err != EOK) {
+                        return err;
+                    }
+                    inode.i_block[12] = ind_blk;
+                    inode.i_blocks += fs->sectors_per_block;
+                }
+
+                err = ext2_alloc_block(fs, &phys_block);
+                if (err != EOK) {
+                    return err;
+                }
+
+                uint8_t ind_table[BCACHE_MAX_BLOCK_SZ];
+                err = ext2_read_raw_block(fs, inode.i_block[12], ind_table);
+                if (err != EOK) {
+                    return err;
+                }
+                ((uint32_t*)ind_table)[rel_idx] = phys_block;
+                err = ext2_write_raw_block(fs, inode.i_block[12], ind_table);
+                if (err != EOK) {
+                    return err;
+                }
+                inode.i_blocks += fs->sectors_per_block;
+            }
+        }
+
+        /* Read-modify-write block data */
+        err = ext2_read_raw_block(fs, phys_block, block_buf);
+        if (err != EOK) {
+            return err;
+        }
+
+        kmemcpy(block_buf + block_offset, src + total_written, to_write);
+        err = ext2_write_raw_block(fs, phys_block, block_buf);
+        if (err != EOK) {
+            return err;
+        }
+
+        total_written += to_write;
+    }
+
+    if (offset + total_written > inode.i_size) {
+        inode.i_size = (uint32_t)(offset + total_written);
+    }
+
+    err = ext2_write_inode(fs, inode_num, &inode);
+    if (err != EOK) {
+        return err;
+    }
+
+    *bytes_written = total_written;
+    return EOK;
+}
+
+/* Helper to insert a directory record into a parent directory */
+static int ext2_add_dir_entry(ext2_fs_t* fs, uint32_t parent_ino, const char* name, uint32_t inode_num, uint8_t file_type) {
+    ext2_inode_t parent_inode;
+    int err = ext2_read_inode(fs, parent_ino, &parent_inode);
+    if (err != EOK) {
+        return err;
+    }
+    if ((parent_inode.i_mode & EXT2_S_IFMT) != EXT2_S_IFDIR) {
+        return -ENOTDIR;
+    }
+
+    size_t name_len = kstrlen(name);
+    if (name_len == 0 || name_len > EXT2_NAME_MAX) {
+        return -EINVAL;
+    }
+
+    /* Required record length for new entry (4-byte aligned) */
+    uint16_t needed_len = (uint16_t)(8 + name_len);
+    needed_len = (uint16_t)((needed_len + 3) & ~3);
+
+    uint32_t num_blocks = (parent_inode.i_size + fs->block_size - 1) / fs->block_size;
+    uint8_t block_buf[BCACHE_MAX_BLOCK_SZ];
+
+    for (uint32_t b = 0; b < num_blocks; b++) {
+        uint32_t phys_block = 0;
+        err = ext2_bmap(fs, &parent_inode, b, &phys_block);
+        if (err != EOK || phys_block == 0) {
+            continue;
+        }
+
+        err = ext2_read_raw_block(fs, phys_block, block_buf);
+        if (err != EOK) {
+            return err;
+        }
+
+        size_t offset = 0;
+        while (offset < fs->block_size) {
+            ext2_dir_entry_t* entry = (ext2_dir_entry_t*)(block_buf + offset);
+            if (entry->rec_len < 8 || offset + entry->rec_len > fs->block_size) {
+                return -EIO;
+            }
+
+            uint16_t actual_len = (uint16_t)(8 + entry->name_len);
+            actual_len = (uint16_t)((actual_len + 3) & ~3);
+
+            if (entry->rec_len >= actual_len + needed_len) {
+                /* Split entry: insert new entry into slack space */
+                uint16_t remaining_len = entry->rec_len - actual_len;
+                entry->rec_len = actual_len;
+
+                ext2_dir_entry_t* new_entry = (ext2_dir_entry_t*)(block_buf + offset + actual_len);
+                new_entry->inode = inode_num;
+                new_entry->rec_len = remaining_len;
+                new_entry->name_len = (uint8_t)name_len;
+                new_entry->file_type = file_type;
+                kmemcpy(new_entry->name, name, name_len);
+
+                return ext2_write_raw_block(fs, phys_block, block_buf);
+            }
+
+            offset += entry->rec_len;
+        }
+    }
+
+    /* All existing blocks are packed: allocate new directory block */
+    if (num_blocks >= 12) {
+        return -EFBIG;
+    }
+
+    uint32_t new_blk = 0;
+    err = ext2_alloc_block(fs, &new_blk);
+    if (err != EOK) {
+        return err;
+    }
+
+    kmemset(block_buf, 0, fs->block_size);
+    ext2_dir_entry_t* new_entry = (ext2_dir_entry_t*)block_buf;
+    new_entry->inode = inode_num;
+    new_entry->rec_len = (uint16_t)fs->block_size;
+    new_entry->name_len = (uint8_t)name_len;
+    new_entry->file_type = file_type;
+    kmemcpy(new_entry->name, name, name_len);
+
+    err = ext2_write_raw_block(fs, new_blk, block_buf);
+    if (err != EOK) {
+        return err;
+    }
+
+    parent_inode.i_block[num_blocks] = new_blk;
+    parent_inode.i_size += fs->block_size;
+    parent_inode.i_blocks += fs->sectors_per_block;
+
+    return ext2_write_inode(fs, parent_ino, &parent_inode);
+}
+
+static void split_path(const char* path, char* parent_path, char* filename) {
+    size_t len = kstrlen(path);
+    while (len > 1 && path[len - 1] == '/') {
+        len--;
+    }
+
+    size_t last_slash = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (path[i] == '/') {
+            last_slash = i;
+        }
+    }
+
+    if (last_slash == 0) {
+        kstrcpy(parent_path, "/");
+        kstrncpy(filename, path + 1, len - 1);
+        filename[len - 1] = '\0';
+    } else {
+        kstrncpy(parent_path, path, last_slash);
+        parent_path[last_slash] = '\0';
+        kstrncpy(filename, path + last_slash + 1, len - last_slash - 1);
+        filename[len - last_slash - 1] = '\0';
+    }
+}
+
+int ext2_create(ext2_fs_t* fs, const char* path, uint16_t mode, uint32_t* out_inode_num) {
+    if (!fs || !fs->is_mounted || !path || !out_inode_num) {
+        return -EINVAL;
+    }
+    if (path[0] != '/') {
+        return -EINVAL;
+    }
+
+    char parent_path[EXT2_NAME_MAX * 2];
+    char filename[EXT2_NAME_MAX + 1];
+    split_path(path, parent_path, filename);
+
+    if (filename[0] == '\0') {
+        return -EINVAL;
+    }
+
+    ext2_inode_t parent_inode;
+    uint32_t parent_ino = 0;
+    int err = ext2_resolve_path(fs, parent_path, &parent_inode, &parent_ino);
+    if (err != EOK) {
+        return err;
+    }
+
+    /* Verify file doesn't already exist */
+    uint32_t existing_ino = 0;
+    err = ext2_lookup(fs, &parent_inode, filename, &existing_ino);
+    if (err == EOK) {
+        return -EEXIST;
+    }
+
+    /* Allocate new inode */
+    uint32_t new_ino = 0;
+    err = ext2_alloc_inode(fs, false, &new_ino);
+    if (err != EOK) {
+        return err;
+    }
+
+    ext2_inode_t new_inode;
+    kmemset(&new_inode, 0, sizeof(new_inode));
+    new_inode.i_mode = mode | EXT2_S_IFREG;
+    new_inode.i_links_count = 1;
+    new_inode.i_size = 0;
+    new_inode.i_blocks = 0;
+
+    err = ext2_write_inode(fs, new_ino, &new_inode);
+    if (err != EOK) {
+        ext2_free_inode(fs, new_ino);
+        return err;
+    }
+
+    err = ext2_add_dir_entry(fs, parent_ino, filename, new_ino, EXT2_FT_REG_FILE);
+    if (err != EOK) {
+        ext2_free_inode(fs, new_ino);
+        return err;
+    }
+
+    *out_inode_num = new_ino;
+    return EOK;
+}
+
+int ext2_mkdir(ext2_fs_t* fs, const char* path, uint16_t mode) {
+    if (!fs || !fs->is_mounted || !path) {
+        return -EINVAL;
+    }
+    if (path[0] != '/') {
+        return -EINVAL;
+    }
+
+    char parent_path[EXT2_NAME_MAX * 2];
+    char filename[EXT2_NAME_MAX + 1];
+    split_path(path, parent_path, filename);
+
+    if (filename[0] == '\0') {
+        return -EINVAL;
+    }
+
+    ext2_inode_t parent_inode;
+    uint32_t parent_ino = 0;
+    int err = ext2_resolve_path(fs, parent_path, &parent_inode, &parent_ino);
+    if (err != EOK) {
+        return err;
+    }
+
+    uint32_t existing = 0;
+    if (ext2_lookup(fs, &parent_inode, filename, &existing) == EOK) {
+        return -EEXIST;
+    }
+
+    /* Allocate directory inode and data block */
+    uint32_t new_ino = 0;
+    err = ext2_alloc_inode(fs, true, &new_ino);
+    if (err != EOK) {
+        return err;
+    }
+
+    uint32_t dir_blk = 0;
+    err = ext2_alloc_block(fs, &dir_blk);
+    if (err != EOK) {
+        ext2_free_inode(fs, new_ino);
+        return err;
+    }
+
+    /* Initialize "." and ".." entries */
+    uint8_t block_buf[BCACHE_MAX_BLOCK_SZ];
+    kmemset(block_buf, 0, fs->block_size);
+
+    ext2_dir_entry_t* e1 = (ext2_dir_entry_t*)block_buf;
+    e1->inode = new_ino;
+    e1->rec_len = 12;
+    e1->name_len = 1;
+    e1->file_type = EXT2_FT_DIR;
+    kmemcpy(e1->name, ".", 1);
+
+    ext2_dir_entry_t* e2 = (ext2_dir_entry_t*)(block_buf + 12);
+    e2->inode = parent_ino;
+    e2->rec_len = (uint16_t)(fs->block_size - 12);
+    e2->name_len = 2;
+    e2->file_type = EXT2_FT_DIR;
+    kmemcpy(e2->name, "..", 2);
+
+    err = ext2_write_raw_block(fs, dir_blk, block_buf);
+    if (err != EOK) {
+        ext2_free_block(fs, dir_blk);
+        ext2_free_inode(fs, new_ino);
+        return err;
+    }
+
+    ext2_inode_t new_inode;
+    kmemset(&new_inode, 0, sizeof(new_inode));
+    new_inode.i_mode = mode | EXT2_S_IFDIR;
+    new_inode.i_size = fs->block_size;
+    new_inode.i_links_count = 2;
+    new_inode.i_blocks = fs->sectors_per_block;
+    new_inode.i_block[0] = dir_blk;
+
+    err = ext2_write_inode(fs, new_ino, &new_inode);
+    if (err != EOK) {
+        ext2_free_block(fs, dir_blk);
+        ext2_free_inode(fs, new_ino);
+        return err;
+    }
+
+    err = ext2_add_dir_entry(fs, parent_ino, filename, new_ino, EXT2_FT_DIR);
+    if (err != EOK) {
+        ext2_free_block(fs, dir_blk);
+        ext2_free_inode(fs, new_ino);
+        return err;
+    }
+
+    /* Update parent link count */
+    parent_inode.i_links_count++;
+    return ext2_write_inode(fs, parent_ino, &parent_inode);
 }
 
 int ext2_lookup(ext2_fs_t* fs, const ext2_inode_t* dir_inode, const char* name, uint32_t* out_inode_num) {
@@ -279,9 +925,8 @@ int ext2_lookup(ext2_fs_t* fs, const ext2_inode_t* dir_inode, const char* name, 
         while (offset < fs->block_size) {
             const ext2_dir_entry_t* entry = (const ext2_dir_entry_t*)(block_buf + offset);
 
-            /* Bounds and corruption sanity checks */
             if (entry->rec_len < 8 || offset + entry->rec_len > fs->block_size) {
-                return -EIO; /* Malformed directory entry */
+                return -EIO;
             }
 
             if (entry->inode != 0 && entry->name_len == target_len) {
@@ -303,10 +948,9 @@ int ext2_resolve_path(ext2_fs_t* fs, const char* path, ext2_inode_t* out_inode, 
         return -EINVAL;
     }
     if (path[0] != '/') {
-        return -EINVAL; /* Absolute paths required */
+        return -EINVAL;
     }
 
-    /* Start at root directory (Inode 2) */
     uint32_t curr_ino = EXT2_ROOT_INO;
     ext2_inode_t curr_inode;
     int err = ext2_read_inode(fs, curr_ino, &curr_inode);
@@ -320,7 +964,6 @@ int ext2_resolve_path(ext2_fs_t* fs, const char* path, ext2_inode_t* out_inode, 
     }
 
     if (*p == '\0') {
-        /* Root directory "/" requested */
         *out_inode_num = curr_ino;
         *out_inode = curr_inode;
         return EOK;

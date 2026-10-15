@@ -447,6 +447,20 @@ target_include_directories(unit_tests_ext2_read PRIVATE kernel/include)
 target_compile_definitions(unit_tests_ext2_read PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_ext2_read COMMAND unit_tests_ext2_read)
 
+add_executable(unit_tests_ext2_write
+    tests/unit/test_ext2_write.c
+    kernel/fs/ext2.c
+    kernel/core/bcache.c
+    kernel/drivers/vblk.c
+    kernel/core/device.c
+    kernel/core/sync.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_ext2_write PRIVATE kernel/include)
+target_compile_definitions(unit_tests_ext2_write PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_ext2_write COMMAND unit_tests_ext2_write)
+
+
 
 
 
