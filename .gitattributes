@@ -1,0 +1,23 @@
+# Set default behavior to automatically normalize line endings
+* text=auto eol=lf
+
+# Explicit text file types
+*.md text eol=lf
+*.txt text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.s text eol=lf
+*.asm text eol=lf
+*.ld text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=crlf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+
+# Binary files
+*.docx binary
+*.iso binary
+*.img binary
+*.qcow2 binary
+*.bin binary

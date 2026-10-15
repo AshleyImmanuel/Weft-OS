@@ -1,0 +1,53 @@
+# ==========================================
+# Zefite OS - Version Control Ignore Rules
+# ==========================================
+
+# Build outputs and compilation artifacts
+build/
+bin/
+out/
+dist/
+target/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dll
+*.dylib
+*.elf
+*.bin
+
+# Disk, kernel, and VM images
+*.iso
+*.img
+*.qcow2
+*.vdi
+*.vmdk
+*.raw
+
+# Debug and symbol files
+*.dSYM/
+*.pdb
+*.gdb_history
+*.map
+
+# Logs and transient test outputs
+*.log
+test_output/
+reports/tmp/
+
+# Editor and IDE configurations
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.gemini/
+
+# Operating system metadata
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
