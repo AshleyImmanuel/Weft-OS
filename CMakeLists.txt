@@ -28,6 +28,8 @@ set(KERNEL_SOURCES
     kernel/arch/x86_64/interrupts.asm
     kernel/arch/x86_64/switch.asm
     kernel/arch/x86_64/gdt.c
+    kernel/arch/x86_64/tss.c
+    kernel/arch/x86_64/boundary.c
     kernel/arch/x86_64/idt.c
     kernel/arch/x86_64/exceptions.c
     kernel/arch/x86_64/pic.c
@@ -235,4 +237,14 @@ add_executable(stress_tests_kernel
 target_include_directories(stress_tests_kernel PRIVATE kernel/include)
 target_compile_definitions(stress_tests_kernel PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME stress_tests_kernel COMMAND stress_tests_kernel)
+
+add_executable(unit_tests_boundary
+    tests/unit/test_boundary.c
+    kernel/arch/x86_64/tss.c
+    kernel/arch/x86_64/boundary.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_boundary PRIVATE kernel/include)
+target_compile_definitions(unit_tests_boundary PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_boundary COMMAND unit_tests_boundary)
 

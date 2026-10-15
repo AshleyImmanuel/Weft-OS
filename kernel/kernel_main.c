@@ -3,6 +3,7 @@
 #include "zefite/serial.h"
 #include "zefite/arch/x86_64/gdt.h"
 #include "zefite/arch/x86_64/idt.h"
+#include "zefite/arch/x86_64/boundary.h"
 #include "zefite/arch/x86_64/cpu.h"
 #include "zefite/arch/x86_64/pic.h"
 #include "zefite/irq.h"
@@ -31,9 +32,10 @@ void kernel_main(struct zefite_boot_info *info) {
     serial_puts("Zefite OS x86-64 Kernel Baseline\n");
     serial_puts("Status: Running in 64-bit Long Mode\n");
 
-    /* Initialize CPU segmentation and exception handling */
+    /* Initialize CPU segmentation, exception handling, and privilege boundary */
     gdt_init();
     idt_init();
+    boundary_init();
 
     /* Initialize interrupt controller abstraction and PIC */
     irq_set_controller(&pic_controller);
