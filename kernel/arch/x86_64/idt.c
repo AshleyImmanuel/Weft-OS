@@ -41,6 +41,24 @@ extern void isr29(void);
 extern void isr30(void);
 extern void isr31(void);
 
+/* Declare external IRQ stubs from interrupts.asm (vectors 32-47) */
+extern void irq0(void);
+extern void irq1(void);
+extern void irq2(void);
+extern void irq3(void);
+extern void irq4(void);
+extern void irq5(void);
+extern void irq6(void);
+extern void irq7(void);
+extern void irq8(void);
+extern void irq9(void);
+extern void irq10(void);
+extern void irq11(void);
+extern void irq12(void);
+extern void irq13(void);
+extern void irq14(void);
+extern void irq15(void);
+
 void idt_set_gate(uint8_t num, uint64_t base, uint16_t sel, uint8_t flags) {
     idt[num].offset_low      = (uint16_t)(base & 0xFFFF);
     idt[num].selector        = sel;
@@ -94,6 +112,24 @@ void idt_init(void) {
     idt_set_gate(30, (uint64_t)isr30, KERNEL_CS, IDT_GATE_INTERRUPT);
     idt_set_gate(31, (uint64_t)isr31, KERNEL_CS, IDT_GATE_INTERRUPT);
 
+    /* Register Hardware IRQs 0 to 15 (vectors 32 to 47) */
+    idt_set_gate(32, (uint64_t)irq0,  KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(33, (uint64_t)irq1,  KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(34, (uint64_t)irq2,  KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(35, (uint64_t)irq3,  KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(36, (uint64_t)irq4,  KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(37, (uint64_t)irq5,  KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(38, (uint64_t)irq6,  KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(39, (uint64_t)irq7,  KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(40, (uint64_t)irq8,  KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(41, (uint64_t)irq9,  KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(42, (uint64_t)irq10, KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(43, (uint64_t)irq11, KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(44, (uint64_t)irq12, KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(45, (uint64_t)irq13, KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(46, (uint64_t)irq14, KERNEL_CS, IDT_GATE_INTERRUPT);
+    idt_set_gate(47, (uint64_t)irq15, KERNEL_CS, IDT_GATE_INTERRUPT);
+
     load_idt(&idtp);
-    serial_puts("[IDT] Loaded 64-bit exception gates\n");
+    serial_puts("[IDT] Loaded 64-bit exception and IRQ gates\n");
 }

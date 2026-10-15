@@ -3,7 +3,34 @@
 default rel
 
 extern exception_handler
+extern irq_dispatch
 global load_idt
+
+%macro IRQ_STUB 2
+global irq%1
+irq%1:
+    push qword 0        ; Dummy error code
+    push qword %2       ; Interrupt vector
+    jmp irq_common_stub
+%endmacro
+
+; Hardware IRQs 0-15 mapped to vectors 32-47
+IRQ_STUB 0, 32
+IRQ_STUB 1, 33
+IRQ_STUB 2, 34
+IRQ_STUB 3, 35
+IRQ_STUB 4, 36
+IRQ_STUB 5, 37
+IRQ_STUB 6, 38
+IRQ_STUB 7, 39
+IRQ_STUB 8, 40
+IRQ_STUB 9, 41
+IRQ_STUB 10, 42
+IRQ_STUB 11, 43
+IRQ_STUB 12, 44
+IRQ_STUB 13, 45
+IRQ_STUB 14, 46
+IRQ_STUB 15, 47
 
 %macro ISR_NOERRCODE 1
 global isr%1
@@ -129,6 +156,49 @@ isr_common_stub:
     ; Drop interrupt number and error code
     add rsp, 16
 
+    iretq
+
+irq_common_stub:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rbp
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov rcx, rsp
+    mov rdi, rsp
+
+    sub rsp, 40
+    call irq_dispatch
+    add rsp, 40
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+
+    add rsp, 16
     iretq
 
 load_idt:

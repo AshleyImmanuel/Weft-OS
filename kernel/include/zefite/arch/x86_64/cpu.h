@@ -19,6 +19,51 @@ static inline void pause(void) {
     __asm__ volatile ("pause" ::: "memory");
 }
 
+static inline void io_wait(void) {
+    __asm__ volatile ("outb %0, %1" : : "a"((uint8_t)0), "Nd"((uint16_t)0x80));
+}
+
+static inline void cpu_interrupts_enable(void) {
+    sti();
+}
+
+static inline void cpu_interrupts_disable(void) {
+    cli();
+}
+
+static inline uint64_t cpu_interrupts_save_and_disable(void) {
+    uint64_t flags;
+    __asm__ volatile (
+        "pushfq\n\t"
+        "popq %0\n\t"
+        "cli"
+        : "=r"(flags)
+        :
+        : "memory"
+    );
+    return flags;
+}
+
+static inline void cpu_interrupts_restore(uint64_t flags) {
+    __asm__ volatile (
+        "pushq %0\n\t"
+        "popfq"
+        :
+        : "r"(flags)
+        : "memory", "cc"
+    );
+}
+
+static inline bool cpu_interrupts_enabled(void) {
+    uint64_t flags;
+    __asm__ volatile (
+        "pushfq\n\t"
+        "popq %0"
+        : "=r"(flags)
+    );
+    return (flags & (1ULL << 9)) != 0;
+}
+
 static inline void outb(uint16_t port, uint8_t val) {
     __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
 }
@@ -111,6 +156,12 @@ static inline void cpuid(uint32_t leaf, uint32_t *eax, uint32_t *ebx, uint32_t *
     __asm__ volatile ("cpuid"
         : "=a"(*eax), "=b"(*ebx), "=c"(*ecx), "=d"(*edx)
         : "a"(leaf), "c"(0));
+}
+
+static inline bool apic_supported(void) {
+    uint32_t eax, ebx, ecx, edx;
+    cpuid(1, &eax, &ebx, &ecx, &edx);
+    return (edx & (1U << 9)) != 0;
 }
 
 #endif /* ZEFITE_ARCH_X86_64_CPU_H */

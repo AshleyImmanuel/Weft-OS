@@ -3,6 +3,9 @@
 #include "zefite/serial.h"
 #include "zefite/arch/x86_64/gdt.h"
 #include "zefite/arch/x86_64/idt.h"
+#include "zefite/arch/x86_64/cpu.h"
+#include "zefite/arch/x86_64/pic.h"
+#include "zefite/irq.h"
 
 static void vga_puts(const char *msg) {
     volatile uint16_t *vga = (volatile uint16_t *)0xb8000;
@@ -23,6 +26,18 @@ void kernel_main(struct zefite_boot_info *info) {
     /* Initialize CPU segmentation and exception handling */
     gdt_init();
     idt_init();
+
+    /* Initialize interrupt controller abstraction and PIC */
+    irq_set_controller(&pic_controller);
+    irq_init();
+    serial_puts("[IRQ] Interrupt subsystem and 8259 PIC initialized\n");
+
+    /* Probe Local APIC capability */
+    if (apic_supported()) {
+        serial_puts("[CPU] Local APIC supported via CPUID\n");
+    } else {
+        serial_puts("[CPU] Local APIC not detected\n");
+    }
 
     if (info != 0) {
         serial_puts("Boot Info Address: ");

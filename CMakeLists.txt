@@ -29,7 +29,9 @@ set(KERNEL_SOURCES
     kernel/arch/x86_64/gdt.c
     kernel/arch/x86_64/idt.c
     kernel/arch/x86_64/exceptions.c
+    kernel/arch/x86_64/pic.c
     kernel/core/bootinfo.c
+    kernel/core/irq.c
     kernel/drivers/serial.c
     kernel/kernel_main.c
     kernel/lib/kstring.c
@@ -59,22 +61,34 @@ add_custom_command(TARGET zefite_kernel POST_BUILD
 )
 
 # Host-executable unit tests (Tier 1)
+enable_testing()
+
 add_executable(unit_tests_kstring
     tests/unit/test_kstring.c
     kernel/lib/kstring.c
 )
 target_include_directories(unit_tests_kstring PRIVATE kernel/include)
+add_test(NAME unit_tests_kstring COMMAND unit_tests_kstring)
 
 add_executable(unit_tests_bootinfo
     tests/unit/test_bootinfo.c
     kernel/core/bootinfo.c
 )
 target_include_directories(unit_tests_bootinfo PRIVATE kernel/include)
+add_test(NAME unit_tests_bootinfo COMMAND unit_tests_bootinfo)
 
 add_executable(unit_tests_idt
     tests/unit/test_idt.c
 )
 target_include_directories(unit_tests_idt PRIVATE kernel/include)
+add_test(NAME unit_tests_idt COMMAND unit_tests_idt)
+
+add_executable(unit_tests_irq
+    tests/unit/test_irq.c
+    kernel/core/irq.c
+)
+target_include_directories(unit_tests_irq PRIVATE kernel/include)
+add_test(NAME unit_tests_irq COMMAND unit_tests_irq)
 
 
 
