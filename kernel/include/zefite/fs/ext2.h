@@ -160,6 +160,8 @@ int ext2_alloc_inode(ext2_fs_t* fs, bool is_dir, uint32_t* out_inode_num);
 int ext2_free_inode(ext2_fs_t* fs, uint32_t inode_num);
 int ext2_create(ext2_fs_t* fs, const char* path, uint16_t mode, uint32_t* out_inode_num);
 int ext2_mkdir(ext2_fs_t* fs, const char* path, uint16_t mode);
+int ext2_mkdir_entry(ext2_fs_t* fs, uint32_t parent_ino, const char* name, uint16_t mode);
+int ext2_add_dir_entry(ext2_fs_t* fs, uint32_t parent_ino, const char* name, uint32_t inode_num, uint8_t file_type);
 
 #endif /* ZEFITE_FS_EXT2_H */
 

@@ -17,6 +17,7 @@
 #include "zefite/thread.h"
 #include "zefite/process.h"
 #include "zefite/sched.h"
+#include "zefite/vfs.h"
 
 void kernel_main(struct zefite_boot_info *info) {
     /* Initialize early hardware serial diagnostics */
@@ -125,6 +126,10 @@ void kernel_main(struct zefite_boot_info *info) {
                     if (sched_rc == 0) {
                         kprintf("[SCHED] Cooperative round-robin scheduler and idle thread initialized\n");
                     }
+
+                    /* Initialize Virtual Filesystem Subsystem */
+                    vfs_init();
+                    kprintf("[VFS] Virtual filesystem and ext2 driver initialized\n");
                 }
             } else {
                 kprintf("[MMAP] Error parsing memory map: %d\n", mmap_rc);

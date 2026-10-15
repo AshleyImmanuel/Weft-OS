@@ -1,5 +1,6 @@
 #include "zefite/capability.h"
 #include "zefite/ipc.h"
+#include "zefite/vfs.h"
 #include "zefite/kstring.h"
 #include "zefite/errno.h"
 
@@ -167,6 +168,8 @@ int handle_close(handle_table_t *table, handle_t h) {
 
     if (old_cap.type == CAP_TYPE_CHANNEL && old_cap.object != NULL) {
         channel_endpoint_close((channel_endpoint_t *)old_cap.object);
+    } else if (old_cap.type == CAP_TYPE_FILE && old_cap.object != NULL) {
+        vfs_close((vfs_file_t *)old_cap.object);
     }
 
     return 0;

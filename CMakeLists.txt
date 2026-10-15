@@ -97,6 +97,7 @@ set(ZEFITE_SYSCALL_SOURCES
 # Filesystem subsystem
 set(ZEFITE_FS_SOURCES
     kernel/fs/ext2.c
+    kernel/core/vfs.c
 )
 
 # Composite kernel runtime bundle for process / syscall / integration tests
@@ -459,6 +460,15 @@ add_executable(unit_tests_ext2_write
 target_include_directories(unit_tests_ext2_write PRIVATE kernel/include)
 target_compile_definitions(unit_tests_ext2_write PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_ext2_write COMMAND unit_tests_ext2_write)
+
+add_executable(unit_tests_vfs
+    tests/unit/test_vfs.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+    kernel/drivers/vblk.c
+)
+target_include_directories(unit_tests_vfs PRIVATE kernel/include)
+target_compile_definitions(unit_tests_vfs PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_vfs COMMAND unit_tests_vfs)
 
 
 

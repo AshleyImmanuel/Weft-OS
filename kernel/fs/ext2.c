@@ -620,7 +620,7 @@ int ext2_write_file(ext2_fs_t* fs, uint32_t inode_num, uint64_t offset, const vo
 }
 
 /* Helper to insert a directory record into a parent directory */
-static int ext2_add_dir_entry(ext2_fs_t* fs, uint32_t parent_ino, const char* name, uint32_t inode_num, uint8_t file_type) {
+int ext2_add_dir_entry(ext2_fs_t* fs, uint32_t parent_ino, const char* name, uint32_t inode_num, uint8_t file_type) {
     ext2_inode_t parent_inode;
     int err = ext2_read_inode(fs, parent_ino, &parent_inode);
     if (err != EOK) {
@@ -822,8 +822,22 @@ int ext2_mkdir(ext2_fs_t* fs, const char* path, uint16_t mode) {
         return err;
     }
 
+    return ext2_mkdir_entry(fs, parent_ino, filename, mode);
+}
+
+int ext2_mkdir_entry(ext2_fs_t* fs, uint32_t parent_ino, const char* name, uint16_t mode) {
+    if (!fs || !fs->is_mounted || !name) {
+        return -EINVAL;
+    }
+
+    ext2_inode_t parent_inode;
+    int err = ext2_read_inode(fs, parent_ino, &parent_inode);
+    if (err != EOK) {
+        return err;
+    }
+
     uint32_t existing = 0;
-    if (ext2_lookup(fs, &parent_inode, filename, &existing) == EOK) {
+    if (ext2_lookup(fs, &parent_inode, name, &existing) == EOK) {
         return -EEXIST;
     }
 
@@ -881,7 +895,7 @@ int ext2_mkdir(ext2_fs_t* fs, const char* path, uint16_t mode) {
         return err;
     }
 
-    err = ext2_add_dir_entry(fs, parent_ino, filename, new_ino, EXT2_FT_DIR);
+    err = ext2_add_dir_entry(fs, parent_ino, name, new_ino, EXT2_FT_DIR);
     if (err != EOK) {
         ext2_free_block(fs, dir_blk);
         ext2_free_inode(fs, new_ino);

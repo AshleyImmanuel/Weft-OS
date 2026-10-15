@@ -8,6 +8,7 @@
 #include "zefite/mm/aspace.h"
 #include "zefite/mm/pmm.h"
 #include "zefite/capability.h"
+#include "zefite/vfs.h"
 #include "zefite/ipc.h"
 #include "zefite/service.h"
 #include "zefite/serial.h"
@@ -268,6 +269,29 @@ static int64_t sys_write_handler(uint64_t a0, uint64_t a1, uint64_t a2,
             total_written += to_copy;
         }
         return (int64_t)total_written;
+    } else if (cap.type == CAP_TYPE_FILE) {
+        vfs_file_t *file = (vfs_file_t *)cap.object;
+        char buf[SYS_WRITE_CHUNK_SIZE];
+        size_t total_written = 0;
+        while (total_written < count) {
+            size_t to_copy = count - total_written;
+            if (to_copy > sizeof(buf)) {
+                to_copy = sizeof(buf);
+            }
+            if (copy_from_user(buf, (const void *)(uptr + total_written), to_copy) != 0) {
+                return (total_written > 0) ? (int64_t)total_written : -EFAULT;
+            }
+            size_t written_now = 0;
+            int w_rc = vfs_write(file, buf, to_copy, &written_now);
+            if (w_rc != 0) {
+                return (total_written > 0) ? (int64_t)total_written : (int64_t)w_rc;
+            }
+            if (written_now == 0) {
+                break;
+            }
+            total_written += written_now;
+        }
+        return (int64_t)total_written;
     }
 
     return -EINVAL;
@@ -312,9 +336,82 @@ static int64_t sys_read_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     if (cap.type == CAP_TYPE_CONSOLE) {
         /* Non-blocking console EOF until interactive input driver is attached */
         return 0;
+    } else if (cap.type == CAP_TYPE_FILE) {
+        vfs_file_t *file = (vfs_file_t *)cap.object;
+        char buf[SYS_WRITE_CHUNK_SIZE];
+        size_t total_read = 0;
+        while (total_read < count) {
+            size_t to_read = count - total_read;
+            if (to_read > sizeof(buf)) {
+                to_read = sizeof(buf);
+            }
+            size_t read_now = 0;
+            int r_rc = vfs_read(file, buf, to_read, &read_now);
+            if (r_rc != 0) {
+                return (total_read > 0) ? (int64_t)total_read : (int64_t)r_rc;
+            }
+            if (read_now == 0) {
+                break;
+            }
+            if (copy_to_user((void *)(uptr + total_read), buf, read_now) != 0) {
+                return (total_read > 0) ? (int64_t)total_read : -EFAULT;
+            }
+            total_read += read_now;
+        }
+        return (int64_t)total_read;
     }
 
     return -EINVAL;
+}
+
+static int64_t sys_open_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                               uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    virt_addr_t upath = (virt_addr_t)a0;
+    uint32_t flags = (uint32_t)a1;
+    uint16_t mode = (uint16_t)a2;
+
+    process_t *proc = process_get_current();
+    if (proc == NULL) {
+        return -EINVAL;
+    }
+
+    size_t path_len = 0;
+    int val = validate_user_string((const char *)upath, SYS_MAX_PATH_LEN, &path_len);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+
+    char kpath[SYS_MAX_PATH_LEN];
+    if (copy_from_user(kpath, (const void *)upath, path_len + 1) != 0) {
+        return -EFAULT;
+    }
+
+    vfs_file_t *file = NULL;
+    int rc = vfs_open(kpath, flags, mode, &file);
+    if (rc != 0) {
+        return (int64_t)rc;
+    }
+
+    capability_t cap;
+    cap.type = CAP_TYPE_FILE;
+    cap.rights = CAP_RIGHT_TRANSFER;
+    if ((flags & VFS_O_RDWR) == VFS_O_RDWR) {
+        cap.rights |= CAP_RIGHT_READ | CAP_RIGHT_WRITE;
+    } else if (flags & VFS_O_WRONLY) {
+        cap.rights |= CAP_RIGHT_WRITE;
+    } else {
+        cap.rights |= CAP_RIGHT_READ;
+    }
+    cap.object = file;
+
+    handle_t h = handle_allocate(&proc->handles, cap);
+    if (h < 0) {
+        vfs_close(file);
+        return (int64_t)h;
+    }
+
+    return (int64_t)h;
 }
 
 static int64_t sys_close_handler(uint64_t a0, uint64_t a1, uint64_t a2,
@@ -550,7 +647,7 @@ static const struct syscall_entry syscall_table[SYS_MAX_SYSCALL] = {
     [SYS_mprotect]       = { .fn = sys_mprotect_handler,       .nargs = 3, .name = "sys_mprotect" },
     [SYS_write]          = { .fn = sys_write_handler,          .nargs = 3, .name = "sys_write" },
     [SYS_read]           = { .fn = sys_read_handler,           .nargs = 3, .name = "sys_read" },
-    [SYS_open]           = { .fn = NULL,                       .nargs = 3, .name = "sys_open" },
+    [SYS_open]           = { .fn = sys_open_handler,           .nargs = 3, .name = "sys_open" },
     [SYS_close]          = { .fn = sys_close_handler,          .nargs = 1, .name = "sys_close" },
     [SYS_futex]          = { .fn = NULL,                       .nargs = 4, .name = "sys_futex" },
     [SYS_channel_create] = { .fn = sys_channel_create_handler, .nargs = 1, .name = "sys_channel_create" },

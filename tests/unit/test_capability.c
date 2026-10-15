@@ -3,10 +3,16 @@
 #include <string.h>
 #include "zefite/capability.h"
 #include "zefite/ipc.h"
+#include "zefite/vfs.h"
 #include "zefite/errno.h"
 
 int channel_endpoint_close(channel_endpoint_t *ep) {
     (void)ep;
+    return 0;
+}
+
+int vfs_close(vfs_file_t *file) {
+    (void)file;
     return 0;
 }
 

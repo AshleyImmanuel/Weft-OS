@@ -29,7 +29,8 @@ typedef enum {
     CAP_TYPE_PROCESS,    /* Process execution and lifecycle control */
     CAP_TYPE_THREAD,     /* Thread execution control */
     CAP_TYPE_MEMORY,     /* Shared or anonymous memory object */
-    CAP_TYPE_CHANNEL     /* IPC message channel endpoint */
+    CAP_TYPE_CHANNEL,    /* IPC message channel endpoint */
+    CAP_TYPE_FILE        /* Open VFS file description */
 } cap_type_t;
 
 /*
