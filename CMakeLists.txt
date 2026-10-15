@@ -41,6 +41,7 @@ set(KERNEL_SOURCES
     kernel/core/timer.c
     kernel/core/sync.c
     kernel/core/thread.c
+    kernel/core/sched.c
     kernel/drivers/serial.c
     kernel/kernel_main.c
     kernel/lib/kstring.c
@@ -153,6 +154,7 @@ add_test(NAME unit_tests_sync COMMAND unit_tests_sync)
 add_executable(unit_tests_thread
     tests/unit/test_thread.c
     kernel/core/thread.c
+    kernel/core/sched.c
     kernel/core/sync.c
     kernel/core/heap.c
     kernel/lib/kstring.c
@@ -160,3 +162,15 @@ add_executable(unit_tests_thread
 target_include_directories(unit_tests_thread PRIVATE kernel/include)
 target_compile_definitions(unit_tests_thread PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_thread COMMAND unit_tests_thread)
+
+add_executable(unit_tests_sched
+    tests/unit/test_sched.c
+    kernel/core/sched.c
+    kernel/core/thread.c
+    kernel/core/sync.c
+    kernel/core/heap.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_sched PRIVATE kernel/include)
+target_compile_definitions(unit_tests_sched PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_sched COMMAND unit_tests_sched)

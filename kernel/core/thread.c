@@ -1,4 +1,5 @@
 #include "zefite/thread.h"
+#include "zefite/sched.h"
 #include "zefite/mm/heap.h"
 #include "zefite/kstring.h"
 #include "zefite/serial.h"
@@ -49,7 +50,8 @@ void thread_exit(void) {
     }
     spinlock_irqrestore(&thread_subsystem_lock, flags);
 
-    /* In subsequent scheduler phases, sched_yield() will switch to next thread */
+    sched_yield();
+
     while (1) {
         pause();
     }

@@ -13,6 +13,7 @@
 #include "zefite/timer.h"
 #include "zefite/sync.h"
 #include "zefite/thread.h"
+#include "zefite/sched.h"
 
 static void vga_puts(const char *msg) {
     volatile uint16_t *vga = (volatile uint16_t *)0xb8000;
@@ -108,6 +109,12 @@ void kernel_main(struct zefite_boot_info *info) {
                     /* Initialize Thread Subsystem */
                     thread_init_subsystem();
                     serial_puts("[THREAD] Subsystem initialized; main thread active (TID 1)\n");
+
+                    /* Initialize Cooperative Scheduler */
+                    int sched_rc = sched_init();
+                    if (sched_rc == 0) {
+                        serial_puts("[SCHED] Cooperative round-robin scheduler and idle thread initialized\n");
+                    }
                 }
             } else {
                 serial_puts("[MMAP] Error parsing memory map: ");

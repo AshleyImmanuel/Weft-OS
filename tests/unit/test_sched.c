@@ -1,0 +1,139 @@
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <assert.h>
+#include "zefite/sched.h"
+#include "zefite/thread.h"
+#include "zefite/mm/heap.h"
+#include "zefite/kstring.h"
+
+void serial_puts(const char *str) {
+    (void)str;
+}
+
+static uint8_t host_heap_pool[128 * 1024] __attribute__((aligned(16)));
+
+static void dummy_task(void *arg) {
+    (void)arg;
+}
+
+static void test_sched_init_and_idle(void) {
+    kmalloc_init(host_heap_pool, sizeof(host_heap_pool));
+    thread_init_subsystem();
+
+    int rc = sched_init();
+    assert(rc == 0);
+
+    thread_t *idle = sched_get_idle_thread();
+    assert(idle != NULL);
+    assert(kstrcmp(idle->name, "idle") == 0);
+    assert(idle->priority == 0);
+    assert(idle->state == THREAD_STATE_READY);
+    assert(sched_get_ready_count() == 0);
+
+    printf("[PASS] test_sched_init_and_idle\n");
+}
+
+static void test_sched_runqueue_fifo(void) {
+    thread_t *t1 = thread_create("task_alpha", dummy_task, NULL, 4096);
+    thread_t *t2 = thread_create("task_beta", dummy_task, NULL, 4096);
+    thread_t *t3 = thread_create("task_gamma", dummy_task, NULL, 4096);
+
+    assert(t1 != NULL && t2 != NULL && t3 != NULL);
+
+    sched_add_thread(t1);
+    sched_add_thread(t2);
+    sched_add_thread(t3);
+
+    assert(sched_get_ready_count() == 3);
+
+    thread_t *main_th = thread_get_current();
+
+    /* First yield switches from main_th to t1 (main_th queued at tail) */
+    sched_yield();
+    assert(thread_get_current() == t1);
+    assert(t1->state == THREAD_STATE_RUNNING);
+
+    /* Second yield: t1 goes to back of queue, t2 is dispatched */
+    sched_yield();
+    assert(thread_get_current() == t2);
+    assert(t2->state == THREAD_STATE_RUNNING);
+    assert(t1->state == THREAD_STATE_READY);
+
+    /* Third yield: t2 goes to back, t3 is dispatched */
+    sched_yield();
+    assert(thread_get_current() == t3);
+    assert(t3->state == THREAD_STATE_RUNNING);
+
+    /* Fourth yield: t3 goes to back, main_th is dispatched */
+    sched_yield();
+    assert(thread_get_current() == main_th);
+    assert(main_th->state == THREAD_STATE_RUNNING);
+
+    /* Fifth yield: main_th goes to back, t1 is dispatched again */
+    sched_yield();
+    assert(thread_get_current() == t1);
+    assert(t1->state == THREAD_STATE_RUNNING);
+
+    /* Clean up threads */
+    sched_remove_thread(t1);
+    sched_remove_thread(t2);
+    sched_remove_thread(t3);
+    sched_remove_thread(main_th);
+    thread_set_current(main_th);
+
+    thread_destroy(t1);
+    thread_destroy(t2);
+    thread_destroy(t3);
+
+    printf("[PASS] test_sched_runqueue_fifo\n");
+}
+
+static void test_sched_remove_thread(void) {
+    thread_t *t_target = thread_create("to_remove", dummy_task, NULL, 4096);
+    assert(t_target != NULL);
+
+    size_t count_before = sched_get_ready_count();
+    sched_add_thread(t_target);
+    assert(sched_get_ready_count() == count_before + 1);
+
+    sched_remove_thread(t_target);
+    assert(sched_get_ready_count() == count_before);
+
+    thread_destroy(t_target);
+    printf("[PASS] test_sched_remove_thread\n");
+}
+
+static void test_sched_empty_queue_yields_to_idle(void) {
+    /* Set current thread to terminated or non-requeue state */
+    thread_t *curr = thread_get_current();
+    if (curr != NULL) {
+        curr->state = THREAD_STATE_TERMINATED;
+    }
+
+    sched_yield();
+
+    /* When ready queue is empty, scheduler must dispatch idle thread */
+    thread_t *active = thread_get_current();
+    assert(active == sched_get_idle_thread());
+    assert(active->state == THREAD_STATE_RUNNING);
+
+    printf("[PASS] test_sched_empty_queue_yields_to_idle\n");
+}
+
+static void test_sched_null_defense(void) {
+    sched_add_thread(NULL);
+    sched_remove_thread(NULL);
+    printf("[PASS] test_sched_null_defense\n");
+}
+
+int main(void) {
+    printf("=== Zefite OS Cooperative Scheduler Unit Tests ===\n");
+    test_sched_init_and_idle();
+    test_sched_runqueue_fifo();
+    test_sched_remove_thread();
+    test_sched_empty_queue_yields_to_idle();
+    test_sched_null_defense();
+    printf("All Cooperative Scheduler tests PASSED successfully.\n");
+    return 0;
+}
