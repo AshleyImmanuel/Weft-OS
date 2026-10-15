@@ -12,6 +12,7 @@
 #include "zefite/mm/heap.h"
 #include "zefite/timer.h"
 #include "zefite/sync.h"
+#include "zefite/thread.h"
 
 static void vga_puts(const char *msg) {
     volatile uint16_t *vga = (volatile uint16_t *)0xb8000;
@@ -103,6 +104,10 @@ void kernel_main(struct zefite_boot_info *info) {
 
                     /* Initialize Timer Subsystem (100 Hz = 10 ms per tick) */
                     timer_init(100);
+
+                    /* Initialize Thread Subsystem */
+                    thread_init_subsystem();
+                    serial_puts("[THREAD] Subsystem initialized; main thread active (TID 1)\n");
                 }
             } else {
                 serial_puts("[MMAP] Error parsing memory map: ");

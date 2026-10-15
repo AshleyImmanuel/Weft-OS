@@ -26,6 +26,7 @@ set(CMAKE_ASM_NASM_FLAGS "-f win64")
 set(KERNEL_SOURCES
     kernel/arch/x86_64/boot.asm
     kernel/arch/x86_64/interrupts.asm
+    kernel/arch/x86_64/switch.asm
     kernel/arch/x86_64/gdt.c
     kernel/arch/x86_64/idt.c
     kernel/arch/x86_64/exceptions.c
@@ -39,6 +40,7 @@ set(KERNEL_SOURCES
     kernel/core/heap.c
     kernel/core/timer.c
     kernel/core/sync.c
+    kernel/core/thread.c
     kernel/drivers/serial.c
     kernel/kernel_main.c
     kernel/lib/kstring.c
@@ -147,3 +149,14 @@ add_executable(unit_tests_sync
 target_include_directories(unit_tests_sync PRIVATE kernel/include)
 target_compile_definitions(unit_tests_sync PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_sync COMMAND unit_tests_sync)
+
+add_executable(unit_tests_thread
+    tests/unit/test_thread.c
+    kernel/core/thread.c
+    kernel/core/sync.c
+    kernel/core/heap.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_thread PRIVATE kernel/include)
+target_compile_definitions(unit_tests_thread PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_thread COMMAND unit_tests_thread)

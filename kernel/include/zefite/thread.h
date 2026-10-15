@@ -1,0 +1,61 @@
+#ifndef ZEFITE_THREAD_H
+#define ZEFITE_THREAD_H
+
+#include "zefite/types.h"
+#include "zefite/sync.h"
+
+typedef uint32_t tid_t;
+#define THREAD_INVALID_TID 0
+#define THREAD_DEFAULT_STACK_SIZE (16 * 1024) /* 16 KiB */
+#define THREAD_NAME_MAX 32
+
+typedef enum thread_state {
+    THREAD_STATE_EMBRYO = 0,
+    THREAD_STATE_READY,
+    THREAD_STATE_RUNNING,
+    THREAD_STATE_BLOCKED,
+    THREAD_STATE_TERMINATED
+} thread_state_t;
+
+typedef void (*thread_entry_fn)(void *arg);
+
+/* Saved callee registers on stack during voluntary context switch */
+typedef struct thread_context {
+    uint64_t rsi;
+    uint64_t rdi;
+    uint64_t r15;
+    uint64_t r14;
+    uint64_t r13;
+    uint64_t r12;
+    uint64_t rbx;
+    uint64_t rbp;
+    uint64_t rip;
+} thread_context_t;
+
+typedef struct thread {
+    tid_t tid;
+    char name[THREAD_NAME_MAX];
+    thread_state_t state;
+    uint64_t *rsp;            /* Current stack pointer */
+    void *stack_base;         /* Base pointer of allocated stack buffer */
+    size_t stack_size;        /* Total allocated stack size in bytes */
+    thread_entry_fn entry;    /* Thread entry function */
+    void *arg;                /* Argument passed to entry function */
+    uint32_t priority;       /* Scheduling priority */
+    uint64_t runtime_ticks;   /* Monotonic ticks consumed */
+    struct thread *next;      /* List linkage */
+} thread_t;
+
+int thread_init_subsystem(void);
+thread_t *thread_create(const char *name, thread_entry_fn entry, void *arg, size_t stack_size);
+void thread_destroy(thread_t *thread);
+thread_t *thread_get_current(void);
+void thread_set_current(thread_t *thread);
+void thread_exit(void);
+void thread_trampoline(void);
+
+#if !defined(ZEFITE_HOST_TEST)
+extern void thread_switch_asm(uint64_t **old_rsp, uint64_t *new_rsp);
+#endif
+
+#endif /* ZEFITE_THREAD_H */
