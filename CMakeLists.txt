@@ -61,6 +61,7 @@ set(ZEFITE_CORE_SOURCES
     kernel/core/sync.c
     kernel/core/timer.c
     kernel/core/panic.c
+    kernel/core/device.c
 )
 
 # Memory management subsystem
@@ -380,6 +381,17 @@ add_executable(unit_tests_security_adversarial
 target_include_directories(unit_tests_security_adversarial PRIVATE kernel/include)
 target_compile_definitions(unit_tests_security_adversarial PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_security_adversarial COMMAND unit_tests_security_adversarial)
+
+add_executable(unit_tests_device
+    tests/unit/test_device.c
+    kernel/core/device.c
+    kernel/core/sync.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_device PRIVATE kernel/include)
+target_compile_definitions(unit_tests_device PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_device COMMAND unit_tests_device)
+
 
 
 
