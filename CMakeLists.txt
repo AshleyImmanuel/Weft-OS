@@ -25,6 +25,7 @@ set(CMAKE_ASM_NASM_FLAGS "-f win64")
 # Kernel source files
 set(KERNEL_SOURCES
     kernel/arch/x86_64/boot.asm
+    kernel/core/bootinfo.c
     kernel/drivers/serial.c
     kernel/kernel_main.c
     kernel/lib/kstring.c
@@ -59,4 +60,11 @@ add_executable(unit_tests_kstring
     kernel/lib/kstring.c
 )
 target_include_directories(unit_tests_kstring PRIVATE kernel/include)
+
+add_executable(unit_tests_bootinfo
+    tests/unit/test_bootinfo.c
+    kernel/core/bootinfo.c
+)
+target_include_directories(unit_tests_bootinfo PRIVATE kernel/include)
+
 

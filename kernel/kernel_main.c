@@ -22,6 +22,20 @@ void kernel_main(struct zefite_boot_info *info) {
         serial_puts("Boot Info Address: ");
         serial_put_hex((uint64_t)info);
         serial_puts("\n");
+
+        int valid = bootinfo_validate(info);
+        if (valid == BOOTINFO_OK) {
+            uint64_t usable = bootinfo_get_usable_memory(info);
+            serial_puts("Boot Info Validated. Usable RAM bytes: ");
+            serial_put_hex(usable);
+            serial_puts("\n");
+        } else {
+            serial_puts("Boot Info Invalid, code: ");
+            serial_put_hex((uint64_t)valid);
+            serial_puts("\n");
+        }
+    } else {
+        serial_puts("Boot Info: None provided (standalone direct boot)\n");
     }
 
     /* Visual screen buffer indication */
