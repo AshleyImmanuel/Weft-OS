@@ -1,0 +1,52 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(ZefiteOS LANGUAGES C ASM_NASM)
+
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+# Enforce freestanding bare-metal compilation flags
+set(KERNEL_C_FLAGS
+    -ffreestanding
+    -mno-red-zone
+    -fno-stack-protector
+    -fno-pie
+    -m64
+    -O2
+    -fno-asynchronous-unwind-tables
+    -fno-exceptions
+    -Wall
+    -Wextra
+)
+
+# NASM 64-bit flags
+set(CMAKE_ASM_NASM_FLAGS "-f win64")
+
+# Kernel source files
+set(KERNEL_SOURCES
+    kernel/arch/x86_64/boot.asm
+    kernel/kernel_main.c
+)
+
+add_executable(zefite_kernel ${KERNEL_SOURCES})
+
+target_compile_options(zefite_kernel PRIVATE
+    $<$<COMPILE_LANGUAGE:C>:${KERNEL_C_FLAGS}>
+)
+
+target_include_directories(zefite_kernel PRIVATE
+    kernel/include
+)
+
+# Linker flags for bare-metal x86-64 executable
+target_link_options(zefite_kernel PRIVATE
+    -nostdlib
+    -Wl,--image-base=0x100000
+    -Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/kernel/arch/x86_64/linker.ld
+)
+
+# Generate flat binary and raw image alongside the PE executable
+add_custom_command(TARGET zefite_kernel POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:zefite_kernel> ${CMAKE_BINARY_DIR}/zefite_kernel.bin
+    COMMENT "Generating raw kernel binary zefite_kernel.bin"
+)
