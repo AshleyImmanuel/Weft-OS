@@ -42,6 +42,7 @@ set(KERNEL_SOURCES
     kernel/core/sync.c
     kernel/core/thread.c
     kernel/core/sched.c
+    kernel/core/panic.c
     kernel/drivers/serial.c
     kernel/kernel_main.c
     kernel/lib/kstring.c
@@ -189,3 +190,11 @@ add_executable(unit_tests_preempt
 target_include_directories(unit_tests_preempt PRIVATE kernel/include)
 target_compile_definitions(unit_tests_preempt PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_preempt COMMAND unit_tests_preempt)
+
+add_executable(unit_tests_panic
+    tests/unit/test_panic.c
+    kernel/core/panic.c
+)
+target_include_directories(unit_tests_panic PRIVATE kernel/include)
+target_compile_definitions(unit_tests_panic PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_panic COMMAND unit_tests_panic)
