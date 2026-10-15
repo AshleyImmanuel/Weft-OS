@@ -33,6 +33,9 @@ uint32_t timer_get_frequency(void);
 int  timer_register_event(timer_event_t *event, uint64_t delay_ms, uint64_t interval_ms, timer_callback_t callback, void *context);
 int  timer_cancel_event(timer_event_t *event);
 
+typedef void (*timer_tick_hook_fn)(void);
+void timer_set_tick_hook(timer_tick_hook_fn hook);
+
 void timer_sleep_ms(uint64_t ms);
 
 #endif /* ZEFITE_TIMER_H */

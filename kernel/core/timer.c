@@ -6,6 +6,11 @@
 static uint64_t monotonic_ticks = 0;
 static uint32_t configured_frequency = TIMER_DEFAULT_FREQ_HZ;
 static timer_event_t *event_list_head = NULL;
+static timer_tick_hook_fn global_tick_hook = NULL;
+
+void timer_set_tick_hook(timer_tick_hook_fn hook) {
+    global_tick_hook = hook;
+}
 
 void timer_init(uint32_t frequency_hz) {
     if (frequency_hz == 0) {
@@ -36,6 +41,10 @@ void timer_on_tick(void) {
             }
         }
         curr = curr->next;
+    }
+
+    if (global_tick_hook) {
+        global_tick_hook();
     }
 }
 

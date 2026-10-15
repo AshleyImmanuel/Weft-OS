@@ -41,9 +41,10 @@ typedef struct thread {
     size_t stack_size;        /* Total allocated stack size in bytes */
     thread_entry_fn entry;    /* Thread entry function */
     void *arg;                /* Argument passed to entry function */
-    uint32_t priority;       /* Scheduling priority */
-    uint64_t runtime_ticks;   /* Monotonic ticks consumed */
-    struct thread *next;      /* List linkage */
+    uint32_t priority;            /* Scheduling priority */
+    uint32_t time_slice_remaining;/* Remaining ticks in scheduling quantum */
+    uint64_t runtime_ticks;       /* Monotonic ticks consumed */
+    struct thread *next;          /* List linkage */
 } thread_t;
 
 int thread_init_subsystem(void);

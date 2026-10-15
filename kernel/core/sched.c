@@ -1,5 +1,6 @@
 #include "zefite/sched.h"
 #include "zefite/sync.h"
+#include "zefite/timer.h"
 #include "zefite/serial.h"
 
 static thread_t *idle_thread = NULL;
@@ -7,6 +8,7 @@ static thread_t *ready_queue_head = NULL;
 static thread_t *ready_queue_tail = NULL;
 static size_t ready_count = 0;
 static spinlock_t sched_lock = SPINLOCK_INIT;
+static bool preemption_enabled = true;
 
 static void idle_worker(void *arg) {
     (void)arg;
@@ -21,12 +23,16 @@ int sched_init(void) {
     ready_queue_head = NULL;
     ready_queue_tail = NULL;
     ready_count = 0;
+    preemption_enabled = true;
 
     idle_thread = thread_create("idle", idle_worker, NULL, THREAD_DEFAULT_STACK_SIZE);
     if (idle_thread != NULL) {
         idle_thread->priority = 0;
         idle_thread->state = THREAD_STATE_READY;
+        idle_thread->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
     }
+
+    timer_set_tick_hook(sched_on_timer_tick);
 
     spinlock_irqrestore(&sched_lock, flags);
     return (idle_thread != NULL) ? 0 : -1;
@@ -135,6 +141,7 @@ void sched_yield(void) {
 
     if (next != NULL) {
         next->state = THREAD_STATE_RUNNING;
+        next->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
         thread_set_current(next);
     }
 
@@ -152,4 +159,41 @@ void sched_yield(void) {
 
 void sched_schedule(void) {
     sched_yield();
+}
+
+void sched_set_preemption_enabled(bool enabled) {
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    preemption_enabled = enabled;
+    spinlock_irqrestore(&sched_lock, flags);
+}
+
+bool sched_is_preemption_enabled(void) {
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    bool enabled = preemption_enabled;
+    spinlock_irqrestore(&sched_lock, flags);
+    return enabled;
+}
+
+void sched_on_timer_tick(void) {
+    thread_t *curr = thread_get_current();
+    if (curr == NULL) {
+        return;
+    }
+
+    curr->runtime_ticks++;
+
+    if (!preemption_enabled) {
+        return;
+    }
+
+    if (curr->time_slice_remaining > 0) {
+        curr->time_slice_remaining--;
+    }
+
+    if (curr->time_slice_remaining == 0) {
+        curr->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
+        if (ready_count > 0) {
+            sched_yield();
+        }
+    }
 }

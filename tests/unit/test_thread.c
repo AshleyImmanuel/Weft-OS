@@ -11,6 +11,10 @@ void serial_puts(const char *str) {
     (void)str;
 }
 
+void pit_init(uint32_t frequency_hz) {
+    (void)frequency_hz;
+}
+
 static uint8_t host_heap_pool[128 * 1024] __attribute__((aligned(16)));
 
 static int dummy_run_count = 0;

@@ -155,6 +155,7 @@ add_executable(unit_tests_thread
     tests/unit/test_thread.c
     kernel/core/thread.c
     kernel/core/sched.c
+    kernel/core/timer.c
     kernel/core/sync.c
     kernel/core/heap.c
     kernel/lib/kstring.c
@@ -167,6 +168,7 @@ add_executable(unit_tests_sched
     tests/unit/test_sched.c
     kernel/core/sched.c
     kernel/core/thread.c
+    kernel/core/timer.c
     kernel/core/sync.c
     kernel/core/heap.c
     kernel/lib/kstring.c
@@ -174,3 +176,16 @@ add_executable(unit_tests_sched
 target_include_directories(unit_tests_sched PRIVATE kernel/include)
 target_compile_definitions(unit_tests_sched PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_sched COMMAND unit_tests_sched)
+
+add_executable(unit_tests_preempt
+    tests/unit/test_preempt.c
+    kernel/core/sched.c
+    kernel/core/thread.c
+    kernel/core/timer.c
+    kernel/core/sync.c
+    kernel/core/heap.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_preempt PRIVATE kernel/include)
+target_compile_definitions(unit_tests_preempt PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_preempt COMMAND unit_tests_preempt)

@@ -17,6 +17,7 @@ int thread_init_subsystem(void) {
     kstrncpy(kernel_main_thread.name, "kernel_main", THREAD_NAME_MAX - 1);
     kernel_main_thread.state = THREAD_STATE_RUNNING;
     kernel_main_thread.priority = 10;
+    kernel_main_thread.time_slice_remaining = 5;
     kernel_main_thread.runtime_ticks = 0;
     kernel_main_thread.next = NULL;
 
@@ -98,6 +99,7 @@ thread_t *thread_create(const char *name, thread_entry_fn entry, void *arg, size
     thread->entry = entry;
     thread->arg = arg;
     thread->priority = 5;
+    thread->time_slice_remaining = 5;
     thread->runtime_ticks = 0;
     thread->next = NULL;
 
