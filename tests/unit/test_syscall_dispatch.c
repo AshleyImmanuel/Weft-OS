@@ -20,6 +20,11 @@ void serial_put_dec(uint64_t val) {
     (void)val;
 }
 
+void serial_write(const char *buf, size_t len) {
+    (void)buf;
+    (void)len;
+}
+
 void pit_init(uint32_t frequency_hz) {
     (void)frequency_hz;
 }
@@ -75,6 +80,47 @@ static void test_dispatch_bridge_execution(void) {
     regs.rax = SYS_time;
     syscall_dispatch_entry(&regs);
     assert((int64_t)regs.rax >= 0);
+
+    /* SYS_sleep */
+    regs.rax = SYS_sleep;
+    regs.rdi = 0;
+    syscall_dispatch_entry(&regs);
+    assert(regs.rax == 0);
+
+    /* SYS_write */
+    const char *test_msg = "test user output";
+    regs.rax = SYS_write;
+    regs.rdi = 1; /* stdout */
+    regs.rsi = (uint64_t)test_msg;
+    regs.rdx = strlen(test_msg);
+    syscall_dispatch_entry(&regs);
+    assert(regs.rax == (uint64_t)strlen(test_msg));
+
+    /* SYS_write with zero count */
+    regs.rax = SYS_write;
+    regs.rdi = 1;
+    regs.rsi = (uint64_t)test_msg;
+    regs.rdx = 0;
+    syscall_dispatch_entry(&regs);
+    assert(regs.rax == 0);
+
+    /* SYS_write with invalid fd */
+    regs.rax = SYS_write;
+    regs.rdi = 99;
+    regs.rsi = (uint64_t)test_msg;
+    regs.rdx = 5;
+    syscall_dispatch_entry(&regs);
+    assert((int64_t)regs.rax == -EBADF);
+
+    /* SYS_sysinfo */
+    struct zefite_sysinfo sysinfo_buf;
+    memset(&sysinfo_buf, 0, sizeof(sysinfo_buf));
+    regs.rax = SYS_sysinfo;
+    regs.rdi = (uint64_t)&sysinfo_buf;
+    syscall_dispatch_entry(&regs);
+    assert(regs.rax == 0);
+    assert(sysinfo_buf.process_count >= 1);
+    assert(sysinfo_buf.thread_count >= 1);
 
     /* Unknown / unallocated syscall returns -ENOSYS */
     regs.rax = 999;

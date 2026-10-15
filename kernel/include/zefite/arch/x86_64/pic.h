@@ -17,6 +17,19 @@
 #define PIC1_VECTOR_BASE 0x20 /* Vector 32 */
 #define PIC2_VECTOR_BASE 0x28 /* Vector 40 */
 
+#define PIC_NUM_IRQS         16
+#define PIC_MASTER_IRQS      8
+
+#define PIC_ICW1_INIT        0x10
+#define PIC_ICW1_ICW4        0x01
+#define PIC_ICW4_8086        0x01
+
+#define PIC1_CASCADE_SLAVE   0x04 /* Master has slave on IRQ2 (bit 2) */
+#define PIC2_CASCADE_ID      0x02 /* Slave identity is IRQ2 */
+
+#define PIC_MASK_ALL_8       0xFF
+#define PIC_MASK_ALL_16      0xFFFF
+
 void pic_init(void);
 void pic_send_eoi(uint8_t irq);
 void pic_enable_irq(uint8_t irq);

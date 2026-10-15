@@ -2,26 +2,26 @@
 #include "zefite/arch/x86_64/cpu.h"
 #include "zefite/serial.h"
 
-static uint16_t current_mask = 0xFFFF;
+static uint16_t current_mask = PIC_MASK_ALL_16;
 
 void pic_send_eoi(uint8_t irq) {
-    if (irq >= 8) {
+    if (irq >= PIC_MASTER_IRQS) {
         outb(PIC2_COMMAND, PIC_EOI);
     }
     outb(PIC1_COMMAND, PIC_EOI);
 }
 
 void pic_enable_irq(uint8_t irq) {
-    if (irq >= 16) return;
+    if (irq >= PIC_NUM_IRQS) return;
     current_mask = pic_compute_unmask(current_mask, irq);
     outb(PIC1_DATA, pic_compute_master_mask(current_mask));
     outb(PIC2_DATA, pic_compute_slave_mask(current_mask));
 }
 
 void pic_disable_irq(uint8_t irq) {
-    if (irq >= 16) return;
+    if (irq >= PIC_NUM_IRQS) return;
     current_mask = pic_compute_mask(current_mask, irq);
-    if (irq < 8) {
+    if (irq < PIC_MASTER_IRQS) {
         outb(PIC1_DATA, pic_compute_master_mask(current_mask));
     } else {
         outb(PIC2_DATA, pic_compute_slave_mask(current_mask));
@@ -61,20 +61,20 @@ bool pic_is_spurious(uint8_t irq) {
 }
 
 void pic_disable(void) {
-    current_mask = 0xFFFF;
-    outb(PIC1_DATA, 0xFF);
-    outb(PIC2_DATA, 0xFF);
+    current_mask = PIC_MASK_ALL_16;
+    outb(PIC1_DATA, PIC_MASK_ALL_8);
+    outb(PIC2_DATA, PIC_MASK_ALL_8);
 }
 
 void pic_init(void) {
     /* Mask everything during initialization */
-    outb(PIC1_DATA, 0xFF);
-    outb(PIC2_DATA, 0xFF);
+    outb(PIC1_DATA, PIC_MASK_ALL_8);
+    outb(PIC2_DATA, PIC_MASK_ALL_8);
 
     /* ICW1: Start initialization sequence in cascade mode */
-    outb(PIC1_COMMAND, 0x11);
+    outb(PIC1_COMMAND, PIC_ICW1_INIT | PIC_ICW1_ICW4);
     io_wait();
-    outb(PIC2_COMMAND, 0x11);
+    outb(PIC2_COMMAND, PIC_ICW1_INIT | PIC_ICW1_ICW4);
     io_wait();
 
     /* ICW2: Vector offsets */
@@ -83,16 +83,16 @@ void pic_init(void) {
     outb(PIC2_DATA, PIC2_VECTOR_BASE);
     io_wait();
 
-    /* ICW3: Cascade setup: Master has slave on IRQ2 (0x04), Slave identity is 2 (0x02) */
-    outb(PIC1_DATA, 0x04);
+    /* ICW3: Cascade setup: Master has slave on IRQ2, Slave identity is 2 */
+    outb(PIC1_DATA, PIC1_CASCADE_SLAVE);
     io_wait();
-    outb(PIC2_DATA, 0x02);
+    outb(PIC2_DATA, PIC2_CASCADE_ID);
     io_wait();
 
     /* ICW4: 8086/88 mode */
-    outb(PIC1_DATA, 0x01);
+    outb(PIC1_DATA, PIC_ICW4_8086);
     io_wait();
-    outb(PIC2_DATA, 0x01);
+    outb(PIC2_DATA, PIC_ICW4_8086);
     io_wait();
 
     /* Leave all IRQ lines masked until drivers enable specific lines */

@@ -47,16 +47,22 @@ void kpanic_dump_backtrace(uint64_t rbp_start, size_t max_depth) {
     serial_puts("-----------------------\n");
 }
 
+#define VGA_TEXT_BUFFER_PHYS   0x000B8000ULL
+#define VGA_SCREEN_WIDTH       80
+#define VGA_COLOR_WHITE        0x0F
+#define VGA_COLOR_RED          0x04
+#define VGA_PANIC_ATTR         ((uint16_t)(((VGA_COLOR_RED) << 12) | ((VGA_COLOR_WHITE) << 8)))
+
 static void panic_vga_alert(const char *msg) {
 #if !defined(ZEFITE_HOST_TEST)
-    volatile uint16_t *vga = (volatile uint16_t *)0xb8000;
+    volatile uint16_t *vga = (volatile uint16_t *)VGA_TEXT_BUFFER_PHYS;
     const char *prefix = "KERNEL PANIC: ";
     int idx = 0;
-    for (int i = 0; prefix[i] != '\0' && idx < 80; i++) {
-        vga[idx++] = (uint16_t)((0x4F << 8) | (uint8_t)prefix[i]);
+    for (int i = 0; prefix[i] != '\0' && idx < VGA_SCREEN_WIDTH; i++) {
+        vga[idx++] = (uint16_t)(VGA_PANIC_ATTR | (uint8_t)prefix[i]);
     }
-    for (int i = 0; msg && msg[i] != '\0' && idx < 80; i++) {
-        vga[idx++] = (uint16_t)((0x4F << 8) | (uint8_t)msg[i]);
+    for (int i = 0; msg && msg[i] != '\0' && idx < VGA_SCREEN_WIDTH; i++) {
+        vga[idx++] = (uint16_t)(VGA_PANIC_ATTR | (uint8_t)msg[i]);
     }
 #else
     (void)msg;

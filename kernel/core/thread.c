@@ -14,10 +14,10 @@ int thread_init_subsystem(void) {
 
     kmemset(&kernel_main_thread, 0, sizeof(thread_t));
     kernel_main_thread.tid = next_tid++;
-    kstrncpy(kernel_main_thread.name, "kernel_main", THREAD_NAME_MAX - 1);
+    kstrlcpy(kernel_main_thread.name, "kernel_main", THREAD_NAME_MAX);
     kernel_main_thread.state = THREAD_STATE_RUNNING;
-    kernel_main_thread.priority = 10;
-    kernel_main_thread.time_slice_remaining = 5;
+    kernel_main_thread.priority = THREAD_KERNEL_PRIORITY;
+    kernel_main_thread.time_slice_remaining = SCHED_DEFAULT_QUANTUM;
     kernel_main_thread.runtime_ticks = 0;
     kernel_main_thread.next = NULL;
 
@@ -86,20 +86,15 @@ thread_t *thread_create(const char *name, thread_entry_fn entry, void *arg, size
     thread->tid = next_tid++;
     spinlock_irqrestore(&thread_subsystem_lock, flags);
 
-    if (name != NULL) {
-        kstrncpy(thread->name, name, THREAD_NAME_MAX - 1);
-        thread->name[THREAD_NAME_MAX - 1] = '\0';
-    } else {
-        kstrcpy(thread->name, "unnamed");
-    }
+    kstrlcpy(thread->name, (name != NULL) ? name : "unnamed", THREAD_NAME_MAX);
 
     thread->state = THREAD_STATE_READY;
     thread->stack_base = stack;
     thread->stack_size = stack_size;
     thread->entry = entry;
     thread->arg = arg;
-    thread->priority = 5;
-    thread->time_slice_remaining = 5;
+    thread->priority = THREAD_DEFAULT_PRIORITY;
+    thread->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
     thread->runtime_ticks = 0;
     thread->next = NULL;
 

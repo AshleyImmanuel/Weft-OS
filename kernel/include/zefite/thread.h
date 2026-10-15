@@ -11,6 +11,9 @@ typedef uint32_t tid_t;
 #define THREAD_DEFAULT_STACK_SIZE (16 * 1024) /* 16 KiB */
 #define THREAD_NAME_MAX 32
 
+#define THREAD_DEFAULT_PRIORITY 5
+#define THREAD_KERNEL_PRIORITY  10
+
 typedef enum thread_state {
     THREAD_STATE_EMBRYO = 0,
     THREAD_STATE_READY,

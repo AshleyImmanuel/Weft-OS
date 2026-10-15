@@ -23,7 +23,7 @@ void gdt_set_tss(int num, uint64_t base, uint32_t limit) {
     tss_desc->limit_low   = (uint16_t)(limit & 0xFFFF);
     tss_desc->base_low    = (uint16_t)(base & 0xFFFF);
     tss_desc->base_middle = (uint8_t)((base >> 16) & 0xFF);
-    tss_desc->access      = 0x89; /* Present, DPL 0, 64-bit TSS Available */
+    tss_desc->access      = GDT_ACCESS_TSS64;
     tss_desc->granularity = (uint8_t)((limit >> 16) & 0x0F);
     tss_desc->base_high   = (uint8_t)((base >> 24) & 0xFF);
     tss_desc->base_upper  = (uint32_t)((base >> 32) & 0xFFFFFFFF);
@@ -73,28 +73,28 @@ void gdt_init(void) {
     gp.limit = (uint16_t)(sizeof(gdt) - 1);
     gp.base  = (uint64_t)&gdt;
 
-    /* 0x00: Null descriptor */
-    gdt_set_gate(0, 0, 0, 0, 0);
+    /* Null descriptor */
+    gdt_set_gate(GDT_GATE_NULL, 0, 0, 0, 0);
 
-    /* 0x08: Kernel 64-bit Code Segment (Executable, Read, Conforming=0, 64-bit long mode bit=1) */
-    gdt_set_gate(1, 0, 0xFFFFFFFF, 0x9A, 0xA0);
+    /* Kernel 64-bit Code Segment */
+    gdt_set_gate(GDT_GATE_KERNEL_CS, 0, GDT_LIMIT_MAX, GDT_ACCESS_KERNEL_CODE64, GDT_GRAN_64BIT_CODE);
 
-    /* 0x10: Kernel Data Segment (Read/Write, Expand-down=0) */
-    gdt_set_gate(2, 0, 0xFFFFFFFF, 0x92, 0xC0);
+    /* Kernel Data Segment */
+    gdt_set_gate(GDT_GATE_KERNEL_DS, 0, GDT_LIMIT_MAX, GDT_ACCESS_KERNEL_DATA, GDT_GRAN_32BIT_COMPAT);
 
-    /* 0x18: User 32-bit Code Segment (STAR SYSRET Base Selector, DPL 3) */
-    gdt_set_gate(3, 0, 0xFFFFFFFF, 0xFA, 0xC0);
+    /* User 32-bit Code Segment (STAR SYSRET Base Selector, DPL 3) */
+    gdt_set_gate(GDT_GATE_USER_CS32, 0, GDT_LIMIT_MAX, GDT_ACCESS_USER_CODE32, GDT_GRAN_32BIT_COMPAT);
 
-    /* 0x20: User Data Segment (DPL 3, Read/Write) */
-    gdt_set_gate(4, 0, 0xFFFFFFFF, 0xF2, 0xC0);
+    /* User Data Segment (DPL 3, Read/Write) */
+    gdt_set_gate(GDT_GATE_USER_DS, 0, GDT_LIMIT_MAX, GDT_ACCESS_USER_DATA, GDT_GRAN_32BIT_COMPAT);
 
-    /* 0x28: User 64-bit Code Segment (DPL 3, Executable, Read, 64-bit long mode bit=1) */
-    gdt_set_gate(5, 0, 0xFFFFFFFF, 0xFA, 0xA0);
+    /* User 64-bit Code Segment (DPL 3, Executable, Read) */
+    gdt_set_gate(GDT_GATE_USER_CS64, 0, GDT_LIMIT_MAX, GDT_ACCESS_USER_CODE64, GDT_GRAN_64BIT_CODE);
 
-    /* 0x30: 64-bit Task State Segment (16 bytes, occupying slots 6 and 7) */
+    /* 64-bit Task State Segment */
     tss_init();
     struct tss64 *tss = tss_get();
-    gdt_set_tss(6, (uint64_t)tss, sizeof(struct tss64) - 1);
+    gdt_set_tss(GDT_GATE_TSS, (uint64_t)tss, sizeof(struct tss64) - 1);
 
     load_gdt(&gp);
     reload_segments(KERNEL_CS, KERNEL_DS);

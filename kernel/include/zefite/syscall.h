@@ -42,6 +42,19 @@
 /* Maximum Arguments supported by Syscall ABI */
 #define SYS_MAX_ARGS          6
 
+#define SYS_MAX_PATH_LEN      1024
+#define SYS_MAX_STRING_LEN    1024
+
+/* Structured System Information Block */
+struct zefite_sysinfo {
+    uint64_t uptime_ms;
+    uint64_t total_ram_bytes;
+    uint64_t free_ram_bytes;
+    uint32_t process_count;
+    uint32_t thread_count;
+    uint64_t reserved[3];
+};
+
 /* Register Context Frame passed to/from low-level entry */
 struct syscall_regs {
     uint64_t r15;
