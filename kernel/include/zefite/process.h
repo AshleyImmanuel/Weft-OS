@@ -5,6 +5,7 @@
 #include "zefite/sync.h"
 #include "zefite/mm/aspace.h"
 #include "zefite/thread.h"
+#include "zefite/capability.h"
 
 typedef uint32_t pid_t;
 
@@ -33,6 +34,7 @@ typedef struct process {
     spinlock_t lock;
 
     aspace_t *aspace;             /* Virtual address space */
+    handle_table_t handles;       /* Per-process Capability Handle Table */
 
     struct process *parent;       /* Parent process */
     struct process *children;     /* Head of child processes list */

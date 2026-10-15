@@ -217,7 +217,7 @@ static int64_t sys_mprotect_handler(uint64_t a0, uint64_t a1, uint64_t a2,
 static int64_t sys_write_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                                 uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a3; (void)a4; (void)a5;
-    int fd = (int)a0;
+    handle_t h = (handle_t)a0;
     virt_addr_t uptr = (virt_addr_t)a1;
     size_t count = (size_t)a2;
 
@@ -225,9 +225,24 @@ static int64_t sys_write_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         return 0;
     }
 
-    /* Standard output (1) and standard error (2) directed to serial console */
-    if (fd != 1 && fd != 2) {
-        return -EBADF;
+    process_t *proc = process_get_current();
+    capability_t cap;
+    int rc;
+
+    if (proc != NULL) {
+        rc = handle_lookup(&proc->handles, h, CAP_RIGHT_WRITE, &cap);
+    } else {
+        if (h == CAP_STDOUT_HANDLE || h == CAP_STDERR_HANDLE) {
+            cap.type = CAP_TYPE_CONSOLE;
+            cap.rights = CAP_RIGHT_WRITE;
+            rc = 0;
+        } else {
+            rc = -EBADF;
+        }
+    }
+
+    if (rc != 0) {
+        return (int64_t)rc;
     }
 
     int val = validate_user_ptr((const void *)uptr, count, UACCESS_READ);
@@ -235,21 +250,81 @@ static int64_t sys_write_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         return (int64_t)val;
     }
 
-    char buf[SYS_WRITE_CHUNK_SIZE];
-    size_t total_written = 0;
-    while (total_written < count) {
-        size_t to_copy = count - total_written;
-        if (to_copy > sizeof(buf)) {
-            to_copy = sizeof(buf);
+    if (cap.type == CAP_TYPE_CONSOLE) {
+        char buf[SYS_WRITE_CHUNK_SIZE];
+        size_t total_written = 0;
+        while (total_written < count) {
+            size_t to_copy = count - total_written;
+            if (to_copy > sizeof(buf)) {
+                to_copy = sizeof(buf);
+            }
+            if (copy_from_user(buf, (const void *)(uptr + total_written), to_copy) != 0) {
+                return (total_written > 0) ? (int64_t)total_written : -EFAULT;
+            }
+            serial_write(buf, to_copy);
+            total_written += to_copy;
         }
-        if (copy_from_user(buf, (const void *)(uptr + total_written), to_copy) != 0) {
-            return (total_written > 0) ? (int64_t)total_written : -EFAULT;
-        }
-        serial_write(buf, to_copy);
-        total_written += to_copy;
+        return (int64_t)total_written;
     }
 
-    return (int64_t)total_written;
+    return -EINVAL;
+}
+
+static int64_t sys_read_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                               uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    handle_t h = (handle_t)a0;
+    virt_addr_t uptr = (virt_addr_t)a1;
+    size_t count = (size_t)a2;
+
+    if (count == 0) {
+        return 0;
+    }
+
+    process_t *proc = process_get_current();
+    capability_t cap;
+    int rc;
+
+    if (proc != NULL) {
+        rc = handle_lookup(&proc->handles, h, CAP_RIGHT_READ, &cap);
+    } else {
+        if (h == CAP_STDIN_HANDLE) {
+            cap.type = CAP_TYPE_CONSOLE;
+            cap.rights = CAP_RIGHT_READ;
+            rc = 0;
+        } else {
+            rc = -EBADF;
+        }
+    }
+
+    if (rc != 0) {
+        return (int64_t)rc;
+    }
+
+    int val = validate_user_ptr((void *)uptr, count, UACCESS_WRITE);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+
+    if (cap.type == CAP_TYPE_CONSOLE) {
+        /* Non-blocking console EOF until interactive input driver is attached */
+        return 0;
+    }
+
+    return -EINVAL;
+}
+
+static int64_t sys_close_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    handle_t h = (handle_t)a0;
+
+    process_t *proc = process_get_current();
+    if (proc == NULL) {
+        return (h == CAP_STDIN_HANDLE || h == CAP_STDOUT_HANDLE || h == CAP_STDERR_HANDLE) ? 0 : -EBADF;
+    }
+
+    return (int64_t)handle_close(&proc->handles, h);
 }
 
 static int64_t sys_sysinfo_handler(uint64_t a0, uint64_t a1, uint64_t a2,
@@ -291,9 +366,9 @@ static const struct syscall_entry syscall_table[SYS_MAX_SYSCALL] = {
     [SYS_munmap]         = { .fn = sys_munmap_handler,    .nargs = 2, .name = "sys_munmap" },
     [SYS_mprotect]       = { .fn = sys_mprotect_handler,  .nargs = 3, .name = "sys_mprotect" },
     [SYS_write]          = { .fn = sys_write_handler,     .nargs = 3, .name = "sys_write" },
-    [SYS_read]           = { .fn = NULL,                  .nargs = 3, .name = "sys_read" },
+    [SYS_read]           = { .fn = sys_read_handler,      .nargs = 3, .name = "sys_read" },
     [SYS_open]           = { .fn = NULL,                  .nargs = 3, .name = "sys_open" },
-    [SYS_close]          = { .fn = NULL,                  .nargs = 1, .name = "sys_close" },
+    [SYS_close]          = { .fn = sys_close_handler,     .nargs = 1, .name = "sys_close" },
     [SYS_futex]          = { .fn = NULL,                  .nargs = 4, .name = "sys_futex" },
     [SYS_channel_create] = { .fn = NULL,                  .nargs = 0, .name = "sys_channel_create" },
     [SYS_channel_send]   = { .fn = NULL,                  .nargs = 3, .name = "sys_channel_send" },
@@ -367,6 +442,13 @@ int syscall_validate_call(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         case SYS_read: {
             if (a2 > 0) {
                 return validate_user_ptr((void *)a1, (size_t)a2, UACCESS_WRITE);
+            }
+            break;
+        }
+
+        case SYS_close: {
+            if ((handle_t)a0 < 0 || (handle_t)a0 >= CAP_MAX_HANDLES) {
+                return -EBADF;
             }
             break;
         }

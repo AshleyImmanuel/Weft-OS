@@ -34,6 +34,7 @@ int process_init_subsystem(void) {
     kernel_process.thread_count = (kernel_process.threads != NULL) ? 1 : 0;
     kernel_process.start_time_ms = 0;
     kernel_process.user_ticks = 0;
+    handle_table_init_standard(&kernel_process.handles);
 
     process_table[0] = &kernel_process;
     active_process_count = 1;
@@ -54,6 +55,9 @@ int process_init_subsystem(void) {
 }
 
 process_t *process_get_kernel_process(void) {
+    if (kernel_process.handles.count == 0) {
+        handle_table_init_standard(&kernel_process.handles);
+    }
     return &kernel_process;
 }
 
@@ -61,6 +65,9 @@ process_t *process_get_current(void) {
     thread_t *curr = thread_get_current();
     if (curr != NULL && curr->process != NULL) {
         return curr->process;
+    }
+    if (kernel_process.handles.count == 0) {
+        handle_table_init_standard(&kernel_process.handles);
     }
     return current_process ? current_process : &kernel_process;
 }
@@ -117,6 +124,13 @@ process_t *process_create(const char *name, process_t *parent, aspace_t *aspace)
     proc->start_time_ms = timer_get_uptime_ms();
     proc->user_ticks = 0;
 
+    /* Initialize capability handle table: inherit transferable capabilities or setup standard console */
+    if (parent != NULL) {
+        handle_table_clone(&proc->handles, &parent->handles);
+    } else {
+        handle_table_init_standard(&proc->handles);
+    }
+
     /* Manage address space */
     if (aspace != NULL) {
         proc->aspace = aspace;
@@ -124,6 +138,7 @@ process_t *process_create(const char *name, process_t *parent, aspace_t *aspace)
     } else {
         proc->aspace = aspace_create();
         if (proc->aspace == NULL) {
+            handle_table_destroy(&proc->handles);
             uint64_t gflags = spinlock_irqsave(&process_subsystem_lock);
             process_table[assigned_pid] = NULL;
             active_process_count--;
@@ -346,6 +361,8 @@ void process_destroy(process_t *proc) {
         active_process_count--;
     }
     spinlock_irqrestore(&process_subsystem_lock, gflags);
+
+    handle_table_destroy(&proc->handles);
 
     if (proc->aspace != NULL) {
         aspace_unref(proc->aspace);
