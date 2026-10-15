@@ -25,6 +25,10 @@ set(CMAKE_ASM_NASM_FLAGS "-f win64")
 # Kernel source files
 set(KERNEL_SOURCES
     kernel/arch/x86_64/boot.asm
+    kernel/arch/x86_64/interrupts.asm
+    kernel/arch/x86_64/gdt.c
+    kernel/arch/x86_64/idt.c
+    kernel/arch/x86_64/exceptions.c
     kernel/core/bootinfo.c
     kernel/drivers/serial.c
     kernel/kernel_main.c
@@ -66,5 +70,11 @@ add_executable(unit_tests_bootinfo
     kernel/core/bootinfo.c
 )
 target_include_directories(unit_tests_bootinfo PRIVATE kernel/include)
+
+add_executable(unit_tests_idt
+    tests/unit/test_idt.c
+)
+target_include_directories(unit_tests_idt PRIVATE kernel/include)
+
 
 

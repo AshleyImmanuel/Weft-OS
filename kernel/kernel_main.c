@@ -1,6 +1,8 @@
 #include <stdint.h>
 #include "zefite/bootinfo.h"
 #include "zefite/serial.h"
+#include "zefite/arch/x86_64/gdt.h"
+#include "zefite/arch/x86_64/idt.h"
 
 static void vga_puts(const char *msg) {
     volatile uint16_t *vga = (volatile uint16_t *)0xb8000;
@@ -17,6 +19,10 @@ void kernel_main(struct zefite_boot_info *info) {
     serial_puts("[ZEFITE_KERNEL_BOOT_OK]\n");
     serial_puts("Zefite OS x86-64 Kernel Baseline\n");
     serial_puts("Status: Running in 64-bit Long Mode\n");
+
+    /* Initialize CPU segmentation and exception handling */
+    gdt_init();
+    idt_init();
 
     if (info != 0) {
         serial_puts("Boot Info Address: ");
