@@ -18,6 +18,7 @@ Zefite OS is an open-source, general-purpose operating system built around an or
 10. **Evidence-Led Invention**: Reuse mature open standards and tools where legally and technically suitable. Invent custom components only to fill a documented gap with measurable acceptance criteria.
 11. **Security & Recovery by Design**: Rollback, transaction recovery, accessibility, diagnostics, and permission checks are core architectural requirements, not post-release polish.
 12. **Year-One Target**: The 12-month timeline is an aggressive prototype target, not a reason to bypass testing or safety gates.
+13. **Standalone Kernel Distribution ("Zefite Core")**: The freestanding kernel with its public header kit (KDK), boot contract, and ABI specifications is independently buildable, testable, and releasable as a standalone package for developers and appliance builders who do not require the full desktop OS.
 
 ---
 
@@ -48,6 +49,12 @@ Zefite OS is an open-source, general-purpose operating system built around an or
 - Complete absence of AI must leave 100% of the OS fully functional.
 - Zero privileged kernel access: AI agents execute actions through the exact same permission-gated APIs used by the GUI and shell.
 - Measured separately from the base OS (provisional runtime target <= 2 GiB excluding model weights).
+
+### 3.4 Standalone Kernel Distribution ("Zefite Core")
+- Packaged and released independently for embedded, server, appliance, and third-party OS developers.
+- Contains freestanding kernel binary, Kernel Development Kit (KDK) public headers, linker script, and boot specifications.
+- Complete absence of desktop environment, graphical compositor, and optional capability packs.
+- Measured and verified independently (installed payload <= 500 KiB binary, <= 2 MiB package archive).
 
 ---
 
