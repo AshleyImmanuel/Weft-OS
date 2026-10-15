@@ -1,6 +1,6 @@
-# Zefite OS — Micro-Phase Roadmap Overview
+# Weft OS (Kernel: Zefite) — Micro-Phase Roadmap Overview
 
-This document summarizes the 12 staged phase groups governing Zefite OS development. Antigravity agents may only execute the single phase explicitly authorized by the project owner.
+This document summarizes the 12 staged phase groups governing Weft OS and Zefite kernel development. Antigravity agents may only execute the single phase explicitly authorized by the project owner.
 
 ## Phase Groups Summary
 

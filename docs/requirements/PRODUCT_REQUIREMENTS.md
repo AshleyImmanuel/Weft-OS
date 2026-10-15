@@ -1,12 +1,12 @@
-# Zefite OS — Consolidated Product Requirements
+# Weft OS — Consolidated Product Requirements (Kernel: Zefite)
 
 Version 1.0 | 15 October 2026
 
 ## 1. Executive Summary and Principles
-Zefite OS is an open-source, general-purpose operating system built around an original kernel, user sovereignty, modular capability packs, a familiar and customizable graphical desktop, optional AI assistance, and an optional hardened Cybersecurity mode.
+Weft OS is an open-source, general-purpose operating system built around the original Zefite microkernel, user sovereignty, modular capability packs, a familiar and customizable graphical desktop, optional AI assistance, and an optional hardened Cybersecurity mode. The underlying Zefite kernel is also maintained and released independently for embedded, server, and system developers.
 
 ### Binding Invariants
-1. **Original Kernel**: Zefite implements its own kernel. It is not a Linux distribution, BSD fork, or derivative of existing OS kernels.
+1. **Original Kernel (Zefite)**: Weft OS is powered by its own original, freestanding kernel called Zefite. It is not a Linux distribution, BSD fork, or derivative of existing OS kernels.
 2. **Target Platform**: x86-64 PC, tested in QEMU first.
 3. **Isolation-First Architecture**: Privileged core is kept minimal; filesystems, drivers, network stack, and GUI run in user space by default.
 4. **Two Modes, One Operating System**: General Purpose is the default. Cybersecurity is an optional installable capability pack, not a separate OS or kernel.
