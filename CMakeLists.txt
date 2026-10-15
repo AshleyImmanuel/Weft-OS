@@ -419,6 +419,15 @@ target_include_directories(unit_tests_bcache PRIVATE kernel/include)
 target_compile_definitions(unit_tests_bcache PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_bcache COMMAND unit_tests_bcache)
 
+add_executable(unit_tests_fs_decision
+    tests/unit/test_fs_decision.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_fs_decision PRIVATE kernel/include)
+target_compile_definitions(unit_tests_fs_decision PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_fs_decision COMMAND unit_tests_fs_decision)
+
+
 
 
 
