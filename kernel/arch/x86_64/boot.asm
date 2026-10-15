@@ -1,4 +1,4 @@
-; Zefite OS - Minimal x86-64 Kernel Boot Entry
+; Zefite OS - Production x86-64 Kernel Boot Entry
 [bits 64]
 default rel
 
@@ -7,16 +7,23 @@ extern kernel_main
 
 section .text.boot
 _start:
+    ; Clear Direction Flag (standard x86-64 ABI invariant)
+    cld
+
     ; Establish 16-byte aligned stack frame
     mov rsp, stack_top
     and rsp, -16
 
     ; Pass boot info pointer (RCX in Microsoft x64, RDI in System V)
-    ; RCX is set by loader; pass to RDI as well for cross-ABI compatibility
     mov rdi, rcx
 
-    ; Call main kernel entry point
+    ; Allocate 32-byte shadow space + 8-byte alignment for Microsoft x64 ABI
+    sub rsp, 40
+
+    ; Call kernel main entry point
     call kernel_main
+
+    add rsp, 40
 
 .hang:
     cli

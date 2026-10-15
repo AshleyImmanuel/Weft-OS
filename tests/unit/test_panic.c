@@ -24,6 +24,12 @@ void serial_put_hex(uint64_t val) {
     serial_puts(hex);
 }
 
+void serial_put_dec(uint64_t val) {
+    char dec[32];
+    snprintf(dec, sizeof(dec), "%llu", (unsigned long long)val);
+    serial_puts(dec);
+}
+
 static int panic_hook_invocations = 0;
 static char last_panic_msg[128];
 

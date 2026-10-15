@@ -29,7 +29,8 @@ int bootinfo_validate(const struct zefite_boot_info *info) {
     }
 
     for (uint32_t i = 0; i < info->memory_map_count; i++) {
-        if (info->memory_map[i].length == 0) {
+        if (info->memory_map[i].length == 0 ||
+            (info->memory_map[i].base + info->memory_map[i].length < info->memory_map[i].base)) {
             return BOOTINFO_ERR_INVALID_MMAP;
         }
     }

@@ -1,6 +1,7 @@
 #include "zefite/mm/heap.h"
 #include "zefite/kstring.h"
 #include "zefite/serial.h"
+#include "zefite/sync.h"
 
 typedef struct heap_block {
     uint32_t magic;
@@ -19,6 +20,7 @@ static size_t used_heap_bytes = 0;
 static size_t free_heap_bytes = 0;
 static uintptr_t heap_start_addr = 0;
 static uintptr_t heap_end_addr = 0;
+static spinlock_t heap_lock = SPINLOCK_INIT;
 
 static inline int align_memory_region(void *buffer, size_t size, uintptr_t *aligned_addr, size_t *aligned_size) {
     if (!buffer || size <= BLOCK_HEADER_SIZE + HEAP_ALIGNMENT) {
@@ -53,7 +55,7 @@ static inline heap_block_t *ptr_to_valid_block(void *ptr) {
     return block;
 }
 
-static void heap_split_block(heap_block_t *curr, size_t aligned_size) {
+static void heap_split_block_unlocked(heap_block_t *curr, size_t aligned_size) {
     if (curr->size >= aligned_size + BLOCK_HEADER_SIZE + HEAP_ALIGNMENT) {
         heap_block_t *new_block = (heap_block_t *)((uint8_t *)curr + BLOCK_HEADER_SIZE + aligned_size);
         new_block->magic = HEAP_BLOCK_MAGIC;
@@ -73,7 +75,7 @@ static void heap_split_block(heap_block_t *curr, size_t aligned_size) {
     }
 }
 
-static void heap_coalesce_block(heap_block_t *block) {
+static void heap_coalesce_block_unlocked(heap_block_t *block) {
     if (block->next && block->next->is_free) {
         block->size += BLOCK_HEADER_SIZE + block->next->size;
         block->next = block->next->next;
@@ -102,6 +104,8 @@ void kmalloc_init(void *initial_buffer, size_t initial_size) {
         return;
     }
 
+    uint64_t flags = spinlock_irqsave(&heap_lock);
+
     heap_head = (heap_block_t *)aligned;
     heap_head->magic = HEAP_BLOCK_MAGIC;
     heap_head->is_free = 1;
@@ -116,6 +120,8 @@ void kmalloc_init(void *initial_buffer, size_t initial_size) {
     used_heap_bytes = BLOCK_HEADER_SIZE;
     free_heap_bytes = heap_head->size;
 
+    spinlock_irqrestore(&heap_lock, flags);
+
     serial_puts("[HEAP] Kernel Heap initialized\n");
 }
 
@@ -125,6 +131,8 @@ int kmalloc_expand(void *buffer, size_t size) {
     if (align_memory_region(buffer, size, &aligned, &valid_size) != 0) {
         return -1;
     }
+
+    uint64_t flags = spinlock_irqsave(&heap_lock);
 
     heap_block_t *new_block = (heap_block_t *)aligned;
     new_block->magic = HEAP_BLOCK_MAGIC;
@@ -155,30 +163,41 @@ int kmalloc_expand(void *buffer, size_t size) {
     used_heap_bytes += BLOCK_HEADER_SIZE;
     free_heap_bytes += new_block->size;
 
+    spinlock_irqrestore(&heap_lock, flags);
     return 0;
 }
 
 void *kmalloc(size_t size) {
-    if (size == 0 || !heap_head) {
+    if (size == 0) {
         return NULL;
     }
 
     size_t aligned_size = ALIGN_UP(size);
-    heap_block_t *curr = heap_head;
 
+    uint64_t flags = spinlock_irqsave(&heap_lock);
+
+    if (!heap_head) {
+        spinlock_irqrestore(&heap_lock, flags);
+        return NULL;
+    }
+
+    heap_block_t *curr = heap_head;
     while (curr) {
         if (curr->is_free && curr->size >= aligned_size) {
-            heap_split_block(curr, aligned_size);
+            heap_split_block_unlocked(curr, aligned_size);
 
             curr->is_free = 0;
             used_heap_bytes += curr->size;
             free_heap_bytes -= curr->size;
 
-            return (void *)((uint8_t *)curr + BLOCK_HEADER_SIZE);
+            void *ptr = (void *)((uint8_t *)curr + BLOCK_HEADER_SIZE);
+            spinlock_irqrestore(&heap_lock, flags);
+            return ptr;
         }
         curr = curr->next;
     }
 
+    spinlock_irqrestore(&heap_lock, flags);
     return NULL;
 }
 
@@ -203,22 +222,29 @@ void *krealloc(void *ptr, size_t new_size) {
         return NULL;
     }
 
+    uint64_t flags = spinlock_irqsave(&heap_lock);
+
     heap_block_t *block = ptr_to_valid_block(ptr);
     if (!block) {
+        spinlock_irqrestore(&heap_lock, flags);
         return NULL;
     }
 
     size_t aligned_new = ALIGN_UP(new_size);
     if (block->size >= aligned_new) {
+        spinlock_irqrestore(&heap_lock, flags);
         return ptr;
     }
+
+    size_t old_size = block->size;
+    spinlock_irqrestore(&heap_lock, flags);
 
     void *new_ptr = kmalloc(new_size);
     if (!new_ptr) {
         return NULL;
     }
 
-    size_t copy_size = (block->size < new_size) ? block->size : new_size;
+    size_t copy_size = (old_size < new_size) ? old_size : new_size;
     kmemcpy(new_ptr, ptr, copy_size);
     kfree(ptr);
 
@@ -226,8 +252,15 @@ void *krealloc(void *ptr, size_t new_size) {
 }
 
 void kfree(void *ptr) {
+    if (!ptr) {
+        return;
+    }
+
+    uint64_t flags = spinlock_irqsave(&heap_lock);
+
     heap_block_t *block = ptr_to_valid_block(ptr);
     if (!block || block->is_free) {
+        spinlock_irqrestore(&heap_lock, flags);
         return;
     }
 
@@ -235,27 +268,40 @@ void kfree(void *ptr) {
     used_heap_bytes -= block->size;
     free_heap_bytes += block->size;
 
-    heap_coalesce_block(block);
+    heap_coalesce_block_unlocked(block);
+
+    spinlock_irqrestore(&heap_lock, flags);
 }
 
 size_t kmalloc_get_total_bytes(void) {
-    return total_heap_bytes;
+    uint64_t flags = spinlock_irqsave(&heap_lock);
+    size_t val = total_heap_bytes;
+    spinlock_irqrestore(&heap_lock, flags);
+    return val;
 }
 
 size_t kmalloc_get_used_bytes(void) {
-    return used_heap_bytes;
+    uint64_t flags = spinlock_irqsave(&heap_lock);
+    size_t val = used_heap_bytes;
+    spinlock_irqrestore(&heap_lock, flags);
+    return val;
 }
 
 size_t kmalloc_get_free_bytes(void) {
-    return free_heap_bytes;
+    uint64_t flags = spinlock_irqsave(&heap_lock);
+    size_t val = free_heap_bytes;
+    spinlock_irqrestore(&heap_lock, flags);
+    return val;
 }
 
 size_t kmalloc_get_block_count(void) {
+    uint64_t flags = spinlock_irqsave(&heap_lock);
     size_t count = 0;
     heap_block_t *curr = heap_head;
     while (curr) {
         count++;
         curr = curr->next;
     }
+    spinlock_irqrestore(&heap_lock, flags);
     return count;
 }

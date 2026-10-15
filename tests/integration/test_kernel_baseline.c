@@ -35,6 +35,12 @@ void serial_put_hex(uint64_t val) {
     serial_puts(buf);
 }
 
+void serial_put_dec(uint64_t val) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%llu", (unsigned long long)val);
+    serial_puts(buf);
+}
+
 void pit_init(uint32_t frequency_hz) {
     (void)frequency_hz;
 }

@@ -47,6 +47,7 @@ struct interrupt_frame {
 #define IDT_GATE_USER      0xEE /* Present, DPL 3, 64-bit Interrupt Gate */
 
 void idt_set_gate(uint8_t num, uint64_t base, uint16_t sel, uint8_t flags);
+void idt_set_gate_ist(uint8_t num, uint64_t base, uint16_t sel, uint8_t flags, uint8_t ist);
 void idt_init(void);
 
 #endif /* ZEFITE_ARCH_X86_64_IDT_H */

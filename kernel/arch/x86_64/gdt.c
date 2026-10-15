@@ -38,6 +38,29 @@ static inline void load_gdt(struct gdt_ptr *ptr) {
 #endif
 }
 
+static inline void reload_segments(uint16_t code_sel, uint16_t data_sel) {
+#if !defined(ZEFITE_HOST_TEST) && (defined(__x86_64__) || defined(_M_X64))
+    __asm__ volatile (
+        "mov %0, %%ds\n\t"
+        "mov %0, %%es\n\t"
+        "mov %0, %%ss\n\t"
+        "mov %0, %%fs\n\t"
+        "mov %0, %%gs\n\t"
+        "pushq %1\n\t"
+        "leaq 1f(%%rip), %%rax\n\t"
+        "pushq %%rax\n\t"
+        "lretq\n\t"
+        "1:\n\t"
+        :
+        : "r"((uint64_t)data_sel), "r"((uint64_t)code_sel)
+        : "rax", "memory"
+    );
+#else
+    (void)code_sel;
+    (void)data_sel;
+#endif
+}
+
 void load_tss(uint16_t selector) {
 #if !defined(ZEFITE_HOST_TEST) && (defined(__x86_64__) || defined(_M_X64))
     __asm__ volatile ("ltr %0" : : "r"(selector) : "memory");
@@ -74,6 +97,7 @@ void gdt_init(void) {
     gdt_set_tss(6, (uint64_t)tss, sizeof(struct tss64) - 1);
 
     load_gdt(&gp);
+    reload_segments(KERNEL_CS, KERNEL_DS);
     load_tss(TSS_SELECTOR);
 
 #if !defined(ZEFITE_HOST_TEST)

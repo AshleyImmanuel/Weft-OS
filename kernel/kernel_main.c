@@ -10,18 +10,12 @@
 #include "zefite/mm/mmap.h"
 #include "zefite/mm/pmm.h"
 #include "zefite/mm/vmm.h"
+#include "zefite/mm/aspace.h"
 #include "zefite/mm/heap.h"
 #include "zefite/timer.h"
 #include "zefite/sync.h"
 #include "zefite/thread.h"
 #include "zefite/sched.h"
-
-static void vga_puts(const char *msg) {
-    volatile uint16_t *vga = (volatile uint16_t *)0xb8000;
-    for (int i = 0; msg[i] != '\0'; i++) {
-        vga[i] = (uint16_t)((0x0F << 8) | (uint8_t)msg[i]);
-    }
-}
 
 void kernel_main(struct zefite_boot_info *info) {
     /* Initialize early hardware serial diagnostics */
@@ -29,8 +23,8 @@ void kernel_main(struct zefite_boot_info *info) {
 
     /* Mandatory automated test marker */
     serial_puts("[ZEFITE_KERNEL_BOOT_OK]\n");
-    serial_puts("Zefite OS x86-64 Kernel Baseline\n");
-    serial_puts("Status: Running in 64-bit Long Mode\n");
+    kprintf("Zefite OS x86-64 Kernel Baseline\n");
+    kprintf("Status: Running in 64-bit Long Mode\n");
 
     /* Initialize CPU segmentation, exception handling, and privilege boundary */
     gdt_init();
@@ -40,37 +34,33 @@ void kernel_main(struct zefite_boot_info *info) {
     /* Initialize interrupt controller abstraction and PIC */
     irq_set_controller(&pic_controller);
     irq_init();
-    serial_puts("[IRQ] Interrupt subsystem and 8259 PIC initialized\n");
+    kprintf("[IRQ] Interrupt subsystem and 8259 PIC initialized\n");
 
     /* Probe Local APIC capability */
     if (apic_supported()) {
-        serial_puts("[CPU] Local APIC supported via CPUID\n");
+        kprintf("[CPU] Local APIC supported via CPUID\n");
     } else {
-        serial_puts("[CPU] Local APIC not detected\n");
+        kprintf("[CPU] Local APIC not detected\n");
     }
 
     /* Verify kernel spinlock primitives */
     spinlock_t boot_lock = SPINLOCK_INIT;
     spinlock_acquire(&boot_lock);
     if (spinlock_is_locked(&boot_lock)) {
-        serial_puts("[SYNC] Spinlock acquire and locking verified OK\n");
+        kprintf("[SYNC] Spinlock acquire and locking verified OK\n");
     }
     spinlock_release(&boot_lock);
     if (!spinlock_is_locked(&boot_lock)) {
-        serial_puts("[SYNC] Spinlock release verified OK\n");
+        kprintf("[SYNC] Spinlock release verified OK\n");
     }
 
     if (info != 0) {
-        serial_puts("Boot Info Address: ");
-        serial_put_hex((uint64_t)info);
-        serial_puts("\n");
+        kprintf("Boot Info Address: 0x%p\n", (void *)info);
 
         int valid = bootinfo_validate(info);
         if (valid == BOOTINFO_OK) {
             uint64_t usable = bootinfo_get_usable_memory(info);
-            serial_puts("Boot Info Validated. Raw usable bytes: ");
-            serial_put_hex(usable);
-            serial_puts("\n");
+            kprintf("Boot Info Validated. Raw usable bytes: 0x%llx\n", (unsigned long long)usable);
 
             extern char __kernel_start[];
             extern char __kernel_end[];
@@ -83,11 +73,9 @@ void kernel_main(struct zefite_boot_info *info) {
                 if (pmm_rc == 0) {
                     uint64_t test_frame = pmm_alloc_frame();
                     if (test_frame != PMM_FRAME_INVALID) {
-                        serial_puts("[PMM] Verified frame allocation at: ");
-                        serial_put_hex(test_frame);
-                        serial_puts("\n");
+                        kprintf("[PMM] Verified frame allocation at: 0x%llx\n", (unsigned long long)test_frame);
                         pmm_free_frame(test_frame);
-                        serial_puts("[PMM] Verified frame release OK\n");
+                        kprintf("[PMM] Verified frame release OK\n");
                     }
 
                     /* Initialize Virtual Memory Manager */
@@ -99,44 +87,41 @@ void kernel_main(struct zefite_boot_info *info) {
                         kmalloc_init((void *)heap_phys, 16 * PAGE_SIZE);
                         void *test_ptr = kmalloc(128);
                         if (test_ptr) {
-                            serial_puts("[HEAP] Verified 128-byte heap allocation\n");
+                            kprintf("[HEAP] Verified 128-byte heap allocation at 0x%p\n", test_ptr);
                             kfree(test_ptr);
-                            serial_puts("[HEAP] Verified heap block release OK\n");
+                            kprintf("[HEAP] Verified heap block release OK\n");
                         }
                     }
+
+                    /* Initialize Address Space Subsystem */
+                    aspace_init_subsystem();
+                    kprintf("[ASPACE] Kernel address space and virtual memory isolation initialized\n");
 
                     /* Initialize Timer Subsystem (100 Hz = 10 ms per tick) */
                     timer_init(100);
 
                     /* Initialize Thread Subsystem */
                     thread_init_subsystem();
-                    serial_puts("[THREAD] Subsystem initialized; main thread active (TID 1)\n");
+                    kprintf("[THREAD] Subsystem initialized; main thread active (TID 1)\n");
 
                     /* Initialize Cooperative Scheduler */
                     int sched_rc = sched_init();
                     if (sched_rc == 0) {
-                        serial_puts("[SCHED] Cooperative round-robin scheduler and idle thread initialized\n");
+                        kprintf("[SCHED] Cooperative round-robin scheduler and idle thread initialized\n");
                     }
                 }
             } else {
-                serial_puts("[MMAP] Error parsing memory map: ");
-                serial_put_hex((uint64_t)mmap_rc);
-                serial_puts("\n");
+                kprintf("[MMAP] Error parsing memory map: %d\n", mmap_rc);
             }
         } else {
-            serial_puts("Boot Info Invalid, code: ");
-            serial_put_hex((uint64_t)valid);
-            serial_puts("\n");
+            kprintf("Boot Info Invalid, code: %d\n", valid);
         }
     } else {
-        serial_puts("Boot Info: None provided (standalone direct boot)\n");
+        kprintf("Boot Info: None provided (standalone direct boot)\n");
     }
 
-    /* Visual screen buffer indication */
-    vga_puts("ZEFITE OS [BOOT_OK]");
-
-    /* Halt loop */
+    /* Production halt loop */
     while (1) {
-        __asm__ volatile ("hlt");
+        hlt();
     }
 }

@@ -59,14 +59,18 @@ extern void irq13(void);
 extern void irq14(void);
 extern void irq15(void);
 
-void idt_set_gate(uint8_t num, uint64_t base, uint16_t sel, uint8_t flags) {
+void idt_set_gate_ist(uint8_t num, uint64_t base, uint16_t sel, uint8_t flags, uint8_t ist) {
     idt[num].offset_low      = (uint16_t)(base & 0xFFFF);
     idt[num].selector        = sel;
-    idt[num].ist             = 0;
+    idt[num].ist             = ist & 0x07;
     idt[num].type_attributes = flags;
     idt[num].offset_middle   = (uint16_t)((base >> 16) & 0xFFFF);
     idt[num].offset_high     = (uint32_t)((base >> 32) & 0xFFFFFFFF);
     idt[num].zero            = 0;
+}
+
+void idt_set_gate(uint8_t num, uint64_t base, uint16_t sel, uint8_t flags) {
+    idt_set_gate_ist(num, base, sel, flags, 0);
 }
 
 void idt_init(void) {
@@ -87,7 +91,8 @@ void idt_init(void) {
     idt_set_gate(5,  (uint64_t)isr5,  KERNEL_CS, IDT_GATE_INTERRUPT);
     idt_set_gate(6,  (uint64_t)isr6,  KERNEL_CS, IDT_GATE_INTERRUPT);
     idt_set_gate(7,  (uint64_t)isr7,  KERNEL_CS, IDT_GATE_INTERRUPT);
-    idt_set_gate(8,  (uint64_t)isr8,  KERNEL_CS, IDT_GATE_INTERRUPT);
+    /* Double fault: configured with dedicated emergency IST stack (IST 1) */
+    idt_set_gate_ist(8,  (uint64_t)isr8,  KERNEL_CS, IDT_GATE_INTERRUPT, 1);
     idt_set_gate(9,  (uint64_t)isr9,  KERNEL_CS, IDT_GATE_INTERRUPT);
     idt_set_gate(10, (uint64_t)isr10, KERNEL_CS, IDT_GATE_INTERRUPT);
     idt_set_gate(11, (uint64_t)isr11, KERNEL_CS, IDT_GATE_INTERRUPT);

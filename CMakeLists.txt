@@ -103,8 +103,10 @@ add_test(NAME unit_tests_idt COMMAND unit_tests_idt)
 add_executable(unit_tests_irq
     tests/unit/test_irq.c
     kernel/core/irq.c
+    kernel/core/sync.c
 )
 target_include_directories(unit_tests_irq PRIVATE kernel/include)
+target_compile_definitions(unit_tests_irq PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_irq COMMAND unit_tests_irq)
 
 add_executable(unit_tests_mmap
@@ -119,9 +121,11 @@ add_executable(unit_tests_pmm
     tests/unit/test_pmm.c
     kernel/core/pmm.c
     kernel/core/mmap.c
+    kernel/core/sync.c
     kernel/lib/kstring.c
 )
 target_include_directories(unit_tests_pmm PRIVATE kernel/include)
+target_compile_definitions(unit_tests_pmm PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_pmm COMMAND unit_tests_pmm)
 
 add_executable(unit_tests_vmm
@@ -139,16 +143,20 @@ add_test(NAME unit_tests_vmm COMMAND unit_tests_vmm)
 add_executable(unit_tests_heap
     tests/unit/test_heap.c
     kernel/core/heap.c
+    kernel/core/sync.c
     kernel/lib/kstring.c
 )
 target_include_directories(unit_tests_heap PRIVATE kernel/include)
+target_compile_definitions(unit_tests_heap PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_heap COMMAND unit_tests_heap)
 
 add_executable(unit_tests_timer
     tests/unit/test_timer.c
     kernel/core/timer.c
+    kernel/core/sync.c
 )
 target_include_directories(unit_tests_timer PRIVATE kernel/include)
+target_compile_definitions(unit_tests_timer PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_timer COMMAND unit_tests_timer)
 
 add_executable(unit_tests_sync

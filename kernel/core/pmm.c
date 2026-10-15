@@ -1,6 +1,7 @@
 #include "zefite/mm/pmm.h"
 #include "zefite/kstring.h"
 #include "zefite/serial.h"
+#include "zefite/sync.h"
 
 static uint8_t *pmm_bitmap = NULL;
 static uint64_t total_frames_count = 0;
@@ -8,16 +9,22 @@ static uint64_t used_frames_count = 0;
 static uint64_t free_frames_count = 0;
 static uint64_t last_search_idx = 1;
 static uint64_t pmm_base_address = 0;
+static spinlock_t pmm_lock = SPINLOCK_INIT;
 
 void pmm_set_base_address(uint64_t base) {
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
     pmm_base_address = base;
+    spinlock_irqrestore(&pmm_lock, flags);
 }
 
 uint64_t pmm_get_base_address(void) {
-    return pmm_base_address;
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
+    uint64_t base = pmm_base_address;
+    spinlock_irqrestore(&pmm_lock, flags);
+    return base;
 }
 
-static void mark_frame_free(uint64_t frame_idx) {
+static void mark_frame_free_unlocked(uint64_t frame_idx) {
     if (frame_idx == 0 || frame_idx >= total_frames_count) {
         return;
     }
@@ -31,7 +38,7 @@ static void mark_frame_free(uint64_t frame_idx) {
     }
 }
 
-static void mark_frame_used(uint64_t frame_idx) {
+static void mark_frame_used_unlocked(uint64_t frame_idx) {
     if (frame_idx >= total_frames_count) {
         return;
     }
@@ -48,6 +55,8 @@ static void mark_frame_used(uint64_t frame_idx) {
 }
 
 void pmm_init(uint8_t *bitmap, uint64_t total_frames) {
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
+
     pmm_bitmap = bitmap;
     total_frames_count = total_frames;
     used_frames_count = total_frames;
@@ -60,6 +69,8 @@ void pmm_init(uint8_t *bitmap, uint64_t total_frames) {
         uint64_t bytes = (total_frames_count + 7) / 8;
         kmemset(pmm_bitmap, 0xFF, bytes);
     }
+
+    spinlock_irqrestore(&pmm_lock, flags);
 }
 
 int pmm_init_from_mmap(void) {
@@ -93,6 +104,8 @@ int pmm_init_from_mmap(void) {
 
     pmm_init((uint8_t *)bitmap_phys_addr, total_frames);
 
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
+
     /* Free all frames that are marked USABLE in the normalized memory map */
     for (uint32_t i = 0; i < region_count; i++) {
         if (regions[i].type == ZEFITE_MEM_USABLE) {
@@ -100,7 +113,7 @@ int pmm_init_from_mmap(void) {
             uint64_t frame_count = regions[i].length / PAGE_SIZE;
 
             for (uint64_t f = 0; f < frame_count; f++) {
-                mark_frame_free(start_frame + f);
+                mark_frame_free_unlocked(start_frame + f);
             }
         }
     }
@@ -109,11 +122,13 @@ int pmm_init_from_mmap(void) {
     uint64_t bm_start_frame = bitmap_phys_addr / PAGE_SIZE;
     uint64_t bm_frame_count = (bitmap_bytes + PAGE_SIZE - 1) / PAGE_SIZE;
     for (uint64_t f = 0; f < bm_frame_count; f++) {
-        mark_frame_used(bm_start_frame + f);
+        mark_frame_used_unlocked(bm_start_frame + f);
     }
 
     /* Page 0 is permanently reserved */
-    mark_frame_used(0);
+    mark_frame_used_unlocked(0);
+
+    spinlock_irqrestore(&pmm_lock, flags);
 
     serial_puts("[PMM] Physical Page Allocator initialized\n");
     serial_puts("  Total Frames: ");
@@ -128,7 +143,10 @@ int pmm_init_from_mmap(void) {
 }
 
 uint64_t pmm_alloc_frame(void) {
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
+
     if (free_frames_count == 0 || !pmm_bitmap) {
+        spinlock_irqrestore(&pmm_lock, flags);
         return PMM_FRAME_INVALID;
     }
 
@@ -146,23 +164,33 @@ uint64_t pmm_alloc_frame(void) {
                 }
 
                 if (!(pmm_bitmap[curr_byte] & (1U << bit))) {
-                    mark_frame_used(frame_idx);
+                    mark_frame_used_unlocked(frame_idx);
                     last_search_idx = frame_idx + 1;
-                    return pmm_base_address + frame_idx * PAGE_SIZE;
+                    uint64_t addr = pmm_base_address + frame_idx * PAGE_SIZE;
+                    spinlock_irqrestore(&pmm_lock, flags);
+                    return addr;
                 }
             }
         }
     }
 
+    spinlock_irqrestore(&pmm_lock, flags);
     return PMM_FRAME_INVALID;
 }
 
 uint64_t pmm_alloc_frames(size_t count) {
-    if (count == 0 || !pmm_bitmap || free_frames_count < count) {
+    if (count == 0) {
         return PMM_FRAME_INVALID;
     }
     if (count == 1) {
         return pmm_alloc_frame();
+    }
+
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
+
+    if (!pmm_bitmap || free_frames_count < count) {
+        spinlock_irqrestore(&pmm_lock, flags);
+        return PMM_FRAME_INVALID;
     }
 
     uint64_t consecutive = 0;
@@ -179,15 +207,22 @@ uint64_t pmm_alloc_frames(size_t count) {
             consecutive++;
             if (consecutive == count) {
                 for (uint64_t i = 0; i < count; i++) {
-                    mark_frame_used(start_frame + i);
+                    mark_frame_used_unlocked(start_frame + i);
                 }
-                return pmm_base_address + start_frame * PAGE_SIZE;
+                uint64_t addr = pmm_base_address + start_frame * PAGE_SIZE;
+                spinlock_irqrestore(&pmm_lock, flags);
+                return addr;
             }
         } else {
             consecutive = 0;
+            /* If entire byte is 0xFF, skip remaining bits in this byte */
+            if (bit == 0 && pmm_bitmap[byte] == 0xFF) {
+                idx += 7;
+            }
         }
     }
 
+    spinlock_irqrestore(&pmm_lock, flags);
     return PMM_FRAME_INVALID;
 }
 
@@ -196,39 +231,58 @@ void pmm_free_frame(uint64_t phys_addr) {
         return;
     }
     uint64_t frame_idx = (phys_addr - pmm_base_address) / PAGE_SIZE;
-    mark_frame_free(frame_idx);
+
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
+    mark_frame_free_unlocked(frame_idx);
+    spinlock_irqrestore(&pmm_lock, flags);
 }
 
 void pmm_free_frames(uint64_t phys_addr, size_t count) {
     if (phys_addr < pmm_base_address || (phys_addr & (PAGE_SIZE - 1)) != 0) {
         return;
     }
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
     for (size_t i = 0; i < count; i++) {
-        pmm_free_frame(phys_addr + (uint64_t)i * PAGE_SIZE);
+        uint64_t frame_idx = (phys_addr + (uint64_t)i * PAGE_SIZE - pmm_base_address) / PAGE_SIZE;
+        mark_frame_free_unlocked(frame_idx);
     }
+    spinlock_irqrestore(&pmm_lock, flags);
 }
 
 uint64_t pmm_get_free_frames(void) {
-    return free_frames_count;
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
+    uint64_t val = free_frames_count;
+    spinlock_irqrestore(&pmm_lock, flags);
+    return val;
 }
 
 uint64_t pmm_get_used_frames(void) {
-    return used_frames_count;
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
+    uint64_t val = used_frames_count;
+    spinlock_irqrestore(&pmm_lock, flags);
+    return val;
 }
 
 uint64_t pmm_get_total_frames(void) {
-    return total_frames_count;
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
+    uint64_t val = total_frames_count;
+    spinlock_irqrestore(&pmm_lock, flags);
+    return val;
 }
 
 bool pmm_is_frame_used(uint64_t phys_addr) {
     if (phys_addr < pmm_base_address) {
         return true;
     }
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
     uint64_t frame_idx = (phys_addr - pmm_base_address) / PAGE_SIZE;
     if (frame_idx >= total_frames_count || !pmm_bitmap) {
+        spinlock_irqrestore(&pmm_lock, flags);
         return true;
     }
     uint64_t byte = frame_idx / 8;
     uint8_t bit = (uint8_t)(frame_idx % 8);
-    return (pmm_bitmap[byte] & (1U << bit)) != 0;
+    bool is_used = (pmm_bitmap[byte] & (1U << bit)) != 0;
+    spinlock_irqrestore(&pmm_lock, flags);
+    return is_used;
 }

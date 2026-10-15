@@ -15,6 +15,11 @@ struct stack_frame {
     uint64_t rip;
 };
 
+static inline bool is_canonical(uintptr_t addr) {
+    uintptr_t sign_ext = (uintptr_t)((intptr_t)addr >> 47);
+    return (sign_ext == 0 || sign_ext == (uintptr_t)-1);
+}
+
 void kpanic_dump_backtrace(uint64_t rbp_start, size_t max_depth) {
     if (max_depth == 0) {
         max_depth = PANIC_MAX_BACKTRACE_FRAMES;
@@ -24,15 +29,16 @@ void kpanic_dump_backtrace(uint64_t rbp_start, size_t max_depth) {
     serial_puts("--- Stack Backtrace ---\n");
     size_t depth = 0;
     while (frame != NULL && depth < max_depth) {
-        if (((uintptr_t)frame & 7) != 0 || (uintptr_t)frame < 0x1000) {
+        uintptr_t frame_addr = (uintptr_t)frame;
+        if ((frame_addr & 7) != 0 || frame_addr < 0x1000 || !is_canonical(frame_addr)) {
             break;
         }
         serial_puts("  Frame #");
-        serial_put_hex((uint64_t)depth);
+        serial_put_dec((uint64_t)depth);
         serial_puts(" | RIP: ");
         serial_put_hex(frame->rip);
         serial_puts(" | RBP: ");
-        serial_put_hex((uint64_t)frame);
+        serial_put_hex(frame_addr);
         serial_puts("\n");
 
         frame = frame->rbp;
@@ -136,7 +142,7 @@ void kassert_failed(const char *expr, const char *file, int line) {
     serial_puts("\n[ASSERTION FAILED] ");
     if (file) serial_puts(file);
     serial_puts(":");
-    serial_put_hex((uint64_t)line);
+    serial_put_dec((uint64_t)line);
     serial_puts(" -> Expression: ");
     if (expr) serial_puts(expr);
     serial_puts("\n");

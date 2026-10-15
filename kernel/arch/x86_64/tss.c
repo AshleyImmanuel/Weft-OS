@@ -4,6 +4,7 @@
 
 static struct tss64 default_tss;
 static uint8_t early_kernel_stack[4096] __attribute__((aligned(16)));
+static uint8_t double_fault_stack[4096] __attribute__((aligned(16)));
 uint64_t zefite_active_kernel_rsp0 = 0;
 
 void tss_init(void) {
@@ -13,11 +14,14 @@ void tss_init(void) {
     default_tss.rsp0 = (uint64_t)&early_kernel_stack[sizeof(early_kernel_stack)];
     zefite_active_kernel_rsp0 = default_tss.rsp0;
 
+    /* Initialize IST1 with dedicated emergency stack for Double Fault (#DF) */
+    tss_set_ist(1, (uint64_t)&double_fault_stack[sizeof(double_fault_stack)]);
+
     /* Point IOPB past end of TSS to deny direct Ring 3 user port I/O */
     default_tss.iopb_offset = (uint16_t)sizeof(struct tss64);
 
 #if !defined(ZEFITE_HOST_TEST)
-    serial_puts("[TSS] Initialized 64-bit Task State Segment (RSP0 set)\n");
+    serial_puts("[TSS] Initialized 64-bit Task State Segment (RSP0 and IST1 configured)\n");
 #endif
 }
 
