@@ -78,6 +78,11 @@ void process_set_current(process_t *proc) {
     current_process = proc;
     spinlock_irqrestore(&process_subsystem_lock, flags);
 
+    thread_t *curr = thread_get_current();
+    if (curr != NULL) {
+        curr->process = proc;
+    }
+
     if (proc != NULL && proc->aspace != NULL) {
         aspace_switch(proc->aspace);
     }

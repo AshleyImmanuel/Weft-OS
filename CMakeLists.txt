@@ -373,4 +373,13 @@ target_include_directories(unit_tests_service_supervisor PRIVATE kernel/include)
 target_compile_definitions(unit_tests_service_supervisor PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_service_supervisor COMMAND unit_tests_service_supervisor)
 
+add_executable(unit_tests_security_adversarial
+    tests/unit/test_security_adversarial.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+)
+target_include_directories(unit_tests_security_adversarial PRIVATE kernel/include)
+target_compile_definitions(unit_tests_security_adversarial PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_security_adversarial COMMAND unit_tests_security_adversarial)
+
+
 

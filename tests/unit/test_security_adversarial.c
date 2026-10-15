@@ -1,0 +1,330 @@
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <assert.h>
+
+#include "zefite/syscall.h"
+#include "zefite/capability.h"
+#include "zefite/ipc.h"
+#include "zefite/service.h"
+#include "zefite/process.h"
+#include "zefite/thread.h"
+#include "zefite/sched.h"
+#include "zefite/timer.h"
+#include "zefite/mm/aspace.h"
+#include "zefite/mm/pmm.h"
+#include "zefite/mm/heap.h"
+#include "zefite/arch/x86_64/boundary.h"
+#include "zefite/errno.h"
+
+void serial_puts(const char *str) { (void)str; }
+void serial_put_hex(uint64_t val) { (void)val; }
+void serial_put_dec(uint64_t val) { (void)val; }
+void serial_write(const char *buf, size_t len) { (void)buf; (void)len; }
+void pit_init(uint32_t frequency_hz) { (void)frequency_hz; }
+
+#define MOCK_FRAMES 1024
+static uint8_t host_phys_pool[MOCK_FRAMES * 4096] __attribute__((aligned(4096)));
+static uint8_t host_bitmap[MOCK_FRAMES / 8];
+static uint8_t host_heap_pool[4 * 1024 * 1024] __attribute__((aligned(16)));
+
+static void setup_test_environment(void) {
+    pmm_init(host_bitmap, MOCK_FRAMES);
+    pmm_set_base_address((uint64_t)host_phys_pool);
+    for (int i = 1; i < MOCK_FRAMES; i++) {
+        pmm_free_frame((uint64_t)host_phys_pool + (uint64_t)i * PAGE_SIZE);
+    }
+    kmalloc_init(host_heap_pool, sizeof(host_heap_pool));
+    vmm_init();
+    aspace_init_subsystem();
+    timer_init(100);
+    thread_init_subsystem();
+    process_init_subsystem();
+    service_supervisor_init();
+}
+
+static void test_adversarial_memory_isolation(void) {
+    printf("[TEST] Memory Isolation: kernel probes, address wrapping, canonical holes... ");
+
+    /* 1. Direct probe of high kernel virtual address space */
+    uint64_t kernel_addr = 0xFFFF800000000000ULL;
+    int64_t ret = syscall_dispatch(SYS_write, CAP_STDOUT_HANDLE, kernel_addr, 64, 0, 0, 0);
+    assert(ret == -EFAULT);
+
+    ret = syscall_dispatch(SYS_read, CAP_STDIN_HANDLE, kernel_addr, 64, 0, 0, 0);
+    assert(ret == -EFAULT);
+
+    /* 2. 64-bit integer overflow wrapping attack (addr + len wraps around 0) */
+    uint64_t wrap_addr = 0xFFFFFFFFFFFFFFF0ULL;
+    ret = syscall_dispatch(SYS_write, CAP_STDOUT_HANDLE, wrap_addr, 32, 0, 0, 0);
+    assert(ret == -EFAULT);
+
+    ret = syscall_dispatch(SYS_read, CAP_STDIN_HANDLE, wrap_addr, 32, 0, 0, 0);
+    assert(ret == -EFAULT);
+
+    /* 3. Non-canonical address hole (between user canonical limit and kernel space) */
+    uint64_t non_canonical = 0x0000800000000000ULL;
+    ret = syscall_dispatch(SYS_write, CAP_STDOUT_HANDLE, non_canonical, 64, 0, 0, 0);
+    assert(ret == -EFAULT);
+
+    /* 4. Mandatory buffer null pointer injection */
+    ret = syscall_dispatch(SYS_sysinfo, 0, 0, 0, 0, 0, 0);
+    assert(ret == -EFAULT);
+
+    /* 5. Unaligned pointer injection where alignment is strictly required */
+    uint64_t unaligned_addr = 0x1001ULL; /* Not 4-byte aligned */
+    ret = syscall_dispatch(SYS_futex, unaligned_addr, 0, 0, 0, 0, 0);
+    assert(ret == -EINVAL);
+
+    /* 6. Zero length mmap / munmap */
+    ret = syscall_dispatch(SYS_mmap, 0x200000, 0, 0, 0, 0, 0);
+    assert(ret == -EINVAL);
+
+    ret = syscall_dispatch(SYS_munmap, 0x200000, 0, 0, 0, 0, 0);
+    assert(ret == -EINVAL);
+
+    printf("PASS\n");
+}
+
+static void test_adversarial_handle_and_capabilities(void) {
+    printf("[TEST] Capability Security: forged handles, right escalation, non-transfer tokens... ");
+
+    process_t *proc = process_create("adv_cap_proc", process_get_kernel_process(), aspace_create());
+    assert(proc != NULL);
+    process_set_current(proc);
+
+    /* 1. Forged handle identifiers */
+    assert(syscall_dispatch(SYS_close, (uint64_t)-1, 0, 0, 0, 0, 0) == -EBADF);
+    assert(syscall_dispatch(SYS_close, 256, 0, 0, 0, 0, 0) == -EBADF);
+    assert(syscall_dispatch(SYS_close, 9999, 0, 0, 0, 0, 0) == -EBADF);
+
+    char test_buf[64] = "adversarial payload";
+
+    /* 2. Read-only handle attempting write operation (Right Escalation Attack) */
+    capability_t ro_cap;
+    ro_cap.type = CAP_TYPE_CONSOLE;
+    ro_cap.rights = CAP_RIGHT_READ; /* Only read rights */
+    ro_cap.object = NULL;
+
+    handle_t ro_h = handle_allocate(&proc->handles, ro_cap);
+    assert(ro_h != INVALID_HANDLE);
+
+    /* Attempting write using read-only handle must return -EPERM */
+    int64_t ret = syscall_dispatch(SYS_write, ro_h, (uint64_t)test_buf, 10, 0, 0, 0);
+    assert(ret == -EPERM);
+
+    /* 3. Write-only handle attempting read operation */
+    capability_t wo_cap;
+    wo_cap.type = CAP_TYPE_CONSOLE;
+    wo_cap.rights = CAP_RIGHT_WRITE; /* Only write rights */
+    wo_cap.object = NULL;
+
+    handle_t wo_h = handle_allocate(&proc->handles, wo_cap);
+    assert(wo_h != INVALID_HANDLE);
+
+    ret = syscall_dispatch(SYS_read, wo_h, (uint64_t)test_buf, 10, 0, 0, 0);
+    assert(ret == -EPERM);
+
+    /* 4. Non-transferable capability token leakage over IPC channel */
+    handle_t ends[2];
+    assert(syscall_dispatch(SYS_channel_create, (uint64_t)ends, 0, 0, 0, 0, 0) == 0);
+
+    /* Create capability WITHOUT CAP_RIGHT_TRANSFER */
+    capability_t nontransfer_cap;
+    nontransfer_cap.type = CAP_TYPE_MEMORY;
+    nontransfer_cap.rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE; /* No CAP_RIGHT_TRANSFER */
+    nontransfer_cap.object = (void *)0xDEADBEEF;
+
+    handle_t nontransfer_h = handle_allocate(&proc->handles, nontransfer_cap);
+    assert(nontransfer_h != INVALID_HANDLE);
+
+    zefite_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.opcode = 0x10;
+    msg.payload_size = 8;
+    memcpy(msg.payload, "exploit", 8);
+    msg.handle_count = 1;
+    msg.handles[0] = nontransfer_h;
+
+    /* Attempting to send non-transferable handle over channel must fail closed with -EPERM */
+    ret = syscall_dispatch(SYS_channel_send, ends[0], (uint64_t)&msg, IPC_FLAG_NONBLOCK, 0, 0, 0);
+    assert(ret == -EPERM);
+
+    /* 5. Revocation enforcement: revoke specific right (write) from a read-write capability */
+    capability_t rw_cap;
+    rw_cap.type = CAP_TYPE_CONSOLE;
+    rw_cap.rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE;
+    rw_cap.object = NULL;
+
+    handle_t rw_h = handle_allocate(&proc->handles, rw_cap);
+    assert(rw_h != INVALID_HANDLE);
+
+    assert(handle_revoke(&proc->handles, rw_h, CAP_RIGHT_WRITE) == 0);
+    capability_t lookup_cap;
+    assert(handle_lookup(&proc->handles, rw_h, CAP_RIGHT_READ, &lookup_cap) == 0);
+    assert(handle_lookup(&proc->handles, rw_h, CAP_RIGHT_WRITE, &lookup_cap) == -EPERM);
+    assert(syscall_dispatch(SYS_write, rw_h, (uint64_t)test_buf, 10, 0, 0, 0) == -EPERM);
+
+    /* 6. Cross-process handle theft resistance */
+    process_t *proc_victim = process_create("victim_proc", process_get_kernel_process(), aspace_create());
+    assert(proc_victim != NULL);
+
+    capability_t secret_cap;
+    secret_cap.type = CAP_TYPE_CONSOLE;
+    secret_cap.rights = CAP_RIGHT_WRITE;
+    secret_cap.object = (void *)0xCAFEBABE;
+    handle_t victim_h = handle_allocate_exact(&proc_victim->handles, 15, secret_cap);
+    assert(victim_h == 15);
+
+    /* Attacker (current process) attempts to use victim's handle 15 */
+    ret = syscall_dispatch(SYS_write, 15, (uint64_t)test_buf, 10, 0, 0, 0);
+    assert(ret == -EBADF);
+
+    process_set_current(NULL);
+    printf("PASS\n");
+}
+
+static void test_adversarial_ipc_channel_transport(void) {
+    printf("[TEST] IPC Channel Transport: payload overflow, queue saturation, peer exit... ");
+
+    process_t *proc = process_create("adv_ipc_proc", process_get_kernel_process(), aspace_create());
+    assert(proc != NULL);
+    process_set_current(proc);
+
+    handle_t ends[2];
+    assert(syscall_dispatch(SYS_channel_create, (uint64_t)ends, 0, 0, 0, 0, 0) == 0);
+
+    /* 1. Oversized payload attack (payload_size > IPC_MAX_PAYLOAD_SIZE) */
+    zefite_msg_t oversized_msg;
+    memset(&oversized_msg, 0, sizeof(oversized_msg));
+    oversized_msg.opcode = 1;
+    oversized_msg.payload_size = IPC_MAX_PAYLOAD_SIZE + 1; /* 1025 bytes */
+
+    int64_t ret = syscall_dispatch(SYS_channel_send, ends[0], (uint64_t)&oversized_msg, IPC_FLAG_NONBLOCK, 0, 0, 0);
+    assert(ret == -EMSGSIZE);
+
+    /* 2. Oversized handle count attack (handle_count > IPC_MAX_ATTACHED_HANDLES) */
+    zefite_msg_t bad_handles_msg;
+    memset(&bad_handles_msg, 0, sizeof(bad_handles_msg));
+    bad_handles_msg.opcode = 1;
+    bad_handles_msg.payload_size = 16;
+    bad_handles_msg.handle_count = IPC_MAX_ATTACHED_HANDLES + 1; /* 5 handles */
+
+    ret = syscall_dispatch(SYS_channel_send, ends[0], (uint64_t)&bad_handles_msg, IPC_FLAG_NONBLOCK, 0, 0, 0);
+    assert(ret == -EINVAL);
+
+    /* 3. Queue exhaustion attack (flooding channel beyond IPC_CHANNEL_QUEUE_CAPACITY) */
+    zefite_msg_t valid_msg;
+    memset(&valid_msg, 0, sizeof(valid_msg));
+    valid_msg.opcode = 0xAA;
+    valid_msg.payload_size = 16;
+    memcpy(valid_msg.payload, "normal_message", 15);
+
+    for (size_t i = 0; i < IPC_CHANNEL_QUEUE_CAPACITY; i++) {
+        ret = syscall_dispatch(SYS_channel_send, ends[0], (uint64_t)&valid_msg, IPC_FLAG_NONBLOCK, 0, 0, 0);
+        assert(ret == 0);
+    }
+
+    /* 17th non-blocking message must fail with -EAGAIN without blocking or crashing */
+    ret = syscall_dispatch(SYS_channel_send, ends[0], (uint64_t)&valid_msg, IPC_FLAG_NONBLOCK, 0, 0, 0);
+    assert(ret == -EAGAIN);
+
+    /* 4. Peer disconnection attack (closed peer must return -EPIPE) */
+    assert(syscall_dispatch(SYS_close, ends[1], 0, 0, 0, 0, 0) == 0);
+
+    /* Send to disconnected endpoint returns -EPIPE */
+    ret = syscall_dispatch(SYS_channel_send, ends[0], (uint64_t)&valid_msg, IPC_FLAG_NONBLOCK, 0, 0, 0);
+    assert(ret == -EPIPE);
+
+    process_set_current(NULL);
+    printf("PASS\n");
+}
+
+static void test_adversarial_syscall_abi_fuzzing(void) {
+    printf("[TEST] Syscall ABI Fuzzing: out-of-bounds numbers, unmapped slots, unbounded strings... ");
+
+    /* 1. Syscall number at limit and beyond limit */
+    assert(syscall_dispatch(SYS_MAX_SYSCALL, 0, 0, 0, 0, 0, 0) == -ENOSYS);
+    assert(syscall_dispatch(SYS_MAX_SYSCALL + 10, 0, 0, 0, 0, 0, 0) == -ENOSYS);
+    assert(syscall_dispatch(0x7FFFFFFF, 0, 0, 0, 0, 0, 0) == -ENOSYS);
+
+    /* 2. Unregistered / unmapped syscall slots */
+    assert(syscall_dispatch(8, 0, 0, 0, 0, 0, 0) == -ENOSYS);
+    assert(syscall_dispatch(9, 0, 0, 0, 0, 0, 0) == -ENOSYS);
+    assert(syscall_dispatch(13, 0, 0, 0, 0, 0, 0) == -ENOSYS);
+
+    /* 3. Unbounded string attack (string exceeding SYS_MAX_PATH_LEN without null terminator) */
+    char long_path[SYS_MAX_PATH_LEN + 128];
+    memset(long_path, 'A', sizeof(long_path));
+    /* long_path has no null terminator */
+
+    int64_t ret = syscall_dispatch(SYS_spawn, (uint64_t)long_path, 0, 0, 0, 0, 0);
+    assert(ret == -ENAMETOOLONG);
+
+    ret = syscall_dispatch(SYS_open, (uint64_t)long_path, 0, 0, 0, 0, 0);
+    assert(ret == -ENAMETOOLONG);
+
+    /* 4. String pointer in kernel memory space */
+    ret = syscall_dispatch(SYS_spawn, 0xFFFF800000000000ULL, 0, 0, 0, 0, 0);
+    assert(ret == -EFAULT);
+
+    printf("PASS\n");
+}
+
+static void test_adversarial_supervisor_crash_storm(void) {
+    printf("[TEST] Supervisor Crash Storm: rapid crash bursts, unauthorized control ops... ");
+
+    service_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    strncpy(cfg.name, "sys.storm_target", sizeof(cfg.name));
+    cfg.restart_policy = SERVICE_RESTART_ON_FAILURE;
+    cfg.max_restarts = 3;
+    cfg.restart_window_ms = 5000;
+    cfg.restart_delay_ms = 0;
+
+    service_id_t id = 0;
+    assert(service_register(&cfg, &id) == 0);
+    assert(service_start(id) == 0);
+
+    /* Rapid crash burst: 20 consecutive crashes */
+    for (int i = 0; i < 20; i++) {
+        service_status_t status;
+        if (service_get_status(id, &status) == 0 && status.pid != PROCESS_INVALID_PID) {
+            process_t *proc = process_lookup(status.pid);
+            if (proc != NULL) {
+                process_exit(proc, -1);
+            }
+        }
+    }
+
+    /* Flapping defense must have arrested the storm: state is FAILED, is_flapping is true */
+    service_status_t final_status;
+    assert(service_get_status(id, &final_status) == 0);
+    assert(final_status.state == SERVICE_STATE_FAILED);
+    assert(final_status.is_flapping == true);
+    assert(final_status.pid == PROCESS_INVALID_PID);
+
+    /* Unauthorized / invalid service control operations */
+    assert(syscall_dispatch(SYS_service_ctrl, 0, id, 0, 0, 0, 0) == -EINVAL);
+    assert(syscall_dispatch(SYS_service_ctrl, 999, id, 0, 0, 0, 0) == -EINVAL);
+    assert(syscall_dispatch(SYS_service_ctrl, SERVICE_CTRL_START, 0, 0, 0, 0, 0) == -EINVAL);
+    assert(syscall_dispatch(SYS_service_ctrl, SERVICE_CTRL_START, SERVICE_MAX_COUNT + 1, 0, 0, 0, 0) == -EINVAL);
+
+    assert(service_unregister(id) == 0);
+    printf("PASS\n");
+}
+
+int main(void) {
+    printf("=== Zefite OS Unit Tests: Phase P11 Security Boundary Adversarial Testing ===\n");
+    setup_test_environment();
+
+    test_adversarial_memory_isolation();
+    test_adversarial_handle_and_capabilities();
+    test_adversarial_ipc_channel_transport();
+    test_adversarial_syscall_abi_fuzzing();
+    test_adversarial_supervisor_crash_storm();
+
+    printf("All Phase P11 Security Boundary Adversarial Tests Passed Successfully!\n");
+    return 0;
+}
