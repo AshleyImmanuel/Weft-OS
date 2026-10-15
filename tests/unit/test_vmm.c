@@ -1,0 +1,187 @@
+#define ZEFITE_HOST_TEST 1
+
+#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <assert.h>
+#include <string.h>
+#include "zefite/mm/vmm.h"
+#include "zefite/mm/pmm.h"
+
+/* Serial stubs for host test execution */
+void serial_puts(const char *str) {
+    (void)str;
+}
+void serial_put_hex(uint64_t val) {
+    (void)val;
+}
+
+static uint8_t mock_memory_pool[128 * 4096] __attribute__((aligned(4096)));
+static uint8_t mock_bitmap[16];
+
+static void init_mock_pmm(void) {
+    pmm_init(mock_bitmap, 128);
+    pmm_set_base_address((uint64_t)mock_memory_pool);
+    /* Free all frames except frame 0 */
+    for (int i = 1; i < 128; i++) {
+        pmm_free_frame((uint64_t)mock_memory_pool + (uint64_t)i * PAGE_SIZE);
+    }
+}
+
+static void test_vmm_canonical(void) {
+    /* Valid lower half */
+    assert(vmm_is_canonical(0x0));
+    assert(vmm_is_canonical(0x1000));
+    assert(vmm_is_canonical(0x00007FFFFFFFFFFFULL));
+
+    /* Valid higher half (kernel space) */
+    assert(vmm_is_canonical(0xFFFF800000000000ULL));
+    assert(vmm_is_canonical(0xFFFFFFFFFFFFFFFFULL));
+
+    /* Non-canonical addresses */
+    assert(!vmm_is_canonical(0x0000800000000000ULL));
+    assert(!vmm_is_canonical(0x0001000000000000ULL));
+    assert(!vmm_is_canonical(0x8000000000000000ULL));
+
+    printf("[PASS] test_vmm_canonical\n");
+}
+
+static void test_vmm_map_and_lookup(void) {
+    init_mock_pmm();
+
+    uint64_t pml4_phys = pmm_alloc_frame();
+    assert(pml4_phys != PMM_FRAME_INVALID);
+    page_table_t *pml4 = (page_table_t *)pml4_phys;
+    memset(pml4, 0, sizeof(page_table_t));
+
+    /* Map 0x100000 (virt) to 0x200000 (phys) */
+    int rc = vmm_map_page(pml4, 0x100000, 0x200000, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE);
+    assert(rc == VMM_OK);
+
+    /* Lookup physical address */
+    uint64_t translated = vmm_virt_to_phys(pml4, 0x100000);
+    assert(translated == 0x200000);
+
+    /* Lookup address with page offset */
+    translated = vmm_virt_to_phys(pml4, 0x1005A8);
+    assert(translated == 0x2005A8);
+
+    /* Lookup unmapped address */
+    assert(vmm_virt_to_phys(pml4, 0x300000) == 0);
+
+    printf("[PASS] test_vmm_map_and_lookup\n");
+}
+
+static void test_vmm_unmap(void) {
+    init_mock_pmm();
+
+    uint64_t pml4_phys = pmm_alloc_frame();
+    page_table_t *pml4 = (page_table_t *)pml4_phys;
+    memset(pml4, 0, sizeof(page_table_t));
+
+    int rc = vmm_map_page(pml4, 0x100000, 0x200000, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE);
+    assert(rc == VMM_OK);
+    assert(vmm_virt_to_phys(pml4, 0x100000) == 0x200000);
+
+    /* Unmap page */
+    rc = vmm_unmap_page(pml4, 0x100000);
+    assert(rc == VMM_OK);
+    assert(vmm_virt_to_phys(pml4, 0x100000) == 0);
+
+    /* Unmap already unmapped page */
+    rc = vmm_unmap_page(pml4, 0x100000);
+    assert(rc == VMM_ERR_NOT_MAPPED);
+
+    printf("[PASS] test_vmm_unmap\n");
+}
+
+static void test_vmm_range_mapping(void) {
+    init_mock_pmm();
+
+    uint64_t pml4_phys = pmm_alloc_frame();
+    page_table_t *pml4 = (page_table_t *)pml4_phys;
+    memset(pml4, 0, sizeof(page_table_t));
+
+    uint64_t virt_base = 0xFFFF800000000000ULL;
+    uint64_t phys_base = 0x400000ULL;
+    size_t size = 64 * 1024; /* 16 pages */
+
+    int rc = vmm_map_range(pml4, virt_base, phys_base, size, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE);
+    assert(rc == VMM_OK);
+
+    /* Verify each mapped page */
+    for (size_t i = 0; i < 16; i++) {
+        uint64_t v = virt_base + i * PAGE_SIZE;
+        uint64_t p = phys_base + i * PAGE_SIZE;
+        assert(vmm_virt_to_phys(pml4, v) == p);
+    }
+
+    /* Unmap entire range */
+    rc = vmm_unmap_range(pml4, virt_base, size);
+    assert(rc == VMM_OK);
+    assert(vmm_virt_to_phys(pml4, virt_base) == 0);
+
+    printf("[PASS] test_vmm_range_mapping\n");
+}
+
+static void test_vmm_permission_update(void) {
+    init_mock_pmm();
+
+    uint64_t pml4_phys = pmm_alloc_frame();
+    page_table_t *pml4 = (page_table_t *)pml4_phys;
+    memset(pml4, 0, sizeof(page_table_t));
+
+    /* Map read-only */
+    int rc = vmm_map_page(pml4, 0x500000, 0x600000, VMM_FLAG_PRESENT);
+    assert(rc == VMM_OK);
+
+    /* Update permissions to writable */
+    rc = vmm_set_permissions(pml4, 0x500000, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE);
+    assert(rc == VMM_OK);
+    assert(vmm_virt_to_phys(pml4, 0x500000) == 0x600000);
+
+    /* Attempt permissions update on unmapped page */
+    rc = vmm_set_permissions(pml4, 0x900000, VMM_FLAG_PRESENT);
+    assert(rc == VMM_ERR_NOT_MAPPED);
+
+    printf("[PASS] test_vmm_permission_update\n");
+}
+
+static void test_vmm_invalid_inputs(void) {
+    init_mock_pmm();
+
+    uint64_t pml4_phys = pmm_alloc_frame();
+    page_table_t *pml4 = (page_table_t *)pml4_phys;
+    memset(pml4, 0, sizeof(page_table_t));
+
+    /* NULL pml4 */
+    assert(vmm_map_page(NULL, 0x100000, 0x200000, VMM_FLAG_PRESENT) == VMM_ERR_NULL);
+    assert(vmm_unmap_page(NULL, 0x100000) == VMM_ERR_NULL);
+
+    /* Non-canonical virtual address */
+    assert(vmm_map_page(pml4, 0x0000800000000000ULL, 0x1000, VMM_FLAG_PRESENT) == VMM_ERR_NON_CANONICAL);
+    assert(vmm_unmap_page(pml4, 0x0000800000000000ULL) == VMM_ERR_NON_CANONICAL);
+
+    /* Unaligned address */
+    assert(vmm_map_page(pml4, 0x1005, 0x2000, VMM_FLAG_PRESENT) == VMM_ERR_UNALIGNED);
+    assert(vmm_map_page(pml4, 0x1000, 0x2005, VMM_FLAG_PRESENT) == VMM_ERR_UNALIGNED);
+    assert(vmm_unmap_page(pml4, 0x1005) == VMM_ERR_UNALIGNED);
+
+    /* Map page twice */
+    assert(vmm_map_page(pml4, 0x1000, 0x2000, VMM_FLAG_PRESENT) == VMM_OK);
+    assert(vmm_map_page(pml4, 0x1000, 0x3000, VMM_FLAG_PRESENT) == VMM_ERR_ALREADY_MAPPED);
+
+    printf("[PASS] test_vmm_invalid_inputs\n");
+}
+
+int main(void) {
+    printf("Running Zefite OS Unit Tests: Virtual Memory Manager (4-Level Paging)\n");
+    test_vmm_canonical();
+    test_vmm_map_and_lookup();
+    test_vmm_unmap();
+    test_vmm_range_mapping();
+    test_vmm_permission_update();
+    test_vmm_invalid_inputs();
+    printf("All virtual memory manager unit tests passed successfully!\n");
+    return 0;
+}

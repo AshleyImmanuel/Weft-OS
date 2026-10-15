@@ -8,6 +8,7 @@
 #include "zefite/irq.h"
 #include "zefite/mm/mmap.h"
 #include "zefite/mm/pmm.h"
+#include "zefite/mm/vmm.h"
 
 static void vga_puts(const char *msg) {
     volatile uint16_t *vga = (volatile uint16_t *)0xb8000;
@@ -70,6 +71,9 @@ void kernel_main(struct zefite_boot_info *info) {
                         pmm_free_frame(test_frame);
                         serial_puts("[PMM] Verified frame release OK\n");
                     }
+
+                    /* Initialize Virtual Memory Manager */
+                    vmm_init();
                 }
             } else {
                 serial_puts("[MMAP] Error parsing memory map: ");

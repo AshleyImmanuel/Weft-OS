@@ -7,6 +7,15 @@ static uint64_t total_frames_count = 0;
 static uint64_t used_frames_count = 0;
 static uint64_t free_frames_count = 0;
 static uint64_t last_search_idx = 1;
+static uint64_t pmm_base_address = 0;
+
+void pmm_set_base_address(uint64_t base) {
+    pmm_base_address = base;
+}
+
+uint64_t pmm_get_base_address(void) {
+    return pmm_base_address;
+}
 
 static void mark_frame_free(uint64_t frame_idx) {
     if (frame_idx == 0 || frame_idx >= total_frames_count) {
@@ -44,6 +53,7 @@ void pmm_init(uint8_t *bitmap, uint64_t total_frames) {
     used_frames_count = total_frames;
     free_frames_count = 0;
     last_search_idx = 1;
+    pmm_base_address = 0;
 
     /* Mark all frames used by default */
     if (pmm_bitmap && total_frames_count > 0) {
@@ -138,7 +148,7 @@ uint64_t pmm_alloc_frame(void) {
                 if (!(pmm_bitmap[curr_byte] & (1U << bit))) {
                     mark_frame_used(frame_idx);
                     last_search_idx = frame_idx + 1;
-                    return frame_idx * PAGE_SIZE;
+                    return pmm_base_address + frame_idx * PAGE_SIZE;
                 }
             }
         }
@@ -171,7 +181,7 @@ uint64_t pmm_alloc_frames(size_t count) {
                 for (uint64_t i = 0; i < count; i++) {
                     mark_frame_used(start_frame + i);
                 }
-                return start_frame * PAGE_SIZE;
+                return pmm_base_address + start_frame * PAGE_SIZE;
             }
         } else {
             consecutive = 0;
@@ -182,15 +192,15 @@ uint64_t pmm_alloc_frames(size_t count) {
 }
 
 void pmm_free_frame(uint64_t phys_addr) {
-    if (phys_addr == 0 || (phys_addr & (PAGE_SIZE - 1)) != 0) {
+    if (phys_addr < pmm_base_address || (phys_addr & (PAGE_SIZE - 1)) != 0) {
         return;
     }
-    uint64_t frame_idx = phys_addr / PAGE_SIZE;
+    uint64_t frame_idx = (phys_addr - pmm_base_address) / PAGE_SIZE;
     mark_frame_free(frame_idx);
 }
 
 void pmm_free_frames(uint64_t phys_addr, size_t count) {
-    if (phys_addr == 0 || (phys_addr & (PAGE_SIZE - 1)) != 0) {
+    if (phys_addr < pmm_base_address || (phys_addr & (PAGE_SIZE - 1)) != 0) {
         return;
     }
     for (size_t i = 0; i < count; i++) {
@@ -211,7 +221,10 @@ uint64_t pmm_get_total_frames(void) {
 }
 
 bool pmm_is_frame_used(uint64_t phys_addr) {
-    uint64_t frame_idx = phys_addr / PAGE_SIZE;
+    if (phys_addr < pmm_base_address) {
+        return true;
+    }
+    uint64_t frame_idx = (phys_addr - pmm_base_address) / PAGE_SIZE;
     if (frame_idx >= total_frames_count || !pmm_bitmap) {
         return true;
     }

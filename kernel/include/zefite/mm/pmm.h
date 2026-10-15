@@ -7,6 +7,8 @@
 #define PMM_FRAME_INVALID 0ULL
 
 void pmm_init(uint8_t *bitmap, uint64_t total_frames);
+void pmm_set_base_address(uint64_t base);
+uint64_t pmm_get_base_address(void);
 int  pmm_init_from_mmap(void);
 
 uint64_t pmm_alloc_frame(void);
