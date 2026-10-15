@@ -41,6 +41,7 @@ Moving any user-space service into kernel space requires an approved Architectur
 | **Build System** | PROPOSED | CMake + Ninja | Cross-platform, deterministic, already verified on host (CMake 4.4, Ninja 1.13). |
 | **IPC Transport** | PROPOSED | Synchronous capability-checked message passing with shared memory channels | Balances isolation security with data transfer throughput. |
 | **Graphics & UI Framework**| RESEARCH | Framebuffer-backed compositor prototype | Evaluated in Phase G-series; decoupled from underlying system services. |
+| **Licensing & Protection** | DECIDED | Private proprietary + multi-layer anti-reverse-engineering | Confidential IP protection per ADR-0003; stripped release binaries, private symbol stores, metadata scrubbing, KASLR, anti-debugging, and timing defense. |
 
 ### 2.1 Language Strategy Across Architectural Layers
 Weft OS adopts an industry-standard, tier-appropriate language strategy aligned with the engineering practices of leading systems companies (Microsoft, Google, Apple, Linux Foundation):

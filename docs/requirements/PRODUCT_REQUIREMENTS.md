@@ -3,7 +3,7 @@
 Version 1.0 | 15 October 2026
 
 ## 1. Executive Summary and Principles
-Weft OS is an open-source, general-purpose operating system built around the original Zefite microkernel, user sovereignty, modular capability packs, a familiar and customizable graphical desktop, optional AI assistance, and an optional hardened Cybersecurity mode. The underlying Zefite kernel is also maintained and released independently for embedded, server, and system developers.
+Weft OS is a private, proprietary, general-purpose operating system built around the original Zefite microkernel, user sovereignty, modular capability packs, a familiar and customizable graphical desktop, optional AI assistance, and an optional hardened Cybersecurity mode. The underlying Zefite kernel is also maintained and released independently for embedded, server, appliance, and system developers.
 
 ### Binding Invariants
 1. **Original Kernel (Zefite)**: Weft OS is powered by its own original, freestanding kernel called Zefite. It is not a Linux distribution, BSD fork, or derivative of existing OS kernels.
@@ -19,6 +19,7 @@ Weft OS is an open-source, general-purpose operating system built around the ori
 11. **Security & Recovery by Design**: Rollback, transaction recovery, accessibility, diagnostics, and permission checks are core architectural requirements, not post-release polish.
 12. **Year-One Target**: The 12-month timeline is an aggressive prototype target, not a reason to bypass testing or safety gates.
 13. **Standalone Kernel Distribution ("Zefite Core")**: The freestanding kernel with its public header kit (KDK), boot contract, and ABI specifications is independently buildable, testable, and releasable as a standalone package for developers and appliance builders who do not require the full desktop OS.
+14. **Private Proprietary Licensing & Binary Hardening (ADR-0003)**: Weft OS and Zefite Kernel source code, build configurations, and internal architectures are private and confidential intellectual property. All distributed production binaries are stripped, obfuscated, and hardened against static decompilation (Ghidra, IDA Pro), dynamic tracing, and unauthorized reverse engineering.
 
 ---
 

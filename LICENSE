@@ -1,0 +1,34 @@
+PROPRIETARY AND CONFIDENTIAL SOFTWARE LICENSE
+
+Copyright (c) 2026 Weft OS & Zefite Kernel Project. All Rights Reserved.
+
+NOTICE: This software, its source code, build scripts, architecture documents, 
+kernel binaries, and associated documentation are the private, proprietary, 
+and confidential intellectual property of the Weft OS and Zefite Kernel project owner.
+
+1. PROPRIETARY RIGHTS
+All title, ownership rights, and intellectual property rights in and to the 
+software and any copies thereof are and shall remain the exclusive property of 
+the project owner. This software is protected by copyright laws and international 
+copyright treaties.
+
+2. RESTRICTIONS ON USE AND REDISTRIBUTION
+Without prior explicit written authorization from the project owner:
+- You may NOT disclose, publish, redistribute, license, sub-license, sell, 
+  or transmit any portion of the source code, build system, or internal design documents.
+- You may NOT reverse engineer, decompile, disassemble, trace, tamper with, 
+  modify, or attempt to derive the source code, internal algorithms, or data structures 
+  of any compiled kernel or operating system binary.
+- You may NOT remove, alter, or obscure any proprietary notice, copyright notice, 
+  or anti-tamper mechanisms contained within the software or its distribution artifacts.
+
+3. DISTRIBUTION AND PERMITTED USE
+Authorized binary distributions, development kits, and evaluation builds are 
+governed strictly by their associated commercial or evaluation agreement. 
+No rights to the underlying source code or reverse engineering are granted 
+or implied by the delivery of any compiled binary.
+
+4. DISCLAIMER
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR 
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, 
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
