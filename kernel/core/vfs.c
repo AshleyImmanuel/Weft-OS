@@ -7,6 +7,8 @@
 static vfs_mount_t g_mounts[VFS_MAX_MOUNTS];
 static vfs_file_t g_file_table[VFS_MAX_OPEN_FILES];
 static vfs_node_t g_node_pool[VFS_MAX_NODES];
+static ext2_fs_t g_ext2_mount_pool[VFS_MAX_MOUNTS];
+static bool g_ext2_mount_used[VFS_MAX_MOUNTS];
 static const vfs_fs_driver_t* g_fs_drivers[8];
 static size_t g_driver_count = 0;
 static spinlock_t g_vfs_lock;
@@ -63,6 +65,8 @@ int vfs_init(void) {
     kmemset(g_mounts, 0, sizeof(g_mounts));
     kmemset(g_file_table, 0, sizeof(g_file_table));
     kmemset(g_node_pool, 0, sizeof(g_node_pool));
+    kmemset(g_ext2_mount_pool, 0, sizeof(g_ext2_mount_pool));
+    kmemset(g_ext2_mount_used, 0, sizeof(g_ext2_mount_used));
     g_driver_count = 0;
 
     vfs_register_fs(&g_builtin_ext2_driver);
@@ -871,8 +875,7 @@ static const vfs_node_ops_t g_ext2_vnode_ops = {
     .stat = ext2_vfs_node_stat
 };
 
-static ext2_fs_t g_ext2_mount_pool[VFS_MAX_MOUNTS];
-static bool g_ext2_mount_used[VFS_MAX_MOUNTS];
+
 
 static int ext2_vfs_mount(device_t* dev, const char* mount_point, uint32_t flags, vfs_mount_t* out_mount) {
     (void)mount_point;

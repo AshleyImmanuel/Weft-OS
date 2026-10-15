@@ -30,6 +30,10 @@
 #define EXT2_S_IFCHR            0x2000
 #define EXT2_S_IFIFO            0x1000
 
+/* Filesystem States (s_state) */
+#define EXT2_VALID_FS           0x0001
+#define EXT2_ERROR_FS           0x0002
+
 /* ext2 On-Disk Superblock (1024 bytes) */
 typedef struct __attribute__((packed)) ext2_superblock {
     uint32_t s_inodes_count;          /* Total number of inodes */

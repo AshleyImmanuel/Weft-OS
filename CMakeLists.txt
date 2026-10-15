@@ -479,6 +479,15 @@ target_include_directories(unit_tests_vfs_mount PRIVATE kernel/include)
 target_compile_definitions(unit_tests_vfs_mount PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_vfs_mount COMMAND unit_tests_vfs_mount)
 
+add_executable(unit_tests_persistence
+    tests/unit/test_persistence.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+    kernel/drivers/vblk.c
+)
+target_include_directories(unit_tests_persistence PRIVATE kernel/include)
+target_compile_definitions(unit_tests_persistence PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_persistence COMMAND unit_tests_persistence)
+
 
 
 

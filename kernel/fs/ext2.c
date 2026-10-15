@@ -45,6 +45,10 @@ static int ext2_write_raw_block(ext2_fs_t* fs, uint32_t block_num, const void* b
 
 /* Commit superblock and group descriptors to storage */
 static int ext2_commit_metadata(ext2_fs_t* fs) {
+    if (fs->dev->flags & DEV_FLAG_READONLY) {
+        return EOK;
+    }
+
     /* 1. Write updated superblock */
     size_t written = 0;
     int err = device_write(fs->dev, EXT2_SUPERBLOCK_OFFSET, &fs->sb, sizeof(fs->sb), &written);
@@ -141,6 +145,15 @@ int ext2_mount(device_t* dev, ext2_fs_t* fs) {
     kmemcpy(fs->group_desc, block_buf, gdt_bytes);
 
     fs->is_mounted = true;
+
+    /* Update mount telemetry and flag active/unclean state if writable */
+    if (!(dev->flags & DEV_FLAG_READONLY)) {
+        fs->sb.s_mnt_count++;
+        fs->sb.s_state = EXT2_ERROR_FS;
+        ext2_commit_metadata(fs);
+        bcache_flush_device(fs->dev);
+    }
+
     return EOK;
 }
 
@@ -148,8 +161,11 @@ int ext2_unmount(ext2_fs_t* fs) {
     if (!fs || !fs->is_mounted) {
         return -EINVAL;
     }
-    ext2_commit_metadata(fs);
-    bcache_flush_device(fs->dev);
+    if (!(fs->dev->flags & DEV_FLAG_READONLY)) {
+        fs->sb.s_state = EXT2_VALID_FS;
+        ext2_commit_metadata(fs);
+        bcache_flush_device(fs->dev);
+    }
     fs->is_mounted = false;
     return EOK;
 }
@@ -157,6 +173,9 @@ int ext2_unmount(ext2_fs_t* fs) {
 int ext2_sync(ext2_fs_t* fs) {
     if (!fs || !fs->is_mounted) {
         return -EINVAL;
+    }
+    if (fs->dev->flags & DEV_FLAG_READONLY) {
+        return EOK;
     }
     int err = ext2_commit_metadata(fs);
     if (err != EOK) {
