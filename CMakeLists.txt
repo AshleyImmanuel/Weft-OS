@@ -64,6 +64,7 @@ set(ZEFITE_CORE_SOURCES
     kernel/core/timer.c
     kernel/core/panic.c
     kernel/core/device.c
+    kernel/core/bcache.c
 )
 
 # Memory management subsystem
@@ -405,6 +406,19 @@ add_executable(unit_tests_vblk
 target_include_directories(unit_tests_vblk PRIVATE kernel/include)
 target_compile_definitions(unit_tests_vblk PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_vblk COMMAND unit_tests_vblk)
+
+add_executable(unit_tests_bcache
+    tests/unit/test_bcache.c
+    kernel/core/bcache.c
+    kernel/drivers/vblk.c
+    kernel/core/device.c
+    kernel/core/sync.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_bcache PRIVATE kernel/include)
+target_compile_definitions(unit_tests_bcache PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_bcache COMMAND unit_tests_bcache)
+
 
 
 
