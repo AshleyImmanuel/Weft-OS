@@ -4,6 +4,7 @@
 #include "zefite/types.h"
 #include "zefite/mm/pmm.h"
 #include "zefite/sync.h"
+#include "zefite/arch/x86_64/cpu.h"
 
 /* x86-64 Paging Entry Flags */
 #define VMM_FLAG_PRESENT       (1ULL << 0)
@@ -55,9 +56,7 @@ typedef page_table_entry_t page_table_t[VMM_ENTRIES_PER_TABLE];
 
 /* Address Canonicality Verification */
 static inline bool vmm_is_canonical(uint64_t virt_addr) {
-    int64_t saddr = (int64_t)virt_addr;
-    int64_t sign_extended = (saddr << 16) >> 16;
-    return saddr == sign_extended;
+    return cpu_is_canonical_address(virt_addr);
 }
 
 /* Single Page TLB Invalidation */

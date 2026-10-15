@@ -5,9 +5,7 @@
 #include "zefite/serial.h"
 
 bool boundary_is_canonical(uint64_t addr) {
-    int64_t saddr = (int64_t)addr;
-    int64_t sign_extended = (saddr << 16) >> 16;
-    return saddr == sign_extended;
+    return cpu_is_canonical_address(addr);
 }
 
 bool boundary_is_user_address(uint64_t addr) {

@@ -15,11 +15,6 @@ struct stack_frame {
     uint64_t rip;
 };
 
-static inline bool is_canonical(uintptr_t addr) {
-    uintptr_t sign_ext = (uintptr_t)((intptr_t)addr >> 47);
-    return (sign_ext == 0 || sign_ext == (uintptr_t)-1);
-}
-
 void kpanic_dump_backtrace(uint64_t rbp_start, size_t max_depth) {
     if (max_depth == 0) {
         max_depth = PANIC_MAX_BACKTRACE_FRAMES;
@@ -30,7 +25,7 @@ void kpanic_dump_backtrace(uint64_t rbp_start, size_t max_depth) {
     size_t depth = 0;
     while (frame != NULL && depth < max_depth) {
         uintptr_t frame_addr = (uintptr_t)frame;
-        if ((frame_addr & 7) != 0 || frame_addr < 0x1000 || !is_canonical(frame_addr)) {
+        if ((frame_addr & 7) != 0 || frame_addr < 0x1000 || !cpu_is_canonical_address(frame_addr)) {
             break;
         }
         serial_puts("  Frame #");

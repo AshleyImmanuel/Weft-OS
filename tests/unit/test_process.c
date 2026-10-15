@@ -22,6 +22,10 @@ void serial_put_hex(uint64_t val) {
 void serial_put_dec(uint64_t val) {
     (void)val;
 }
+void serial_write(const char *buf, size_t len) {
+    (void)buf;
+    (void)len;
+}
 void pit_init(uint32_t frequency_hz) {
     (void)frequency_hz;
 }

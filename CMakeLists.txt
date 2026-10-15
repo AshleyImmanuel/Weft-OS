@@ -22,12 +22,19 @@ set(KERNEL_C_FLAGS
 # NASM 64-bit flags
 set(CMAKE_ASM_NASM_FLAGS "-f win64")
 
-# Kernel source files
-set(KERNEL_SOURCES
+# ==============================================================================
+# Subsystem Source Module Definitions
+# ==============================================================================
+
+# Architecture-specific x86_64 sources
+set(ZEFITE_ARCH_ASM_SOURCES
     kernel/arch/x86_64/boot.asm
     kernel/arch/x86_64/interrupts.asm
     kernel/arch/x86_64/switch.asm
     kernel/arch/x86_64/syscall_entry.asm
+)
+
+set(ZEFITE_ARCH_C_SOURCES
     kernel/arch/x86_64/gdt.c
     kernel/arch/x86_64/tss.c
     kernel/arch/x86_64/boundary.c
@@ -35,24 +42,66 @@ set(KERNEL_SOURCES
     kernel/arch/x86_64/exceptions.c
     kernel/arch/x86_64/pic.c
     kernel/arch/x86_64/pit.c
+)
+
+# Core freestanding library
+set(ZEFITE_LIB_SOURCES
+    kernel/lib/kstring.c
+)
+
+# Hardware device drivers
+set(ZEFITE_DRIVERS_SOURCES
+    kernel/drivers/serial.c
+)
+
+# Core platform and diagnostics
+set(ZEFITE_CORE_SOURCES
     kernel/core/bootinfo.c
     kernel/core/irq.c
+    kernel/core/sync.c
+    kernel/core/timer.c
+    kernel/core/panic.c
+)
+
+# Memory management subsystem
+set(ZEFITE_MM_SOURCES
     kernel/core/mmap.c
     kernel/core/pmm.c
     kernel/core/vmm.c
+    kernel/core/aspace.c
     kernel/core/heap.c
-    kernel/core/timer.c
-    kernel/core/sync.c
+)
+
+# Process lifecycle and multitasking scheduler subsystem
+set(ZEFITE_SCHED_SOURCES
     kernel/core/thread.c
     kernel/core/sched.c
-    kernel/core/aspace.c
     kernel/core/process.c
+)
+
+# System call ABI and user boundary validation
+set(ZEFITE_SYSCALL_SOURCES
     kernel/core/uaccess.c
     kernel/core/syscall.c
-    kernel/core/panic.c
-    kernel/drivers/serial.c
+    kernel/arch/x86_64/boundary.c
+)
+
+# Composite kernel runtime bundle for process / syscall / integration tests
+set(ZEFITE_KERNEL_FULL_CORE
+    ${ZEFITE_LIB_SOURCES}
+    ${ZEFITE_CORE_SOURCES}
+    ${ZEFITE_MM_SOURCES}
+    ${ZEFITE_SCHED_SOURCES}
+    ${ZEFITE_SYSCALL_SOURCES}
+)
+
+# Complete Kernel Target Sources
+set(KERNEL_SOURCES
+    ${ZEFITE_ARCH_ASM_SOURCES}
+    ${ZEFITE_ARCH_C_SOURCES}
+    ${ZEFITE_DRIVERS_SOURCES}
+    ${ZEFITE_KERNEL_FULL_CORE}
     kernel/kernel_main.c
-    kernel/lib/kstring.c
 )
 
 add_executable(zefite_kernel ${KERNEL_SOURCES})
@@ -263,20 +312,7 @@ add_test(NAME unit_tests_boundary COMMAND unit_tests_boundary)
 
 add_executable(unit_tests_syscall_abi
     tests/unit/test_syscall_abi.c
-    kernel/core/syscall.c
-    kernel/core/uaccess.c
-    kernel/core/process.c
-    kernel/core/aspace.c
-    kernel/core/vmm.c
-    kernel/core/pmm.c
-    kernel/core/mmap.c
-    kernel/core/sched.c
-    kernel/core/thread.c
-    kernel/core/timer.c
-    kernel/core/sync.c
-    kernel/core/heap.c
-    kernel/arch/x86_64/boundary.c
-    kernel/lib/kstring.c
+    ${ZEFITE_KERNEL_FULL_CORE}
 )
 target_include_directories(unit_tests_syscall_abi PRIVATE kernel/include)
 target_compile_definitions(unit_tests_syscall_abi PRIVATE ZEFITE_HOST_TEST=1)
@@ -284,20 +320,7 @@ add_test(NAME unit_tests_syscall_abi COMMAND unit_tests_syscall_abi)
 
 add_executable(unit_tests_syscall_dispatch
     tests/unit/test_syscall_dispatch.c
-    kernel/core/syscall.c
-    kernel/core/uaccess.c
-    kernel/core/process.c
-    kernel/core/aspace.c
-    kernel/core/vmm.c
-    kernel/core/pmm.c
-    kernel/core/mmap.c
-    kernel/core/sched.c
-    kernel/core/thread.c
-    kernel/core/timer.c
-    kernel/core/sync.c
-    kernel/core/heap.c
-    kernel/arch/x86_64/boundary.c
-    kernel/lib/kstring.c
+    ${ZEFITE_KERNEL_FULL_CORE}
 )
 target_include_directories(unit_tests_syscall_dispatch PRIVATE kernel/include)
 target_compile_definitions(unit_tests_syscall_dispatch PRIVATE ZEFITE_HOST_TEST=1)
@@ -305,14 +328,10 @@ add_test(NAME unit_tests_syscall_dispatch COMMAND unit_tests_syscall_dispatch)
 
 add_executable(unit_tests_aspace
     tests/unit/test_aspace.c
-    kernel/core/aspace.c
-    kernel/core/vmm.c
-    kernel/core/pmm.c
-    kernel/core/mmap.c
-    kernel/core/sync.c
-    kernel/core/heap.c
+    ${ZEFITE_MM_SOURCES}
     kernel/arch/x86_64/boundary.c
-    kernel/lib/kstring.c
+    ${ZEFITE_LIB_SOURCES}
+    kernel/core/sync.c
 )
 target_include_directories(unit_tests_aspace PRIVATE kernel/include)
 target_compile_definitions(unit_tests_aspace PRIVATE ZEFITE_HOST_TEST=1)
@@ -320,18 +339,7 @@ add_test(NAME unit_tests_aspace COMMAND unit_tests_aspace)
 
 add_executable(unit_tests_process
     tests/unit/test_process.c
-    kernel/core/process.c
-    kernel/core/aspace.c
-    kernel/core/vmm.c
-    kernel/core/pmm.c
-    kernel/core/mmap.c
-    kernel/core/thread.c
-    kernel/core/sched.c
-    kernel/core/timer.c
-    kernel/core/heap.c
-    kernel/core/sync.c
-    kernel/arch/x86_64/boundary.c
-    kernel/lib/kstring.c
+    ${ZEFITE_KERNEL_FULL_CORE}
 )
 target_include_directories(unit_tests_process PRIVATE kernel/include)
 target_compile_definitions(unit_tests_process PRIVATE ZEFITE_HOST_TEST=1)
