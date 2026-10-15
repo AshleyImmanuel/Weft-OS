@@ -1,4 +1,6 @@
 #include "zefite/syscall.h"
+#include "zefite/uaccess.h"
+#include "zefite/arch/x86_64/boundary.h"
 #include "zefite/sched.h"
 #include "zefite/thread.h"
 #include "zefite/timer.h"
@@ -70,10 +72,85 @@ const struct syscall_entry *syscall_lookup(uint64_t nr) {
     return &syscall_table[nr];
 }
 
-int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
-                         uint64_t a3, uint64_t a4, uint64_t a5) {
+int syscall_validate_call(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
+                          uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+
     if (nr >= SYS_MAX_SYSCALL) {
         return -ENOSYS;
+    }
+
+    const struct syscall_entry *entry = &syscall_table[nr];
+    if (entry->name == NULL) {
+        return -ENOSYS;
+    }
+
+    switch (nr) {
+        case SYS_spawn:
+        case SYS_open: {
+            size_t str_len = 0;
+            return validate_user_string((const char *)a0, 1024, &str_len);
+        }
+
+        case SYS_waitpid: {
+            if (a1 != 0) {
+                return validate_user_ptr((const void *)a1, sizeof(int), UACCESS_WRITE | UACCESS_ALIGNED_4);
+            }
+            break;
+        }
+
+        case SYS_mmap: {
+            if (a1 == 0 || a1 > USER_SPACE_MAX_ADDR) {
+                return -EINVAL;
+            }
+            break;
+        }
+
+        case SYS_munmap:
+        case SYS_mprotect: {
+            if (a1 == 0) {
+                return -EINVAL;
+            }
+            if (!boundary_is_user_range(a0, (size_t)a1)) {
+                return -EFAULT;
+            }
+            break;
+        }
+
+        case SYS_write: {
+            if (a2 > 0) {
+                return validate_user_ptr((const void *)a1, (size_t)a2, UACCESS_READ);
+            }
+            break;
+        }
+
+        case SYS_read: {
+            if (a2 > 0) {
+                return validate_user_ptr((void *)a1, (size_t)a2, UACCESS_WRITE);
+            }
+            break;
+        }
+
+        case SYS_futex: {
+            return validate_user_ptr((const void *)a0, sizeof(uint32_t), UACCESS_READ | UACCESS_WRITE | UACCESS_ALIGNED_4);
+        }
+
+        case SYS_sysinfo: {
+            return validate_user_ptr((void *)a0, 64, UACCESS_WRITE);
+        }
+
+        default:
+            break;
+    }
+
+    return 0;
+}
+
+int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
+                         uint64_t a3, uint64_t a4, uint64_t a5) {
+    int val_rc = syscall_validate_call(nr, a0, a1, a2, a3, a4, a5);
+    if (val_rc != 0) {
+        return (int64_t)val_rc;
     }
 
     const struct syscall_entry *entry = &syscall_table[nr];
@@ -82,4 +159,21 @@ int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     }
 
     return entry->fn(a0, a1, a2, a3, a4, a5);
+}
+
+void syscall_dispatch_entry(struct syscall_regs *regs) {
+    if (regs == NULL) {
+        return;
+    }
+
+    uint64_t nr = regs->rax;
+    uint64_t a0 = regs->rdi;
+    uint64_t a1 = regs->rsi;
+    uint64_t a2 = regs->rdx;
+    uint64_t a3 = regs->r10;
+    uint64_t a4 = regs->r8;
+    uint64_t a5 = regs->r9;
+
+    int64_t ret = syscall_dispatch(nr, a0, a1, a2, a3, a4, a5);
+    regs->rax = (uint64_t)ret;
 }

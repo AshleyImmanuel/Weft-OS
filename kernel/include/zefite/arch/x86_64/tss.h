@@ -30,4 +30,6 @@ uint64_t tss_get_rsp0(void);
 void tss_set_ist(int index, uint64_t stack_top);
 struct tss64 *tss_get(void);
 
+extern uint64_t zefite_active_kernel_rsp0;
+
 #endif /* ZEFITE_ARCH_X86_64_TSS_H */

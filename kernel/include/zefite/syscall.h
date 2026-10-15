@@ -77,6 +77,16 @@ struct syscall_entry {
 int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
                          uint64_t a3, uint64_t a4, uint64_t a5);
 
+/* Low-level Entry Bridge from Assembly Frame */
+void syscall_dispatch_entry(struct syscall_regs *regs);
+
+/* Low-level Assembly Syscall Entry Stub */
+void syscall_entry_stub(void);
+
+/* Pre-dispatch Argument Validator */
+int syscall_validate_call(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
+                          uint64_t a3, uint64_t a4, uint64_t a5);
+
 /* Query Syscall Metadata */
 const struct syscall_entry *syscall_lookup(uint64_t nr);
 

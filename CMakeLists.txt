@@ -27,6 +27,7 @@ set(KERNEL_SOURCES
     kernel/arch/x86_64/boot.asm
     kernel/arch/x86_64/interrupts.asm
     kernel/arch/x86_64/switch.asm
+    kernel/arch/x86_64/syscall_entry.asm
     kernel/arch/x86_64/gdt.c
     kernel/arch/x86_64/tss.c
     kernel/arch/x86_64/boundary.c
@@ -265,4 +266,21 @@ add_executable(unit_tests_syscall_abi
 target_include_directories(unit_tests_syscall_abi PRIVATE kernel/include)
 target_compile_definitions(unit_tests_syscall_abi PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_syscall_abi COMMAND unit_tests_syscall_abi)
+
+add_executable(unit_tests_syscall_dispatch
+    tests/unit/test_syscall_dispatch.c
+    kernel/core/syscall.c
+    kernel/core/uaccess.c
+    kernel/core/sched.c
+    kernel/core/thread.c
+    kernel/core/timer.c
+    kernel/core/sync.c
+    kernel/core/heap.c
+    kernel/arch/x86_64/boundary.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_syscall_dispatch PRIVATE kernel/include)
+target_compile_definitions(unit_tests_syscall_dispatch PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_syscall_dispatch COMMAND unit_tests_syscall_dispatch)
+
 

@@ -4,12 +4,14 @@
 
 static struct tss64 default_tss;
 static uint8_t early_kernel_stack[4096] __attribute__((aligned(16)));
+uint64_t zefite_active_kernel_rsp0 = 0;
 
 void tss_init(void) {
     kmemset(&default_tss, 0, sizeof(default_tss));
 
     /* Initialize Ring 0 stack pointer for early interrupt/fault recovery */
     default_tss.rsp0 = (uint64_t)&early_kernel_stack[sizeof(early_kernel_stack)];
+    zefite_active_kernel_rsp0 = default_tss.rsp0;
 
     /* Point IOPB past end of TSS to deny direct Ring 3 user port I/O */
     default_tss.iopb_offset = (uint16_t)sizeof(struct tss64);
@@ -21,6 +23,7 @@ void tss_init(void) {
 
 void tss_set_rsp0(uint64_t rsp0) {
     default_tss.rsp0 = rsp0;
+    zefite_active_kernel_rsp0 = rsp0;
 }
 
 uint64_t tss_get_rsp0(void) {

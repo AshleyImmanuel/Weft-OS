@@ -1,6 +1,7 @@
 #include "zefite/arch/x86_64/boundary.h"
 #include "zefite/arch/x86_64/gdt.h"
 #include "zefite/arch/x86_64/cpu.h"
+#include "zefite/syscall.h"
 #include "zefite/serial.h"
 
 bool boundary_is_canonical(uint64_t addr) {
@@ -62,9 +63,12 @@ void boundary_init(void) {
     uint64_t star = BOUNDARY_BUILD_STAR(KERNEL_CS, USER_CS32);
     write_msr(MSR_IA32_STAR, star);
 
+    /* Program IA32_LSTAR MSR with address of low-level syscall entry stub */
+    write_msr(MSR_IA32_LSTAR, (uint64_t)&syscall_entry_stub);
+
     /* Program IA32_FMASK to clear RFLAGS flags on SYSCALL entry */
     write_msr(MSR_IA32_FMASK, BOUNDARY_SYSCALL_FMASK);
 
-    serial_puts("[BOUNDARY] Configured IA32_EFER.SCE, IA32_STAR, and IA32_FMASK for fast SYSCALL/SYSRET\n");
+    serial_puts("[BOUNDARY] Configured IA32_EFER.SCE, IA32_STAR, IA32_LSTAR, and IA32_FMASK for fast SYSCALL/SYSRET\n");
 #endif
 }
