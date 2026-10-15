@@ -3,12 +3,23 @@
 #include "zefite/arch/x86_64/boundary.h"
 #include "zefite/sched.h"
 #include "zefite/thread.h"
+#include "zefite/process.h"
 #include "zefite/timer.h"
 
 static int64_t sys_version_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                                   uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     return (int64_t)SYS_ABI_VERSION;
+}
+
+static int64_t sys_exit_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                               uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    process_t *proc = process_get_current();
+    if (proc != NULL) {
+        process_exit(proc, (int)a0);
+    }
+    return 0;
 }
 
 static int64_t sys_yield_handler(uint64_t a0, uint64_t a1, uint64_t a2,
@@ -21,7 +32,11 @@ static int64_t sys_yield_handler(uint64_t a0, uint64_t a1, uint64_t a2,
 static int64_t sys_getpid_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                                  uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
-    return 1; /* Default kernel root process */
+    process_t *proc = process_get_current();
+    if (proc != NULL && proc->pid > 0) {
+        return (int64_t)proc->pid;
+    }
+    return 1; /* Default root user process */
 }
 
 static int64_t sys_gettid_handler(uint64_t a0, uint64_t a1, uint64_t a2,
@@ -29,6 +44,27 @@ static int64_t sys_gettid_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     thread_t *curr = thread_get_current();
     return curr ? (int64_t)curr->tid : 1;
+}
+
+static int64_t sys_waitpid_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                  uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    pid_t target_pid = (pid_t)a0;
+    virt_addr_t status_uptr = (virt_addr_t)a1;
+
+    process_t *parent = process_get_current();
+    if (parent == NULL) {
+        return -ECHILD;
+    }
+
+    int kernel_status = 0;
+    pid_t reaped = process_wait(parent, target_pid, &kernel_status);
+    if (reaped > 0 && status_uptr != 0) {
+        if (copy_to_user((void *)status_uptr, &kernel_status, sizeof(kernel_status)) != 0) {
+            return -EFAULT;
+        }
+    }
+    return (int64_t)reaped;
 }
 
 static int64_t sys_time_handler(uint64_t a0, uint64_t a1, uint64_t a2,
@@ -40,13 +76,13 @@ static int64_t sys_time_handler(uint64_t a0, uint64_t a1, uint64_t a2,
 /* Syscall Table */
 static const struct syscall_entry syscall_table[SYS_MAX_SYSCALL] = {
     [SYS_version]        = { .fn = sys_version_handler, .nargs = 0, .name = "sys_version" },
-    [SYS_exit]           = { .fn = NULL,                .nargs = 1, .name = "sys_exit" },
+    [SYS_exit]           = { .fn = sys_exit_handler,    .nargs = 1, .name = "sys_exit" },
     [SYS_yield]          = { .fn = sys_yield_handler,   .nargs = 0, .name = "sys_yield" },
     [SYS_sleep]          = { .fn = NULL,                .nargs = 1, .name = "sys_sleep" },
     [SYS_getpid]         = { .fn = sys_getpid_handler,  .nargs = 0, .name = "sys_getpid" },
     [SYS_gettid]         = { .fn = sys_gettid_handler,  .nargs = 0, .name = "sys_gettid" },
     [SYS_spawn]          = { .fn = NULL,                .nargs = 3, .name = "sys_spawn" },
-    [SYS_waitpid]        = { .fn = NULL,                .nargs = 3, .name = "sys_waitpid" },
+    [SYS_waitpid]        = { .fn = sys_waitpid_handler, .nargs = 3, .name = "sys_waitpid" },
     [SYS_mmap]           = { .fn = NULL,                .nargs = 4, .name = "sys_mmap" },
     [SYS_munmap]         = { .fn = NULL,                .nargs = 2, .name = "sys_munmap" },
     [SYS_mprotect]       = { .fn = NULL,                .nargs = 3, .name = "sys_mprotect" },

@@ -46,6 +46,7 @@ set(KERNEL_SOURCES
     kernel/core/thread.c
     kernel/core/sched.c
     kernel/core/aspace.c
+    kernel/core/process.c
     kernel/core/uaccess.c
     kernel/core/syscall.c
     kernel/core/panic.c
@@ -264,6 +265,11 @@ add_executable(unit_tests_syscall_abi
     tests/unit/test_syscall_abi.c
     kernel/core/syscall.c
     kernel/core/uaccess.c
+    kernel/core/process.c
+    kernel/core/aspace.c
+    kernel/core/vmm.c
+    kernel/core/pmm.c
+    kernel/core/mmap.c
     kernel/core/sched.c
     kernel/core/thread.c
     kernel/core/timer.c
@@ -280,6 +286,11 @@ add_executable(unit_tests_syscall_dispatch
     tests/unit/test_syscall_dispatch.c
     kernel/core/syscall.c
     kernel/core/uaccess.c
+    kernel/core/process.c
+    kernel/core/aspace.c
+    kernel/core/vmm.c
+    kernel/core/pmm.c
+    kernel/core/mmap.c
     kernel/core/sched.c
     kernel/core/thread.c
     kernel/core/timer.c
@@ -306,5 +317,25 @@ add_executable(unit_tests_aspace
 target_include_directories(unit_tests_aspace PRIVATE kernel/include)
 target_compile_definitions(unit_tests_aspace PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_aspace COMMAND unit_tests_aspace)
+
+add_executable(unit_tests_process
+    tests/unit/test_process.c
+    kernel/core/process.c
+    kernel/core/aspace.c
+    kernel/core/vmm.c
+    kernel/core/pmm.c
+    kernel/core/mmap.c
+    kernel/core/thread.c
+    kernel/core/sched.c
+    kernel/core/timer.c
+    kernel/core/heap.c
+    kernel/core/sync.c
+    kernel/arch/x86_64/boundary.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_process PRIVATE kernel/include)
+target_compile_definitions(unit_tests_process PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_process COMMAND unit_tests_process)
+
 
 

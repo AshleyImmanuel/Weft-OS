@@ -1,0 +1,70 @@
+#ifndef ZEFITE_PROCESS_H
+#define ZEFITE_PROCESS_H
+
+#include "zefite/types.h"
+#include "zefite/sync.h"
+#include "zefite/mm/aspace.h"
+#include "zefite/thread.h"
+
+typedef uint32_t pid_t;
+
+#define PROCESS_INVALID_PID 0
+#define PROCESS_KERNEL_PID  0
+#define PROCESS_INIT_PID    1
+
+#define PROCESS_NAME_MAX    32
+#define PROCESS_MAX_COUNT   1024
+
+typedef enum process_state {
+    PROCESS_STATE_EMBRYO = 0,
+    PROCESS_STATE_READY,
+    PROCESS_STATE_RUNNING,
+    PROCESS_STATE_BLOCKED,
+    PROCESS_STATE_ZOMBIE,
+    PROCESS_STATE_DEAD
+} process_state_t;
+
+typedef struct process {
+    pid_t pid;
+    char name[PROCESS_NAME_MAX];
+    process_state_t state;
+    int exit_code;
+
+    spinlock_t lock;
+
+    aspace_t *aspace;             /* Virtual address space */
+
+    struct process *parent;       /* Parent process */
+    struct process *children;     /* Head of child processes list */
+    struct process *sibling_next; /* Sibling in parent's children list */
+
+    thread_t *threads;            /* List of threads belonging to this process */
+    size_t thread_count;          /* Number of active threads */
+
+    uint64_t start_time_ms;       /* Uptime timestamp when process was created */
+    uint64_t user_ticks;          /* Total CPU ticks consumed */
+} process_t;
+
+/* Subsystem initialization */
+int process_init_subsystem(void);
+
+/* Process creation and lookup */
+process_t *process_create(const char *name, process_t *parent, aspace_t *aspace);
+process_t *process_lookup(pid_t pid);
+process_t *process_get_kernel_process(void);
+process_t *process_get_current(void);
+void process_set_current(process_t *proc);
+
+/* Thread association */
+int process_add_thread(process_t *proc, thread_t *thread);
+int process_remove_thread(process_t *proc, thread_t *thread);
+
+/* Termination and reaping */
+void process_exit(process_t *proc, int exit_code);
+pid_t process_wait(process_t *parent, pid_t target_pid, int *status_out);
+void process_destroy(process_t *proc);
+
+/* Metrics */
+size_t process_get_count(void);
+
+#endif /* ZEFITE_PROCESS_H */

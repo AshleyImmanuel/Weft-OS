@@ -4,6 +4,8 @@
 #include "zefite/types.h"
 #include "zefite/sync.h"
 
+struct process;
+
 typedef uint32_t tid_t;
 #define THREAD_INVALID_TID 0
 #define THREAD_DEFAULT_STACK_SIZE (16 * 1024) /* 16 KiB */
@@ -44,7 +46,9 @@ typedef struct thread {
     uint32_t priority;            /* Scheduling priority */
     uint32_t time_slice_remaining;/* Remaining ticks in scheduling quantum */
     uint64_t runtime_ticks;       /* Monotonic ticks consumed */
-    struct thread *next;          /* List linkage */
+    struct process *process;      /* Owning process */
+    struct thread *next;          /* Scheduler list linkage */
+    struct thread *proc_next;     /* Process-local thread list linkage */
 } thread_t;
 
 int thread_init_subsystem(void);

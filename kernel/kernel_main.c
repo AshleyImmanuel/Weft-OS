@@ -15,6 +15,7 @@
 #include "zefite/timer.h"
 #include "zefite/sync.h"
 #include "zefite/thread.h"
+#include "zefite/process.h"
 #include "zefite/sched.h"
 
 void kernel_main(struct zefite_boot_info *info) {
@@ -103,6 +104,10 @@ void kernel_main(struct zefite_boot_info *info) {
                     /* Initialize Thread Subsystem */
                     thread_init_subsystem();
                     kprintf("[THREAD] Subsystem initialized; main thread active (TID 1)\n");
+
+                    /* Initialize Process Subsystem */
+                    process_init_subsystem();
+                    kprintf("[PROCESS] Subsystem initialized; Kernel PCB active (PID 0)\n");
 
                     /* Initialize Cooperative Scheduler */
                     int sched_rc = sched_init();

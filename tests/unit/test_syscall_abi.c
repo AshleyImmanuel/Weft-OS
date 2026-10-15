@@ -11,6 +11,14 @@ void serial_puts(const char *str) {
     (void)str;
 }
 
+void serial_put_hex(uint64_t val) {
+    (void)val;
+}
+
+void serial_put_dec(uint64_t val) {
+    (void)val;
+}
+
 void pit_init(uint32_t frequency_hz) {
     (void)frequency_hz;
 }

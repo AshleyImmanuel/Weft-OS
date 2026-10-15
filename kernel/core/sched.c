@@ -1,6 +1,7 @@
 #include "zefite/sched.h"
 #include "zefite/sync.h"
 #include "zefite/timer.h"
+#include "zefite/process.h"
 #include "zefite/serial.h"
 
 static thread_t *idle_thread = NULL;
@@ -137,6 +138,13 @@ void sched_yield(void) {
         next->state = THREAD_STATE_RUNNING;
         next->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
         thread_set_current(next);
+#if !defined(ZEFITE_HOST_TEST)
+        if (next->process != NULL && next->process->aspace != NULL) {
+            aspace_switch(next->process->aspace);
+        } else {
+            aspace_switch_kernel();
+        }
+#endif
     }
 
     if (curr != NULL && next != NULL && curr != next) {
