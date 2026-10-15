@@ -38,16 +38,9 @@ int sched_init(void) {
     return (idle_thread != NULL) ? 0 : -1;
 }
 
-void sched_add_thread(thread_t *thread) {
-    if (thread == NULL || thread == idle_thread) {
-        return;
-    }
-
-    uint64_t flags = spinlock_irqsave(&sched_lock);
-
+static void enqueue_ready_locked(thread_t *thread) {
     thread->state = THREAD_STATE_READY;
     thread->next = NULL;
-
     if (ready_queue_tail == NULL) {
         ready_queue_head = thread;
         ready_queue_tail = thread;
@@ -56,7 +49,30 @@ void sched_add_thread(thread_t *thread) {
         ready_queue_tail = thread;
     }
     ready_count++;
+}
 
+static thread_t *dequeue_ready_locked(void) {
+    thread_t *thread = ready_queue_head;
+    if (thread != NULL) {
+        ready_queue_head = thread->next;
+        if (ready_queue_head == NULL) {
+            ready_queue_tail = NULL;
+        }
+        thread->next = NULL;
+        if (ready_count > 0) {
+            ready_count--;
+        }
+    }
+    return thread;
+}
+
+void sched_add_thread(thread_t *thread) {
+    if (thread == NULL || thread == idle_thread) {
+        return;
+    }
+
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    enqueue_ready_locked(thread);
     spinlock_irqrestore(&sched_lock, flags);
 }
 
@@ -108,34 +124,12 @@ void sched_yield(void) {
     uint64_t flags = spinlock_irqsave(&sched_lock);
 
     thread_t *curr = thread_get_current();
-
-    /* If current thread is still running and not idle, requeue at tail */
     if (curr != NULL && curr->state == THREAD_STATE_RUNNING && curr != idle_thread) {
-        curr->state = THREAD_STATE_READY;
-        curr->next = NULL;
-        if (ready_queue_tail == NULL) {
-            ready_queue_head = curr;
-            ready_queue_tail = curr;
-        } else {
-            ready_queue_tail->next = curr;
-            ready_queue_tail = curr;
-        }
-        ready_count++;
+        enqueue_ready_locked(curr);
     }
 
-    /* Dequeue next ready thread */
-    thread_t *next = ready_queue_head;
-    if (next != NULL) {
-        ready_queue_head = next->next;
-        if (ready_queue_head == NULL) {
-            ready_queue_tail = NULL;
-        }
-        next->next = NULL;
-        if (ready_count > 0) {
-            ready_count--;
-        }
-    } else {
-        /* Runqueue empty: switch to idle thread */
+    thread_t *next = dequeue_ready_locked();
+    if (next == NULL) {
         next = idle_thread;
     }
 
@@ -149,12 +143,10 @@ void sched_yield(void) {
 #if !defined(ZEFITE_HOST_TEST)
         spinlock_irqrestore(&sched_lock, flags);
         thread_switch_asm(&curr->rsp, next->rsp);
-#else
-        spinlock_irqrestore(&sched_lock, flags);
+        return;
 #endif
-    } else {
-        spinlock_irqrestore(&sched_lock, flags);
     }
+    spinlock_irqrestore(&sched_lock, flags);
 }
 
 void sched_schedule(void) {

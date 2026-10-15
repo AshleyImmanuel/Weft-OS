@@ -20,31 +20,99 @@ static size_t free_heap_bytes = 0;
 static uintptr_t heap_start_addr = 0;
 static uintptr_t heap_end_addr = 0;
 
-void kmalloc_init(void *initial_buffer, size_t initial_size) {
-    if (!initial_buffer || initial_size <= BLOCK_HEADER_SIZE + HEAP_ALIGNMENT) {
-        return;
+static inline int align_memory_region(void *buffer, size_t size, uintptr_t *aligned_addr, size_t *aligned_size) {
+    if (!buffer || size <= BLOCK_HEADER_SIZE + HEAP_ALIGNMENT) {
+        return -1;
     }
-
-    /* Ensure initial buffer is 16-byte aligned */
-    uintptr_t raw = (uintptr_t)initial_buffer;
+    uintptr_t raw = (uintptr_t)buffer;
     uintptr_t aligned = (raw + HEAP_ALIGNMENT - 1) & ~(HEAP_ALIGNMENT - 1);
     size_t adjustment = (size_t)(aligned - raw);
-    if (adjustment >= initial_size) {
+    if (adjustment >= size || (size - adjustment) <= BLOCK_HEADER_SIZE) {
+        return -1;
+    }
+    *aligned_addr = aligned;
+    *aligned_size = size - adjustment;
+    return 0;
+}
+
+static inline heap_block_t *ptr_to_valid_block(void *ptr) {
+    if (!ptr || !heap_head) {
+        return NULL;
+    }
+    uintptr_t addr = (uintptr_t)ptr;
+    if (addr < (heap_start_addr + BLOCK_HEADER_SIZE) || addr >= heap_end_addr) {
+        return NULL;
+    }
+    if ((addr & (HEAP_ALIGNMENT - 1)) != 0) {
+        return NULL;
+    }
+    heap_block_t *block = (heap_block_t *)((uint8_t *)ptr - BLOCK_HEADER_SIZE);
+    if (block->magic != HEAP_BLOCK_MAGIC) {
+        return NULL;
+    }
+    return block;
+}
+
+static void heap_split_block(heap_block_t *curr, size_t aligned_size) {
+    if (curr->size >= aligned_size + BLOCK_HEADER_SIZE + HEAP_ALIGNMENT) {
+        heap_block_t *new_block = (heap_block_t *)((uint8_t *)curr + BLOCK_HEADER_SIZE + aligned_size);
+        new_block->magic = HEAP_BLOCK_MAGIC;
+        new_block->is_free = 1;
+        new_block->size = curr->size - aligned_size - BLOCK_HEADER_SIZE;
+        new_block->next = curr->next;
+        new_block->prev = curr;
+
+        if (curr->next) {
+            curr->next->prev = new_block;
+        }
+        curr->next = new_block;
+        curr->size = aligned_size;
+
+        used_heap_bytes += BLOCK_HEADER_SIZE;
+        free_heap_bytes -= BLOCK_HEADER_SIZE;
+    }
+}
+
+static void heap_coalesce_block(heap_block_t *block) {
+    if (block->next && block->next->is_free) {
+        block->size += BLOCK_HEADER_SIZE + block->next->size;
+        block->next = block->next->next;
+        if (block->next) {
+            block->next->prev = block;
+        }
+        used_heap_bytes -= BLOCK_HEADER_SIZE;
+        free_heap_bytes += BLOCK_HEADER_SIZE;
+    }
+
+    if (block->prev && block->prev->is_free) {
+        block->prev->size += BLOCK_HEADER_SIZE + block->size;
+        block->prev->next = block->next;
+        if (block->next) {
+            block->next->prev = block->prev;
+        }
+        used_heap_bytes -= BLOCK_HEADER_SIZE;
+        free_heap_bytes += BLOCK_HEADER_SIZE;
+    }
+}
+
+void kmalloc_init(void *initial_buffer, size_t initial_size) {
+    uintptr_t aligned = 0;
+    size_t size = 0;
+    if (align_memory_region(initial_buffer, initial_size, &aligned, &size) != 0) {
         return;
     }
-    initial_size -= adjustment;
 
     heap_head = (heap_block_t *)aligned;
     heap_head->magic = HEAP_BLOCK_MAGIC;
     heap_head->is_free = 1;
-    heap_head->size = initial_size - BLOCK_HEADER_SIZE;
+    heap_head->size = size - BLOCK_HEADER_SIZE;
     heap_head->next = NULL;
     heap_head->prev = NULL;
 
     heap_start_addr = aligned;
-    heap_end_addr = aligned + initial_size;
+    heap_end_addr = aligned + size;
 
-    total_heap_bytes = initial_size;
+    total_heap_bytes = size;
     used_heap_bytes = BLOCK_HEADER_SIZE;
     free_heap_bytes = heap_head->size;
 
@@ -52,22 +120,16 @@ void kmalloc_init(void *initial_buffer, size_t initial_size) {
 }
 
 int kmalloc_expand(void *buffer, size_t size) {
-    if (!buffer || size <= BLOCK_HEADER_SIZE + HEAP_ALIGNMENT) {
+    uintptr_t aligned = 0;
+    size_t valid_size = 0;
+    if (align_memory_region(buffer, size, &aligned, &valid_size) != 0) {
         return -1;
     }
-
-    uintptr_t raw = (uintptr_t)buffer;
-    uintptr_t aligned = (raw + HEAP_ALIGNMENT - 1) & ~(HEAP_ALIGNMENT - 1);
-    size_t adjustment = (size_t)(aligned - raw);
-    if (adjustment >= size) {
-        return -1;
-    }
-    size -= adjustment;
 
     heap_block_t *new_block = (heap_block_t *)aligned;
     new_block->magic = HEAP_BLOCK_MAGIC;
     new_block->is_free = 1;
-    new_block->size = size - BLOCK_HEADER_SIZE;
+    new_block->size = valid_size - BLOCK_HEADER_SIZE;
     new_block->next = NULL;
 
     if (!heap_head) {
@@ -85,11 +147,11 @@ int kmalloc_expand(void *buffer, size_t size) {
     if (aligned < heap_start_addr) {
         heap_start_addr = aligned;
     }
-    if (aligned + size > heap_end_addr) {
-        heap_end_addr = aligned + size;
+    if (aligned + valid_size > heap_end_addr) {
+        heap_end_addr = aligned + valid_size;
     }
 
-    total_heap_bytes += size;
+    total_heap_bytes += valid_size;
     used_heap_bytes += BLOCK_HEADER_SIZE;
     free_heap_bytes += new_block->size;
 
@@ -106,24 +168,7 @@ void *kmalloc(size_t size) {
 
     while (curr) {
         if (curr->is_free && curr->size >= aligned_size) {
-            /* Check if block can be split */
-            if (curr->size >= aligned_size + BLOCK_HEADER_SIZE + HEAP_ALIGNMENT) {
-                heap_block_t *new_block = (heap_block_t *)((uint8_t *)curr + BLOCK_HEADER_SIZE + aligned_size);
-                new_block->magic = HEAP_BLOCK_MAGIC;
-                new_block->is_free = 1;
-                new_block->size = curr->size - aligned_size - BLOCK_HEADER_SIZE;
-                new_block->next = curr->next;
-                new_block->prev = curr;
-
-                if (curr->next) {
-                    curr->next->prev = new_block;
-                }
-                curr->next = new_block;
-                curr->size = aligned_size;
-
-                used_heap_bytes += BLOCK_HEADER_SIZE;
-                free_heap_bytes -= BLOCK_HEADER_SIZE;
-            }
+            heap_split_block(curr, aligned_size);
 
             curr->is_free = 0;
             used_heap_bytes += curr->size;
@@ -158,16 +203,8 @@ void *krealloc(void *ptr, size_t new_size) {
         return NULL;
     }
 
-    uintptr_t addr = (uintptr_t)ptr;
-    if (addr < (heap_start_addr + BLOCK_HEADER_SIZE) || addr >= heap_end_addr) {
-        return NULL;
-    }
-    if ((addr & (HEAP_ALIGNMENT - 1)) != 0) {
-        return NULL;
-    }
-
-    heap_block_t *block = (heap_block_t *)((uint8_t *)ptr - BLOCK_HEADER_SIZE);
-    if (block->magic != HEAP_BLOCK_MAGIC) {
+    heap_block_t *block = ptr_to_valid_block(ptr);
+    if (!block) {
         return NULL;
     }
 
@@ -189,29 +226,8 @@ void *krealloc(void *ptr, size_t new_size) {
 }
 
 void kfree(void *ptr) {
-    if (!ptr || !heap_head) {
-        return;
-    }
-
-    uintptr_t addr = (uintptr_t)ptr;
-    if (addr < (heap_start_addr + BLOCK_HEADER_SIZE) || addr >= heap_end_addr) {
-        serial_puts("[HEAP] Warning: Pointer outside heap bounds on kfree\n");
-        return;
-    }
-
-    if ((addr & (HEAP_ALIGNMENT - 1)) != 0) {
-        serial_puts("[HEAP] Warning: Unaligned pointer on kfree\n");
-        return;
-    }
-
-    heap_block_t *block = (heap_block_t *)((uint8_t *)ptr - BLOCK_HEADER_SIZE);
-    if (block->magic != HEAP_BLOCK_MAGIC) {
-        serial_puts("[HEAP] Warning: Invalid magic on kfree\n");
-        return;
-    }
-
-    if (block->is_free) {
-        serial_puts("[HEAP] Warning: Double free detected\n");
+    heap_block_t *block = ptr_to_valid_block(ptr);
+    if (!block || block->is_free) {
         return;
     }
 
@@ -219,27 +235,7 @@ void kfree(void *ptr) {
     used_heap_bytes -= block->size;
     free_heap_bytes += block->size;
 
-    /* Coalesce with next block if free */
-    if (block->next && block->next->is_free) {
-        block->size += BLOCK_HEADER_SIZE + block->next->size;
-        block->next = block->next->next;
-        if (block->next) {
-            block->next->prev = block;
-        }
-        used_heap_bytes -= BLOCK_HEADER_SIZE;
-        free_heap_bytes += BLOCK_HEADER_SIZE;
-    }
-
-    /* Coalesce with previous block if free */
-    if (block->prev && block->prev->is_free) {
-        block->prev->size += BLOCK_HEADER_SIZE + block->size;
-        block->prev->next = block->next;
-        if (block->next) {
-            block->next->prev = block->prev;
-        }
-        used_heap_bytes -= BLOCK_HEADER_SIZE;
-        free_heap_bytes += BLOCK_HEADER_SIZE;
-    }
+    heap_coalesce_block(block);
 }
 
 size_t kmalloc_get_total_bytes(void) {
