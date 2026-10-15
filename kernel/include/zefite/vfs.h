@@ -34,6 +34,8 @@
 /* Mount Flags */
 #define VFS_MNT_RDONLY      0x0001
 #define VFS_MNT_NOSUID      0x0002
+#define VFS_MNT_NODEV       0x0004
+#define VFS_MNT_REMOUNT     0x0020
 
 struct vfs_node;
 struct vfs_mount;
@@ -85,6 +87,7 @@ typedef struct vfs_fs_driver {
     char name[32];
     int (*mount)(device_t* dev, const char* mount_point, uint32_t flags, struct vfs_mount* out_mount);
     int (*unmount)(struct vfs_mount* mount);
+    int (*sync)(struct vfs_mount* mount);
 } vfs_fs_driver_t;
 
 /* Mount Point Record */
@@ -93,6 +96,7 @@ typedef struct vfs_mount {
     device_t* dev;
     const vfs_fs_driver_t* driver;
     vfs_node_t* root_node;
+    vfs_node_t* covered_node;
     uint32_t flags;
     void* fs_data;
 } vfs_mount_t;
@@ -114,7 +118,9 @@ int vfs_register_fs(vfs_fs_driver_t* driver);
 
 /* Mount Point Management */
 int vfs_mount(const char* dev_name, const char* mount_point, const char* fs_type, uint32_t flags);
+int vfs_remount(const char* mount_point, uint32_t new_flags);
 int vfs_unmount(const char* mount_point);
+int vfs_sync(const char* mount_point);
 
 /* High-Level File System Operations */
 int vfs_open(const char* path, uint32_t flags, uint16_t mode, vfs_file_t** out_file);
@@ -129,5 +135,6 @@ int vfs_stat(const char* path, vfs_stat_t* out_stat);
 vfs_node_t* vfs_node_alloc(void);
 void vfs_node_ref(vfs_node_t* node);
 void vfs_node_release(vfs_node_t* node);
+int vfs_resolve_node(const char* path, vfs_node_t** out_node);
 
 #endif /* ZEFITE_VFS_H */

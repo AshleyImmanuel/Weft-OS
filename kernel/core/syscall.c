@@ -427,6 +427,69 @@ static int64_t sys_close_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     return (int64_t)handle_close(&proc->handles, h);
 }
 
+static int64_t sys_mount_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a4; (void)a5;
+    virt_addr_t udev = (virt_addr_t)a0;
+    virt_addr_t umount_point = (virt_addr_t)a1;
+    virt_addr_t ufs_type = (virt_addr_t)a2;
+    uint32_t flags = (uint32_t)a3;
+
+    char kmount_point[SYS_MAX_PATH_LEN];
+    size_t mp_len = 0;
+    int val = validate_user_string((const char *)umount_point, SYS_MAX_PATH_LEN, &mp_len);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+    if (copy_from_user(kmount_point, (const void *)umount_point, mp_len + 1) != 0) {
+        return -EFAULT;
+    }
+
+    if (flags & VFS_MNT_REMOUNT) {
+        return (int64_t)vfs_remount(kmount_point, flags);
+    }
+
+    char kdev[64];
+    size_t dev_len = 0;
+    val = validate_user_string((const char *)udev, sizeof(kdev), &dev_len);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+    if (copy_from_user(kdev, (const void *)udev, dev_len + 1) != 0) {
+        return -EFAULT;
+    }
+
+    char kfs_type[32];
+    size_t fs_len = 0;
+    val = validate_user_string((const char *)ufs_type, sizeof(kfs_type), &fs_len);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+    if (copy_from_user(kfs_type, (const void *)ufs_type, fs_len + 1) != 0) {
+        return -EFAULT;
+    }
+
+    return (int64_t)vfs_mount(kdev, kmount_point, kfs_type, flags);
+}
+
+static int64_t sys_umount_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                 uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    virt_addr_t umount_point = (virt_addr_t)a0;
+
+    char kmount_point[SYS_MAX_PATH_LEN];
+    size_t mp_len = 0;
+    int val = validate_user_string((const char *)umount_point, SYS_MAX_PATH_LEN, &mp_len);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+    if (copy_from_user(kmount_point, (const void *)umount_point, mp_len + 1) != 0) {
+        return -EFAULT;
+    }
+
+    return (int64_t)vfs_unmount(kmount_point);
+}
+
 static int64_t sys_channel_create_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                                          uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
@@ -649,6 +712,8 @@ static const struct syscall_entry syscall_table[SYS_MAX_SYSCALL] = {
     [SYS_read]           = { .fn = sys_read_handler,           .nargs = 3, .name = "sys_read" },
     [SYS_open]           = { .fn = sys_open_handler,           .nargs = 3, .name = "sys_open" },
     [SYS_close]          = { .fn = sys_close_handler,          .nargs = 1, .name = "sys_close" },
+    [SYS_mount]          = { .fn = sys_mount_handler,          .nargs = 4, .name = "sys_mount" },
+    [SYS_umount]         = { .fn = sys_umount_handler,         .nargs = 2, .name = "sys_umount" },
     [SYS_futex]          = { .fn = NULL,                       .nargs = 4, .name = "sys_futex" },
     [SYS_channel_create] = { .fn = sys_channel_create_handler, .nargs = 1, .name = "sys_channel_create" },
     [SYS_channel_send]   = { .fn = sys_channel_send_handler,   .nargs = 3, .name = "sys_channel_send" },
@@ -684,6 +749,16 @@ int syscall_validate_call(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
     switch (nr) {
         case SYS_spawn:
         case SYS_open: {
+            size_t str_len = 0;
+            return validate_user_string((const char *)a0, SYS_MAX_PATH_LEN, &str_len);
+        }
+
+        case SYS_mount: {
+            size_t str_len = 0;
+            return validate_user_string((const char *)a1, SYS_MAX_PATH_LEN, &str_len);
+        }
+
+        case SYS_umount: {
             size_t str_len = 0;
             return validate_user_string((const char *)a0, SYS_MAX_PATH_LEN, &str_len);
         }

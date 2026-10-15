@@ -27,6 +27,8 @@
 #define SYS_read              21
 #define SYS_open              22
 #define SYS_close             23
+#define SYS_mount             24
+#define SYS_umount            25
 
 #define SYS_futex             30
 
