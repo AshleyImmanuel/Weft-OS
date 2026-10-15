@@ -44,6 +44,8 @@ set(KERNEL_SOURCES
     kernel/core/sync.c
     kernel/core/thread.c
     kernel/core/sched.c
+    kernel/core/uaccess.c
+    kernel/core/syscall.c
     kernel/core/panic.c
     kernel/drivers/serial.c
     kernel/kernel_main.c
@@ -247,4 +249,20 @@ add_executable(unit_tests_boundary
 target_include_directories(unit_tests_boundary PRIVATE kernel/include)
 target_compile_definitions(unit_tests_boundary PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_boundary COMMAND unit_tests_boundary)
+
+add_executable(unit_tests_syscall_abi
+    tests/unit/test_syscall_abi.c
+    kernel/core/syscall.c
+    kernel/core/uaccess.c
+    kernel/core/sched.c
+    kernel/core/thread.c
+    kernel/core/timer.c
+    kernel/core/sync.c
+    kernel/core/heap.c
+    kernel/arch/x86_64/boundary.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_syscall_abi PRIVATE kernel/include)
+target_compile_definitions(unit_tests_syscall_abi PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_syscall_abi COMMAND unit_tests_syscall_abi)
 

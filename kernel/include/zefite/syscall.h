@@ -1,0 +1,83 @@
+#ifndef ZEFITE_SYSCALL_H
+#define ZEFITE_SYSCALL_H
+
+#include "zefite/types.h"
+#include "zefite/errno.h"
+
+/* Zefite OS Syscall ABI Versioning */
+#define SYS_ABI_VERSION_MAJOR 1
+#define SYS_ABI_VERSION_MINOR 0
+#define SYS_ABI_VERSION       (((uint32_t)SYS_ABI_VERSION_MAJOR << 16) | (uint32_t)SYS_ABI_VERSION_MINOR)
+
+/* Syscall Identifiers */
+#define SYS_version           0
+#define SYS_exit              1
+#define SYS_yield             2
+#define SYS_sleep             3
+#define SYS_getpid            4
+#define SYS_gettid            5
+#define SYS_spawn             6
+#define SYS_waitpid           7
+
+#define SYS_mmap              10
+#define SYS_munmap            11
+#define SYS_mprotect          12
+
+#define SYS_write             20
+#define SYS_read              21
+#define SYS_open              22
+#define SYS_close             23
+
+#define SYS_futex             30
+
+#define SYS_channel_create    40
+#define SYS_channel_send      41
+#define SYS_channel_recv      42
+
+#define SYS_sysinfo           50
+#define SYS_time              51
+
+#define SYS_MAX_SYSCALL       64
+
+/* Maximum Arguments supported by Syscall ABI */
+#define SYS_MAX_ARGS          6
+
+/* Register Context Frame passed to/from low-level entry */
+struct syscall_regs {
+    uint64_t r15;
+    uint64_t r14;
+    uint64_t r13;
+    uint64_t r12;
+    uint64_t r11; /* Saved user RFLAGS */
+    uint64_t r10; /* 4th argument */
+    uint64_t r9;  /* 6th argument */
+    uint64_t r8;  /* 5th argument */
+    uint64_t rbp;
+    uint64_t rdi; /* 1st argument */
+    uint64_t rsi; /* 2nd argument */
+    uint64_t rdx; /* 3rd argument */
+    uint64_t rcx; /* Saved user RIP */
+    uint64_t rbx;
+    uint64_t rax; /* Syscall number / return code */
+    uint64_t rsp; /* User stack pointer */
+} __attribute__((packed));
+
+/* Syscall Handler Function Pointer Type */
+typedef int64_t (*syscall_fn_t)(uint64_t arg0, uint64_t arg1, uint64_t arg2,
+                                uint64_t arg3, uint64_t arg4, uint64_t arg5);
+
+/* Syscall Table Descriptor */
+struct syscall_entry {
+    syscall_fn_t fn;
+    uint8_t      nargs;
+    const char  *name;
+};
+
+/* Core Syscall Dispatcher */
+int64_t syscall_dispatch(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
+                         uint64_t a3, uint64_t a4, uint64_t a5);
+
+/* Query Syscall Metadata */
+const struct syscall_entry *syscall_lookup(uint64_t nr);
+
+#endif /* ZEFITE_SYSCALL_H */
