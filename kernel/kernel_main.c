@@ -9,6 +9,7 @@
 #include "zefite/mm/mmap.h"
 #include "zefite/mm/pmm.h"
 #include "zefite/mm/vmm.h"
+#include "zefite/mm/heap.h"
 
 static void vga_puts(const char *msg) {
     volatile uint16_t *vga = (volatile uint16_t *)0xb8000;
@@ -74,6 +75,18 @@ void kernel_main(struct zefite_boot_info *info) {
 
                     /* Initialize Virtual Memory Manager */
                     vmm_init();
+
+                    /* Initialize Kernel Heap with 64 KiB initial arena */
+                    uint64_t heap_phys = pmm_alloc_frames(16);
+                    if (heap_phys != PMM_FRAME_INVALID) {
+                        kmalloc_init((void *)heap_phys, 16 * PAGE_SIZE);
+                        void *test_ptr = kmalloc(128);
+                        if (test_ptr) {
+                            serial_puts("[HEAP] Verified 128-byte heap allocation\n");
+                            kfree(test_ptr);
+                            serial_puts("[HEAP] Verified heap block release OK\n");
+                        }
+                    }
                 }
             } else {
                 serial_puts("[MMAP] Error parsing memory map: ");

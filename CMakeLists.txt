@@ -35,6 +35,7 @@ set(KERNEL_SOURCES
     kernel/core/mmap.c
     kernel/core/pmm.c
     kernel/core/vmm.c
+    kernel/core/heap.c
     kernel/drivers/serial.c
     kernel/kernel_main.c
     kernel/lib/kstring.c
@@ -120,6 +121,14 @@ add_executable(unit_tests_vmm
 target_include_directories(unit_tests_vmm PRIVATE kernel/include)
 target_compile_definitions(unit_tests_vmm PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_vmm COMMAND unit_tests_vmm)
+
+add_executable(unit_tests_heap
+    tests/unit/test_heap.c
+    kernel/core/heap.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_heap PRIVATE kernel/include)
+add_test(NAME unit_tests_heap COMMAND unit_tests_heap)
 
 
 
