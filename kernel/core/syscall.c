@@ -9,6 +9,7 @@
 #include "zefite/mm/pmm.h"
 #include "zefite/capability.h"
 #include "zefite/ipc.h"
+#include "zefite/service.h"
 #include "zefite/serial.h"
 #include "zefite/kstring.h"
 
@@ -468,6 +469,47 @@ static int64_t sys_channel_recv_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     return 0;
 }
 
+static int64_t sys_service_ctrl_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                       uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    uint32_t op = (uint32_t)a0;
+    service_id_t id = (service_id_t)a1;
+    virt_addr_t uptr = (virt_addr_t)a2;
+
+    switch (op) {
+        case SERVICE_CTRL_START:
+            return (int64_t)service_start(id);
+
+        case SERVICE_CTRL_STOP:
+            return (int64_t)service_stop(id, (int)a2);
+
+        case SERVICE_CTRL_RESTART:
+            return (int64_t)service_restart(id);
+
+        case SERVICE_CTRL_STATUS: {
+            if (uptr == 0) {
+                return -EINVAL;
+            }
+            int val = validate_user_ptr((void *)uptr, sizeof(service_status_t), UACCESS_WRITE);
+            if (val != 0) {
+                return (int64_t)val;
+            }
+            service_status_t status;
+            int rc = service_get_status(id, &status);
+            if (rc != 0) {
+                return (int64_t)rc;
+            }
+            if (copy_to_user((void *)uptr, &status, sizeof(status)) != 0) {
+                return -EFAULT;
+            }
+            return 0;
+        }
+
+        default:
+            return -EINVAL;
+    }
+}
+
 static int64_t sys_sysinfo_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                                   uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
@@ -514,6 +556,7 @@ static const struct syscall_entry syscall_table[SYS_MAX_SYSCALL] = {
     [SYS_channel_create] = { .fn = sys_channel_create_handler, .nargs = 1, .name = "sys_channel_create" },
     [SYS_channel_send]   = { .fn = sys_channel_send_handler,   .nargs = 3, .name = "sys_channel_send" },
     [SYS_channel_recv]   = { .fn = sys_channel_recv_handler,   .nargs = 3, .name = "sys_channel_recv" },
+    [SYS_service_ctrl]   = { .fn = sys_service_ctrl_handler,   .nargs = 3, .name = "sys_service_ctrl" },
     [SYS_sysinfo]        = { .fn = sys_sysinfo_handler,        .nargs = 1, .name = "sys_sysinfo" },
     [SYS_time]           = { .fn = sys_time_handler,           .nargs = 0, .name = "sys_time" },
 };
@@ -621,6 +664,13 @@ int syscall_validate_call(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
                 return -EBADF;
             }
             return validate_user_ptr((void *)a1, sizeof(zefite_msg_t), UACCESS_WRITE);
+        }
+
+        case SYS_service_ctrl: {
+            if (a0 == SERVICE_CTRL_STATUS && a2 != 0) {
+                return validate_user_ptr((void *)a2, sizeof(service_status_t), UACCESS_WRITE);
+            }
+            break;
         }
 
         default:

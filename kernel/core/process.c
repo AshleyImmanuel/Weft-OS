@@ -5,6 +5,7 @@
 #include "zefite/sched.h"
 #include "zefite/serial.h"
 #include "zefite/errno.h"
+#include "zefite/service.h"
 
 static process_t *process_table[PROCESS_MAX_COUNT];
 static spinlock_t process_subsystem_lock = SPINLOCK_INIT;
@@ -261,6 +262,9 @@ void process_exit(process_t *proc, int exit_code) {
     }
 
     spinlock_irqrestore(&proc->lock, flags);
+
+    /* Notify service supervisor if this process was a managed service */
+    service_supervisor_on_process_exit(proc->pid, exit_code, exit_code < 0);
 
     thread_t *curr = thread_get_current();
     if (curr != NULL && curr->process == proc) {

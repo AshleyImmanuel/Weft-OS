@@ -33,6 +33,12 @@
 #define SYS_channel_create    40
 #define SYS_channel_send      41
 #define SYS_channel_recv      42
+#define SYS_service_ctrl      45
+
+#define SERVICE_CTRL_START    1
+#define SERVICE_CTRL_STOP     2
+#define SERVICE_CTRL_RESTART  3
+#define SERVICE_CTRL_STATUS   4
 
 #define SYS_sysinfo           50
 #define SYS_time              51
