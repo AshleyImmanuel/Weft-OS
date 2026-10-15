@@ -52,6 +52,8 @@ set(ZEFITE_LIB_SOURCES
 # Hardware device drivers
 set(ZEFITE_DRIVERS_SOURCES
     kernel/drivers/serial.c
+    kernel/drivers/vblk.c
+    kernel/drivers/ata.c
 )
 
 # Core platform and diagnostics
@@ -391,6 +393,19 @@ add_executable(unit_tests_device
 target_include_directories(unit_tests_device PRIVATE kernel/include)
 target_compile_definitions(unit_tests_device PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_device COMMAND unit_tests_device)
+
+add_executable(unit_tests_vblk
+    tests/unit/test_vblk.c
+    kernel/drivers/vblk.c
+    kernel/drivers/ata.c
+    kernel/core/device.c
+    kernel/core/sync.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_vblk PRIVATE kernel/include)
+target_compile_definitions(unit_tests_vblk PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_vblk COMMAND unit_tests_vblk)
+
 
 
 
