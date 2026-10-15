@@ -216,3 +216,22 @@ add_executable(integration_tests_kernel_baseline
 target_include_directories(integration_tests_kernel_baseline PRIVATE kernel/include)
 target_compile_definitions(integration_tests_kernel_baseline PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME integration_tests_kernel_baseline COMMAND integration_tests_kernel_baseline)
+
+add_executable(stress_tests_kernel
+    tests/stress/test_stress.c
+    kernel/core/bootinfo.c
+    kernel/core/mmap.c
+    kernel/core/pmm.c
+    kernel/core/vmm.c
+    kernel/core/heap.c
+    kernel/core/sync.c
+    kernel/core/timer.c
+    kernel/core/thread.c
+    kernel/core/sched.c
+    kernel/core/panic.c
+    kernel/lib/kstring.c
+)
+target_include_directories(stress_tests_kernel PRIVATE kernel/include)
+target_compile_definitions(stress_tests_kernel PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME stress_tests_kernel COMMAND stress_tests_kernel)
+
