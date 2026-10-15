@@ -123,6 +123,7 @@ add_executable(unit_tests_vmm
     kernel/core/vmm.c
     kernel/core/pmm.c
     kernel/core/mmap.c
+    kernel/core/sync.c
     kernel/lib/kstring.c
 )
 target_include_directories(unit_tests_vmm PRIVATE kernel/include)

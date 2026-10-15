@@ -174,6 +174,48 @@ static void test_vmm_invalid_inputs(void) {
     printf("[PASS] test_vmm_invalid_inputs\n");
 }
 
+static void test_vmm_table_reclamation_and_bulk_flush(void) {
+    init_mock_pmm();
+
+    uint64_t initial_free = pmm_get_free_frames();
+
+    uint64_t pml4_phys = pmm_alloc_frame();
+    page_table_t *pml4 = (page_table_t *)pml4_phys;
+    memset(pml4, 0, sizeof(page_table_t));
+
+    uint64_t free_after_pml4 = pmm_get_free_frames();
+    assert(free_after_pml4 == initial_free - 1);
+
+    /* Map a single page into a new PML4/PDPT/PD branch */
+    uint64_t test_virt = 0x40000000ULL; /* 1 GiB */
+    uint64_t test_phys = 0x1000000ULL;
+    int rc = vmm_map_page(pml4, test_virt, test_phys, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE);
+    assert(rc == VMM_OK);
+
+    /* Mapping created PDPT, PD, and PT (3 new frames allocated) */
+    uint64_t free_after_map = pmm_get_free_frames();
+    assert(free_after_map == free_after_pml4 - 3);
+
+    /* Unmap the page: should reclaim PT, PD, and PDPT tables */
+    rc = vmm_unmap_page(pml4, test_virt);
+    assert(rc == VMM_OK);
+    assert(vmm_virt_to_phys(pml4, test_virt) == 0);
+
+    /* Verify all intermediate table frames were reclaimed back to PMM */
+    uint64_t free_after_unmap = pmm_get_free_frames();
+    assert(free_after_unmap == free_after_pml4);
+
+    /* Test bulk range mapping and unmapping exceeding TLB threshold */
+    rc = vmm_map_range(pml4, 0x80000000ULL, 0x2000000ULL, 64 * PAGE_SIZE, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE);
+    assert(rc == VMM_OK);
+
+    rc = vmm_unmap_range(pml4, 0x80000000ULL, 64 * PAGE_SIZE);
+    assert(rc == VMM_OK);
+    assert(pmm_get_free_frames() == free_after_pml4);
+
+    printf("[PASS] test_vmm_table_reclamation_and_bulk_flush\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Virtual Memory Manager (4-Level Paging)\n");
     test_vmm_canonical();
@@ -182,6 +224,8 @@ int main(void) {
     test_vmm_range_mapping();
     test_vmm_permission_update();
     test_vmm_invalid_inputs();
+    test_vmm_table_reclamation_and_bulk_flush();
     printf("All virtual memory manager unit tests passed successfully!\n");
     return 0;
 }
+
