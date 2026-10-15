@@ -198,3 +198,21 @@ add_executable(unit_tests_panic
 target_include_directories(unit_tests_panic PRIVATE kernel/include)
 target_compile_definitions(unit_tests_panic PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_panic COMMAND unit_tests_panic)
+
+add_executable(integration_tests_kernel_baseline
+    tests/integration/test_kernel_baseline.c
+    kernel/core/bootinfo.c
+    kernel/core/mmap.c
+    kernel/core/pmm.c
+    kernel/core/vmm.c
+    kernel/core/heap.c
+    kernel/core/sync.c
+    kernel/core/timer.c
+    kernel/core/thread.c
+    kernel/core/sched.c
+    kernel/core/panic.c
+    kernel/lib/kstring.c
+)
+target_include_directories(integration_tests_kernel_baseline PRIVATE kernel/include)
+target_compile_definitions(integration_tests_kernel_baseline PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME integration_tests_kernel_baseline COMMAND integration_tests_kernel_baseline)
