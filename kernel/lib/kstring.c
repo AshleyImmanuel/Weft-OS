@@ -429,3 +429,14 @@ int ksnprintf(char *buf, size_t size, const char *fmt, ...) {
     va_end(args);
     return ret;
 }
+
+#if !defined(ZEFITE_HOST_TEST)
+void *memset(void *dest, int c, size_t n) {
+    return kmemset(dest, c, n);
+}
+
+void *memcpy(void *dest, const void *src, size_t n) {
+    return kmemcpy(dest, src, n);
+}
+#endif
+

@@ -2,7 +2,13 @@
 #include <assert.h>
 #include <string.h>
 #include "zefite/capability.h"
+#include "zefite/ipc.h"
 #include "zefite/errno.h"
+
+int channel_endpoint_close(channel_endpoint_t *ep) {
+    (void)ep;
+    return 0;
+}
 
 static void test_handle_table_lifecycle(void) {
     handle_table_t table;

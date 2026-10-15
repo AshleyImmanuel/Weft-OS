@@ -1,4 +1,5 @@
 #include "zefite/capability.h"
+#include "zefite/ipc.h"
 #include "zefite/kstring.h"
 #include "zefite/errno.h"
 
@@ -36,10 +37,9 @@ void handle_table_destroy(handle_table_t *table) {
     if (table == NULL) {
         return;
     }
-    uint64_t flags = spinlock_irqsave(&table->lock);
-    kmemset(table->entries, 0, sizeof(table->entries));
-    table->count = 0;
-    spinlock_irqrestore(&table->lock, flags);
+    for (size_t i = 0; i < CAP_MAX_HANDLES; i++) {
+        handle_close(table, (handle_t)i);
+    }
 }
 
 int handle_table_clone(handle_table_t *dst, const handle_table_t *src) {
@@ -153,6 +153,8 @@ int handle_close(handle_table_t *table, handle_t h) {
         return -EBADF;
     }
 
+    capability_t old_cap = table->entries[h];
+
     table->entries[h].type = CAP_TYPE_NONE;
     table->entries[h].rights = CAP_RIGHT_NONE;
     table->entries[h].object = NULL;
@@ -162,6 +164,11 @@ int handle_close(handle_table_t *table, handle_t h) {
     }
 
     spinlock_irqrestore(&table->lock, flags);
+
+    if (old_cap.type == CAP_TYPE_CHANNEL && old_cap.object != NULL) {
+        channel_endpoint_close((channel_endpoint_t *)old_cap.object);
+    }
+
     return 0;
 }
 

@@ -7,6 +7,8 @@
 #include "zefite/timer.h"
 #include "zefite/mm/aspace.h"
 #include "zefite/mm/pmm.h"
+#include "zefite/capability.h"
+#include "zefite/ipc.h"
 #include "zefite/serial.h"
 #include "zefite/kstring.h"
 
@@ -327,6 +329,145 @@ static int64_t sys_close_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     return (int64_t)handle_close(&proc->handles, h);
 }
 
+static int64_t sys_channel_create_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                         uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    virt_addr_t uptr = (virt_addr_t)a0;
+
+    if (uptr != 0) {
+        int val = validate_user_ptr((void *)uptr, sizeof(handle_t) * 2, UACCESS_WRITE | UACCESS_ALIGNED_4);
+        if (val != 0) {
+            return (int64_t)val;
+        }
+    }
+
+    process_t *proc = process_get_current();
+    if (proc == NULL) {
+        return -EINVAL;
+    }
+
+    channel_endpoint_t *ep_a = NULL;
+    channel_endpoint_t *ep_b = NULL;
+    int rc = channel_create_pair(&ep_a, &ep_b);
+    if (rc != 0) {
+        return (int64_t)rc;
+    }
+
+    capability_t cap_a = {
+        .type = CAP_TYPE_CHANNEL,
+        .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER | CAP_RIGHT_REVOKE,
+        .object = ep_a
+    };
+    capability_t cap_b = {
+        .type = CAP_TYPE_CHANNEL,
+        .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER | CAP_RIGHT_REVOKE,
+        .object = ep_b
+    };
+
+    handle_t h_a = handle_allocate(&proc->handles, cap_a);
+    if (h_a < 0) {
+        channel_endpoint_close(ep_a);
+        channel_endpoint_close(ep_b);
+        return (int64_t)h_a;
+    }
+
+    handle_t h_b = handle_allocate(&proc->handles, cap_b);
+    if (h_b < 0) {
+        handle_close(&proc->handles, h_a);
+        channel_endpoint_close(ep_b);
+        return (int64_t)h_b;
+    }
+
+    if (uptr != 0) {
+        handle_t user_ends[2] = { h_a, h_b };
+        if (copy_to_user((void *)uptr, user_ends, sizeof(user_ends)) != 0) {
+            handle_close(&proc->handles, h_a);
+            handle_close(&proc->handles, h_b);
+            return -EFAULT;
+        }
+        return 0;
+    }
+
+    return (int64_t)(((uint64_t)(uint32_t)h_b << 32) | (uint32_t)h_a);
+}
+
+static int64_t sys_channel_send_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                       uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    handle_t ch = (handle_t)a0;
+    virt_addr_t uptr = (virt_addr_t)a1;
+    uint32_t flags = (uint32_t)a2;
+
+    int val = validate_user_ptr((const void *)uptr, sizeof(zefite_msg_t), UACCESS_READ);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+
+    process_t *proc = process_get_current();
+    if (proc == NULL) {
+        return -EINVAL;
+    }
+
+    capability_t cap;
+    int rc = handle_lookup(&proc->handles, ch, CAP_RIGHT_WRITE, &cap);
+    if (rc != 0) {
+        return (int64_t)rc;
+    }
+
+    if (cap.type != CAP_TYPE_CHANNEL || cap.object == NULL) {
+        return -EINVAL;
+    }
+
+    zefite_msg_t kmsg;
+    if (copy_from_user(&kmsg, (const void *)uptr, sizeof(zefite_msg_t)) != 0) {
+        return -EFAULT;
+    }
+
+    return (int64_t)channel_send((channel_endpoint_t *)cap.object, &kmsg, flags, proc);
+}
+
+static int64_t sys_channel_recv_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                       uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    handle_t ch = (handle_t)a0;
+    virt_addr_t uptr = (virt_addr_t)a1;
+    uint64_t timeout_ms = a2;
+
+    int val = validate_user_ptr((void *)uptr, sizeof(zefite_msg_t), UACCESS_WRITE);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+
+    process_t *proc = process_get_current();
+    if (proc == NULL) {
+        return -EINVAL;
+    }
+
+    capability_t cap;
+    int rc = handle_lookup(&proc->handles, ch, CAP_RIGHT_READ, &cap);
+    if (rc != 0) {
+        return (int64_t)rc;
+    }
+
+    if (cap.type != CAP_TYPE_CHANNEL || cap.object == NULL) {
+        return -EINVAL;
+    }
+
+    zefite_msg_t kmsg;
+    kmemset(&kmsg, 0, sizeof(kmsg));
+
+    rc = channel_recv((channel_endpoint_t *)cap.object, &kmsg, timeout_ms, proc);
+    if (rc != 0) {
+        return (int64_t)rc;
+    }
+
+    if (copy_to_user((void *)uptr, &kmsg, sizeof(zefite_msg_t)) != 0) {
+        return -EFAULT;
+    }
+
+    return 0;
+}
+
 static int64_t sys_sysinfo_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                                   uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
@@ -354,27 +495,27 @@ static int64_t sys_sysinfo_handler(uint64_t a0, uint64_t a1, uint64_t a2,
 
 /* Syscall Table */
 static const struct syscall_entry syscall_table[SYS_MAX_SYSCALL] = {
-    [SYS_version]        = { .fn = sys_version_handler,   .nargs = 0, .name = "sys_version" },
-    [SYS_exit]           = { .fn = sys_exit_handler,      .nargs = 1, .name = "sys_exit" },
-    [SYS_yield]          = { .fn = sys_yield_handler,     .nargs = 0, .name = "sys_yield" },
-    [SYS_sleep]          = { .fn = sys_sleep_handler,     .nargs = 1, .name = "sys_sleep" },
-    [SYS_getpid]         = { .fn = sys_getpid_handler,    .nargs = 0, .name = "sys_getpid" },
-    [SYS_gettid]         = { .fn = sys_gettid_handler,    .nargs = 0, .name = "sys_gettid" },
-    [SYS_spawn]          = { .fn = NULL,                  .nargs = 3, .name = "sys_spawn" },
-    [SYS_waitpid]        = { .fn = sys_waitpid_handler,   .nargs = 3, .name = "sys_waitpid" },
-    [SYS_mmap]           = { .fn = sys_mmap_handler,      .nargs = 4, .name = "sys_mmap" },
-    [SYS_munmap]         = { .fn = sys_munmap_handler,    .nargs = 2, .name = "sys_munmap" },
-    [SYS_mprotect]       = { .fn = sys_mprotect_handler,  .nargs = 3, .name = "sys_mprotect" },
-    [SYS_write]          = { .fn = sys_write_handler,     .nargs = 3, .name = "sys_write" },
-    [SYS_read]           = { .fn = sys_read_handler,      .nargs = 3, .name = "sys_read" },
-    [SYS_open]           = { .fn = NULL,                  .nargs = 3, .name = "sys_open" },
-    [SYS_close]          = { .fn = sys_close_handler,     .nargs = 1, .name = "sys_close" },
-    [SYS_futex]          = { .fn = NULL,                  .nargs = 4, .name = "sys_futex" },
-    [SYS_channel_create] = { .fn = NULL,                  .nargs = 0, .name = "sys_channel_create" },
-    [SYS_channel_send]   = { .fn = NULL,                  .nargs = 3, .name = "sys_channel_send" },
-    [SYS_channel_recv]   = { .fn = NULL,                  .nargs = 3, .name = "sys_channel_recv" },
-    [SYS_sysinfo]        = { .fn = sys_sysinfo_handler,   .nargs = 1, .name = "sys_sysinfo" },
-    [SYS_time]           = { .fn = sys_time_handler,      .nargs = 0, .name = "sys_time" },
+    [SYS_version]        = { .fn = sys_version_handler,        .nargs = 0, .name = "sys_version" },
+    [SYS_exit]           = { .fn = sys_exit_handler,           .nargs = 1, .name = "sys_exit" },
+    [SYS_yield]          = { .fn = sys_yield_handler,          .nargs = 0, .name = "sys_yield" },
+    [SYS_sleep]          = { .fn = sys_sleep_handler,          .nargs = 1, .name = "sys_sleep" },
+    [SYS_getpid]         = { .fn = sys_getpid_handler,         .nargs = 0, .name = "sys_getpid" },
+    [SYS_gettid]         = { .fn = sys_gettid_handler,         .nargs = 0, .name = "sys_gettid" },
+    [SYS_spawn]          = { .fn = NULL,                       .nargs = 3, .name = "sys_spawn" },
+    [SYS_waitpid]        = { .fn = sys_waitpid_handler,        .nargs = 3, .name = "sys_waitpid" },
+    [SYS_mmap]           = { .fn = sys_mmap_handler,           .nargs = 4, .name = "sys_mmap" },
+    [SYS_munmap]         = { .fn = sys_munmap_handler,         .nargs = 2, .name = "sys_munmap" },
+    [SYS_mprotect]       = { .fn = sys_mprotect_handler,       .nargs = 3, .name = "sys_mprotect" },
+    [SYS_write]          = { .fn = sys_write_handler,          .nargs = 3, .name = "sys_write" },
+    [SYS_read]           = { .fn = sys_read_handler,           .nargs = 3, .name = "sys_read" },
+    [SYS_open]           = { .fn = NULL,                       .nargs = 3, .name = "sys_open" },
+    [SYS_close]          = { .fn = sys_close_handler,          .nargs = 1, .name = "sys_close" },
+    [SYS_futex]          = { .fn = NULL,                       .nargs = 4, .name = "sys_futex" },
+    [SYS_channel_create] = { .fn = sys_channel_create_handler, .nargs = 1, .name = "sys_channel_create" },
+    [SYS_channel_send]   = { .fn = sys_channel_send_handler,   .nargs = 3, .name = "sys_channel_send" },
+    [SYS_channel_recv]   = { .fn = sys_channel_recv_handler,   .nargs = 3, .name = "sys_channel_recv" },
+    [SYS_sysinfo]        = { .fn = sys_sysinfo_handler,        .nargs = 1, .name = "sys_sysinfo" },
+    [SYS_time]           = { .fn = sys_time_handler,           .nargs = 0, .name = "sys_time" },
 };
 
 const struct syscall_entry *syscall_lookup(uint64_t nr) {
@@ -459,6 +600,27 @@ int syscall_validate_call(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
 
         case SYS_sysinfo: {
             return validate_user_ptr((void *)a0, sizeof(struct zefite_sysinfo), UACCESS_WRITE);
+        }
+
+        case SYS_channel_create: {
+            if (a0 != 0) {
+                return validate_user_ptr((void *)a0, sizeof(handle_t) * 2, UACCESS_WRITE | UACCESS_ALIGNED_4);
+            }
+            break;
+        }
+
+        case SYS_channel_send: {
+            if ((handle_t)a0 < 0 || (handle_t)a0 >= CAP_MAX_HANDLES) {
+                return -EBADF;
+            }
+            return validate_user_ptr((const void *)a1, sizeof(zefite_msg_t), UACCESS_READ);
+        }
+
+        case SYS_channel_recv: {
+            if ((handle_t)a0 < 0 || (handle_t)a0 >= CAP_MAX_HANDLES) {
+                return -EBADF;
+            }
+            return validate_user_ptr((void *)a1, sizeof(zefite_msg_t), UACCESS_WRITE);
         }
 
         default:

@@ -79,9 +79,10 @@ set(ZEFITE_SCHED_SOURCES
     kernel/core/process.c
 )
 
-# System call ABI, capability handles, and user boundary validation
+# System call ABI, capability handles, IPC channels, and user boundary validation
 set(ZEFITE_SYSCALL_SOURCES
     kernel/core/capability.c
+    kernel/core/channel.c
     kernel/core/uaccess.c
     kernel/core/syscall.c
     kernel/arch/x86_64/boundary.c
@@ -354,3 +355,12 @@ add_executable(unit_tests_capability
 target_include_directories(unit_tests_capability PRIVATE kernel/include)
 target_compile_definitions(unit_tests_capability PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_capability COMMAND unit_tests_capability)
+
+add_executable(unit_tests_ipc_channel
+    tests/unit/test_ipc_channel.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+)
+target_include_directories(unit_tests_ipc_channel PRIVATE kernel/include)
+target_compile_definitions(unit_tests_ipc_channel PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_ipc_channel COMMAND unit_tests_ipc_channel)
+
