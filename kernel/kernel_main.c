@@ -11,6 +11,7 @@
 #include "zefite/mm/vmm.h"
 #include "zefite/mm/heap.h"
 #include "zefite/timer.h"
+#include "zefite/sync.h"
 
 static void vga_puts(const char *msg) {
     volatile uint16_t *vga = (volatile uint16_t *)0xb8000;
@@ -42,6 +43,17 @@ void kernel_main(struct zefite_boot_info *info) {
         serial_puts("[CPU] Local APIC supported via CPUID\n");
     } else {
         serial_puts("[CPU] Local APIC not detected\n");
+    }
+
+    /* Verify kernel spinlock primitives */
+    spinlock_t boot_lock = SPINLOCK_INIT;
+    spinlock_acquire(&boot_lock);
+    if (spinlock_is_locked(&boot_lock)) {
+        serial_puts("[SYNC] Spinlock acquire and locking verified OK\n");
+    }
+    spinlock_release(&boot_lock);
+    if (!spinlock_is_locked(&boot_lock)) {
+        serial_puts("[SYNC] Spinlock release verified OK\n");
     }
 
     if (info != 0) {

@@ -3,6 +3,29 @@
 
 #include "zefite/types.h"
 
+#if defined(ZEFITE_HOST_TEST)
+static inline void cli(void) {}
+static inline void sti(void) {}
+static inline void hlt(void) {}
+static inline void pause(void) {
+#if defined(__x86_64__) || defined(_M_X64)
+    __asm__ volatile ("pause" ::: "memory");
+#endif
+}
+static inline void io_wait(void) {}
+
+static inline void cpu_interrupts_enable(void) {}
+static inline void cpu_interrupts_disable(void) {}
+static inline uint64_t cpu_interrupts_save_and_disable(void) {
+    return 1; /* Mock interrupts were enabled */
+}
+static inline void cpu_interrupts_restore(uint64_t flags) {
+    (void)flags;
+}
+static inline bool cpu_interrupts_enabled(void) {
+    return true;
+}
+#else
 static inline void cli(void) {
     __asm__ volatile ("cli" ::: "memory");
 }
@@ -63,6 +86,8 @@ static inline bool cpu_interrupts_enabled(void) {
     );
     return (flags & (1ULL << 9)) != 0;
 }
+#endif
+
 
 static inline void outb(uint16_t port, uint8_t val) {
     __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));

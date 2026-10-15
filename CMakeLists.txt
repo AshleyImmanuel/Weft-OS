@@ -38,6 +38,7 @@ set(KERNEL_SOURCES
     kernel/core/vmm.c
     kernel/core/heap.c
     kernel/core/timer.c
+    kernel/core/sync.c
     kernel/drivers/serial.c
     kernel/kernel_main.c
     kernel/lib/kstring.c
@@ -138,3 +139,11 @@ add_executable(unit_tests_timer
 )
 target_include_directories(unit_tests_timer PRIVATE kernel/include)
 add_test(NAME unit_tests_timer COMMAND unit_tests_timer)
+
+add_executable(unit_tests_sync
+    tests/unit/test_sync.c
+    kernel/core/sync.c
+)
+target_include_directories(unit_tests_sync PRIVATE kernel/include)
+target_compile_definitions(unit_tests_sync PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_sync COMMAND unit_tests_sync)
