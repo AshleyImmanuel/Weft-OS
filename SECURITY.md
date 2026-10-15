@@ -1,7 +1,7 @@
 # Security Policy
 
 ## Supported Releases
-Zefite OS is currently in pre-prototype development (Phase 0). Only the latest commit on `main` and active phase branches are actively evaluated for security issues.
+Weft OS and the Zefite kernel are currently in active development. Only the latest commit on `main` and active phase branches are actively evaluated for security issues.
 
 ## Reporting a Vulnerability
 If you discover a security vulnerability, please report it privately:

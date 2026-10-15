@@ -1,9 +1,9 @@
-# Zefite OS — Modes & Capability Architecture Specification
+# Weft OS — Modes & Capability Architecture Specification (Kernel: Zefite)
 
 Version 1.0 | 15 October 2026
 
 ## 1. Architectural Model
-Zefite OS provides modular capabilities and dual operational modes (General Purpose and Cybersecurity) without requiring separate OS installations, dual kernels, or complex repartitioning.
+Weft OS provides modular capabilities and dual operational modes (General Purpose and Cybersecurity) without requiring separate OS installations, dual kernels, or complex repartitioning.
 
 ```text
 +-------------------------------------------------------------------+

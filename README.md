@@ -1,8 +1,8 @@
-# Zefite OS — Antigravity Complete Plan Pack
+# Weft (Kernel: Zefite) — Complete Engineering Workspace
 
 Version 1.0 | 15 October 2026
 
-This pack is the planning and agent-governance starter kit for Zefite OS. It is not an operating system implementation and it does not mean any phase has been executed or passed.
+The specific operating system being developed in this repository is **Weft** (or **Weft OS**), an original general-purpose operating system powered by its own freestanding microkernel named **Zefite**. The Zefite kernel is also maintained and released independently for embedded and system developers.
 
 ## Start here
 1. Read `00_START_HERE/START_HERE.md`.

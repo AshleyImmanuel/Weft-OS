@@ -1,9 +1,9 @@
-# Zefite OS — Consolidated Architecture Decisions
+# Weft OS — Consolidated Architecture Decisions (Kernel: Zefite)
 
 Version 1.0 | 15 October 2026
 
 ## 1. System Architecture
-Zefite OS adopts a **microkernel-inspired hybrid architecture**. The privileged kernel core contains only mechanisms strictly requiring hardware privilege. Policy, drivers, and complex system services run in user space by default.
+**Weft OS** adopts a **microkernel-inspired hybrid architecture** powered by the freestanding **Zefite** microkernel. The privileged Zefite kernel core contains only mechanisms strictly requiring hardware privilege. Policy, drivers, and complex system services run in user space by default.
 
 ### 1.1 Privileged Kernel Space
 - CPU setup, GDT, IDT, exception, and interrupt dispatch.

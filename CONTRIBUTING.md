@@ -1,6 +1,6 @@
-# Contributing to Zefite OS
+# Contributing to Weft OS (Kernel: Zefite)
 
-Welcome to Zefite OS. All human contributors and AI agents must follow these engineering and governance rules.
+Welcome to Weft OS. All human contributors and AI agents must follow these engineering and governance rules.
 
 ## 1. Single Micro-Phase Authority
 - Work only on the single micro-phase explicitly authorized by the project owner.
