@@ -25,6 +25,7 @@ set(CMAKE_ASM_NASM_FLAGS "-f win64")
 # Kernel source files
 set(KERNEL_SOURCES
     kernel/arch/x86_64/boot.asm
+    kernel/drivers/serial.c
     kernel/kernel_main.c
 )
 
