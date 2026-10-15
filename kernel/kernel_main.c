@@ -10,6 +10,7 @@
 #include "zefite/mm/pmm.h"
 #include "zefite/mm/vmm.h"
 #include "zefite/mm/heap.h"
+#include "zefite/timer.h"
 
 static void vga_puts(const char *msg) {
     volatile uint16_t *vga = (volatile uint16_t *)0xb8000;
@@ -87,6 +88,9 @@ void kernel_main(struct zefite_boot_info *info) {
                             serial_puts("[HEAP] Verified heap block release OK\n");
                         }
                     }
+
+                    /* Initialize Timer Subsystem (100 Hz = 10 ms per tick) */
+                    timer_init(100);
                 }
             } else {
                 serial_puts("[MMAP] Error parsing memory map: ");
