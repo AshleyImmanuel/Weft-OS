@@ -8,6 +8,9 @@ static int ext2_read_raw_block(ext2_fs_t* fs, uint32_t block_num, void* buf) {
     if (!fs || !fs->dev || !buf) {
         return -EINVAL;
     }
+    if (fs->sb.s_blocks_count > 0 && block_num >= fs->sb.s_blocks_count) {
+        return -EIO;
+    }
     uint64_t start_lba = (uint64_t)block_num * fs->sectors_per_block;
     uint32_t sector_sz = fs->dev->block_info.sector_size;
 
@@ -27,6 +30,9 @@ static int ext2_read_raw_block(ext2_fs_t* fs, uint32_t block_num, void* buf) {
 static int ext2_write_raw_block(ext2_fs_t* fs, uint32_t block_num, const void* buf) {
     if (!fs || !fs->dev || !buf) {
         return -EINVAL;
+    }
+    if (fs->sb.s_blocks_count > 0 && block_num >= fs->sb.s_blocks_count) {
+        return -EIO;
     }
     uint64_t start_lba = (uint64_t)block_num * fs->sectors_per_block;
     uint32_t sector_sz = fs->dev->block_info.sector_size;
@@ -96,6 +102,13 @@ int ext2_mount(device_t* dev, ext2_fs_t* fs) {
 
     /* Verify superblock magic */
     if (fs->sb.s_magic != EXT2_SUPER_MAGIC) {
+        return -EINVAL;
+    }
+
+    if (fs->sb.s_blocks_count == 0 || fs->sb.s_inodes_count == 0) {
+        return -EINVAL;
+    }
+    if (fs->sb.s_first_data_block >= fs->sb.s_blocks_count) {
         return -EINVAL;
     }
 
@@ -217,6 +230,9 @@ int ext2_write_inode(ext2_fs_t* fs, uint32_t inode_num, const ext2_inode_t* inod
     if (!fs || !fs->is_mounted || !inode) {
         return -EINVAL;
     }
+    if (fs->dev->flags & DEV_FLAG_READONLY) {
+        return -EROFS;
+    }
     if (inode_num < 1 || inode_num > fs->sb.s_inodes_count) {
         return -EINVAL;
     }
@@ -245,6 +261,9 @@ int ext2_write_inode(ext2_fs_t* fs, uint32_t inode_num, const ext2_inode_t* inod
 int ext2_alloc_block(ext2_fs_t* fs, uint32_t* out_block) {
     if (!fs || !fs->is_mounted || !out_block) {
         return -EINVAL;
+    }
+    if (fs->dev->flags & DEV_FLAG_READONLY) {
+        return -EROFS;
     }
 
     uint8_t bitmap[BCACHE_MAX_BLOCK_SZ];
@@ -329,6 +348,9 @@ int ext2_free_block(ext2_fs_t* fs, uint32_t block) {
 int ext2_alloc_inode(ext2_fs_t* fs, bool is_dir, uint32_t* out_inode_num) {
     if (!fs || !fs->is_mounted || !out_inode_num) {
         return -EINVAL;
+    }
+    if (fs->dev->flags & DEV_FLAG_READONLY) {
+        return -EROFS;
     }
 
     uint8_t bitmap[BCACHE_MAX_BLOCK_SZ];
@@ -422,7 +444,11 @@ int ext2_bmap(ext2_fs_t* fs, const ext2_inode_t* inode, uint32_t logical_block, 
 
     /* 1. Direct Blocks: 0 .. 11 */
     if (logical_block < 12) {
-        *out_physical_block = inode->i_block[logical_block];
+        uint32_t phys = inode->i_block[logical_block];
+        if (phys != 0 && fs->sb.s_blocks_count > 0 && phys >= fs->sb.s_blocks_count) {
+            return -EIO;
+        }
+        *out_physical_block = phys;
         return EOK;
     }
 
@@ -434,11 +460,18 @@ int ext2_bmap(ext2_fs_t* fs, const ext2_inode_t* inode, uint32_t logical_block, 
             *out_physical_block = 0;
             return EOK;
         }
+        if (fs->sb.s_blocks_count > 0 && ind_block >= fs->sb.s_blocks_count) {
+            return -EIO;
+        }
         int err = ext2_read_raw_block(fs, ind_block, ind_buf);
         if (err != EOK) {
             return err;
         }
-        *out_physical_block = ((uint32_t*)ind_buf)[logical_block];
+        uint32_t phys = ((uint32_t*)ind_buf)[logical_block];
+        if (phys != 0 && fs->sb.s_blocks_count > 0 && phys >= fs->sb.s_blocks_count) {
+            return -EIO;
+        }
+        *out_physical_block = phys;
         return EOK;
     }
 
@@ -451,6 +484,9 @@ int ext2_bmap(ext2_fs_t* fs, const ext2_inode_t* inode, uint32_t logical_block, 
             *out_physical_block = 0;
             return EOK;
         }
+        if (fs->sb.s_blocks_count > 0 && dbl_block >= fs->sb.s_blocks_count) {
+            return -EIO;
+        }
         int err = ext2_read_raw_block(fs, dbl_block, ind_buf);
         if (err != EOK) {
             return err;
@@ -462,12 +498,19 @@ int ext2_bmap(ext2_fs_t* fs, const ext2_inode_t* inode, uint32_t logical_block, 
             *out_physical_block = 0;
             return EOK;
         }
+        if (fs->sb.s_blocks_count > 0 && sgl_block >= fs->sb.s_blocks_count) {
+            return -EIO;
+        }
         uint8_t sgl_buf[BCACHE_MAX_BLOCK_SZ];
         err = ext2_read_raw_block(fs, sgl_block, sgl_buf);
         if (err != EOK) {
             return err;
         }
-        *out_physical_block = ((uint32_t*)sgl_buf)[idx2];
+        uint32_t phys = ((uint32_t*)sgl_buf)[idx2];
+        if (phys != 0 && fs->sb.s_blocks_count > 0 && phys >= fs->sb.s_blocks_count) {
+            return -EIO;
+        }
+        *out_physical_block = phys;
         return EOK;
     }
 
@@ -640,6 +683,12 @@ int ext2_write_file(ext2_fs_t* fs, uint32_t inode_num, uint64_t offset, const vo
 
 /* Helper to insert a directory record into a parent directory */
 int ext2_add_dir_entry(ext2_fs_t* fs, uint32_t parent_ino, const char* name, uint32_t inode_num, uint8_t file_type) {
+    if (!fs || !fs->is_mounted || !name) {
+        return -EINVAL;
+    }
+    if (fs->dev->flags & DEV_FLAG_READONLY) {
+        return -EROFS;
+    }
     ext2_inode_t parent_inode;
     int err = ext2_read_inode(fs, parent_ino, &parent_inode);
     if (err != EOK) {
@@ -676,7 +725,9 @@ int ext2_add_dir_entry(ext2_fs_t* fs, uint32_t parent_ino, const char* name, uin
         size_t offset = 0;
         while (offset < fs->block_size) {
             ext2_dir_entry_t* entry = (ext2_dir_entry_t*)(block_buf + offset);
-            if (entry->rec_len < 8 || offset + entry->rec_len > fs->block_size) {
+            if (entry->rec_len < 8 || (entry->rec_len % 4) != 0 ||
+                offset + entry->rec_len > fs->block_size ||
+                entry->name_len > entry->rec_len - 8) {
                 return -EIO;
             }
 
@@ -762,6 +813,9 @@ int ext2_create(ext2_fs_t* fs, const char* path, uint16_t mode, uint32_t* out_in
     if (!fs || !fs->is_mounted || !path || !out_inode_num) {
         return -EINVAL;
     }
+    if (fs->dev->flags & DEV_FLAG_READONLY) {
+        return -EROFS;
+    }
     if (path[0] != '/') {
         return -EINVAL;
     }
@@ -822,6 +876,9 @@ int ext2_mkdir(ext2_fs_t* fs, const char* path, uint16_t mode) {
     if (!fs || !fs->is_mounted || !path) {
         return -EINVAL;
     }
+    if (fs->dev->flags & DEV_FLAG_READONLY) {
+        return -EROFS;
+    }
     if (path[0] != '/') {
         return -EINVAL;
     }
@@ -847,6 +904,9 @@ int ext2_mkdir(ext2_fs_t* fs, const char* path, uint16_t mode) {
 int ext2_mkdir_entry(ext2_fs_t* fs, uint32_t parent_ino, const char* name, uint16_t mode) {
     if (!fs || !fs->is_mounted || !name) {
         return -EINVAL;
+    }
+    if (fs->dev->flags & DEV_FLAG_READONLY) {
+        return -EROFS;
     }
 
     ext2_inode_t parent_inode;
@@ -958,7 +1018,9 @@ int ext2_lookup(ext2_fs_t* fs, const ext2_inode_t* dir_inode, const char* name, 
         while (offset < fs->block_size) {
             const ext2_dir_entry_t* entry = (const ext2_dir_entry_t*)(block_buf + offset);
 
-            if (entry->rec_len < 8 || offset + entry->rec_len > fs->block_size) {
+            if (entry->rec_len < 8 || (entry->rec_len % 4) != 0 ||
+                offset + entry->rec_len > fs->block_size ||
+                entry->name_len > entry->rec_len - 8) {
                 return -EIO;
             }
 

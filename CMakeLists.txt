@@ -520,11 +520,16 @@ target_include_directories(unit_tests_devmgr PRIVATE kernel/include)
 target_compile_definitions(unit_tests_devmgr PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_devmgr COMMAND unit_tests_devmgr)
 
-
-
-
-
-
-
-
-
+add_executable(unit_tests_storage_fault
+    tests/unit/test_storage_fault.c
+    kernel/fs/ext2.c
+    kernel/core/bcache.c
+    kernel/drivers/vblk.c
+    kernel/core/device.c
+    kernel/core/devmgr.c
+    kernel/core/sync.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_storage_fault PRIVATE kernel/include)
+target_compile_definitions(unit_tests_storage_fault PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_storage_fault COMMAND unit_tests_storage_fault)

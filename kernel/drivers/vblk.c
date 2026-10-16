@@ -15,13 +15,39 @@ static int vblk_close(device_t* dev) {
     return EOK;
 }
 
+static bool is_in_bad_sector_range(vblk_device_t* vdev, uint64_t offset, size_t count) {
+    if (vdev->bad_lba_count == 0 || vdev->base.block_info.sector_size == 0) {
+        return false;
+    }
+    uint64_t req_start_sec = offset / vdev->base.block_info.sector_size;
+    uint64_t req_end_sec = (offset + count + vdev->base.block_info.sector_size - 1) / vdev->base.block_info.sector_size;
+    uint64_t bad_start = vdev->bad_lba_start;
+    uint64_t bad_end = vdev->bad_lba_start + vdev->bad_lba_count;
+
+    return (req_start_sec < bad_end && req_end_sec > bad_start);
+}
+
 static int vblk_read(device_t* dev, uint64_t offset, void* buf, size_t count, size_t* bytes_read) {
     if (!dev || !buf || !bytes_read) {
         return -EINVAL;
     }
     vblk_device_t* vdev = (vblk_device_t*)dev;
 
-    if (vdev->fault_mode == VBLK_FAULT_IO_ERROR) {
+    if (vdev->fault_mode == VBLK_FAULT_IO_ERROR || vdev->fault_mode == VBLK_FAULT_READ_ERROR) {
+        vdev->ops_failed_count++;
+        return -EIO;
+    }
+
+    if (vdev->fault_mode == VBLK_FAULT_TRANSIENT) {
+        if (vdev->fail_countdown > 0) {
+            vdev->fail_countdown--;
+            vdev->ops_failed_count++;
+            return -EIO;
+        }
+    }
+
+    if (vdev->fault_mode == VBLK_FAULT_BAD_SECTOR && is_in_bad_sector_range(vdev, offset, count)) {
+        vdev->ops_failed_count++;
         return -EIO;
     }
 
@@ -50,9 +76,24 @@ static int vblk_write(device_t* dev, uint64_t offset, const void* buf, size_t co
     }
     vblk_device_t* vdev = (vblk_device_t*)dev;
 
-    if (vdev->fault_mode == VBLK_FAULT_IO_ERROR) {
+    if (vdev->fault_mode == VBLK_FAULT_IO_ERROR || vdev->fault_mode == VBLK_FAULT_WRITE_ERROR) {
+        vdev->ops_failed_count++;
         return -EIO;
     }
+
+    if (vdev->fault_mode == VBLK_FAULT_TRANSIENT) {
+        if (vdev->fail_countdown > 0) {
+            vdev->fail_countdown--;
+            vdev->ops_failed_count++;
+            return -EIO;
+        }
+    }
+
+    if (vdev->fault_mode == VBLK_FAULT_BAD_SECTOR && is_in_bad_sector_range(vdev, offset, count)) {
+        vdev->ops_failed_count++;
+        return -EIO;
+    }
+
     if (dev->flags & DEV_FLAG_READONLY) {
         return -EROFS;
     }
@@ -73,18 +114,34 @@ static int vblk_ioctl(device_t* dev, uint32_t cmd, void* arg) {
     vblk_device_t* vdev = (vblk_device_t*)dev;
 
     switch (cmd) {
-        case 0x5601: /* Get buffer pointer (internal/testing only) */
+        case VBLK_IOCTL_GET_BUFFER_PTR:
             if (arg) {
                 *(void**)arg = vdev->backing_buffer;
                 return EOK;
             }
             return -EINVAL;
-        case 0x5602: /* Get flush count */
+
+        case VBLK_IOCTL_GET_FLUSH_COUNT:
             if (arg) {
                 *(uint32_t*)arg = vdev->flush_count;
                 return EOK;
             }
             return -EINVAL;
+
+        case VBLK_IOCTL_SET_FAULT_MODE:
+            if (arg) {
+                vdev->fault_mode = *(vblk_fault_mode_t*)arg;
+                return EOK;
+            }
+            return -EINVAL;
+
+        case VBLK_IOCTL_GET_FAILED_OPS:
+            if (arg) {
+                *(uint32_t*)arg = vdev->ops_failed_count;
+                return EOK;
+            }
+            return -EINVAL;
+
         default:
             return -ENOSYS;
     }
@@ -95,9 +152,12 @@ static int vblk_flush(device_t* dev) {
         return -EINVAL;
     }
     vblk_device_t* vdev = (vblk_device_t*)dev;
-    if (vdev->fault_mode == VBLK_FAULT_IO_ERROR) {
+
+    if (vdev->fault_mode == VBLK_FAULT_IO_ERROR || vdev->fault_mode == VBLK_FAULT_FLUSH_ERROR) {
+        vdev->ops_failed_count++;
         return -EIO;
     }
+
     vdev->flush_count++;
     return EOK;
 }
@@ -142,6 +202,10 @@ int vblk_device_create(vblk_device_t* vdev, const char* name, void* buffer, size
     vdev->fault_mode = VBLK_FAULT_NONE;
     vdev->owns_buffer = false;
     vdev->flush_count = 0;
+    vdev->bad_lba_start = 0;
+    vdev->bad_lba_count = 0;
+    vdev->fail_countdown = 0;
+    vdev->ops_failed_count = 0;
 
     return device_register(&vdev->base);
 }
@@ -156,5 +220,20 @@ int vblk_device_destroy(vblk_device_t* vdev) {
 void vblk_device_set_fault(vblk_device_t* vdev, vblk_fault_mode_t fault) {
     if (vdev) {
         vdev->fault_mode = fault;
+    }
+}
+
+void vblk_device_set_bad_sectors(vblk_device_t* vdev, uint64_t start_lba, uint64_t count) {
+    if (vdev) {
+        vdev->fault_mode = VBLK_FAULT_BAD_SECTOR;
+        vdev->bad_lba_start = start_lba;
+        vdev->bad_lba_count = count;
+    }
+}
+
+void vblk_device_set_transient_fault(vblk_device_t* vdev, vblk_fault_mode_t mode, uint32_t countdown) {
+    if (vdev) {
+        vdev->fault_mode = mode;
+        vdev->fail_countdown = countdown;
     }
 }
