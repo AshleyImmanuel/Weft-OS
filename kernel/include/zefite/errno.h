@@ -136,6 +136,9 @@
 #ifndef EIDRM
 #define EIDRM           43   /* Identifier removed */
 #endif
+#ifndef ENODATA
+#define ENODATA         61   /* No data available */
+#endif
 #ifndef EOVERFLOW
 #define EOVERFLOW       75   /* Value too large for defined data type */
 #endif

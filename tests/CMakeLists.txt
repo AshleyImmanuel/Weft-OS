@@ -442,3 +442,20 @@ add_executable(unit_tests_part
 target_include_directories(unit_tests_part PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_part PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_part COMMAND unit_tests_part)
+
+# ------------------------------------------------------------------------------
+# 5. Network Subsystem & Virtual NIC Drivers (Stage E)
+# ------------------------------------------------------------------------------
+
+add_executable(unit_tests_netdev
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_netdev PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_netdev PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_netdev COMMAND unit_tests_netdev)
+

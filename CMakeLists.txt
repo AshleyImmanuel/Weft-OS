@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.20)
 
 project(WeftOS LANGUAGES C ASM_NASM)
 
+enable_testing()
+
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
@@ -62,6 +64,7 @@ set(ZEFITE_DRIVERS_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/drivers/ata.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/part.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/vinput.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
 )
 
 # Core platform and diagnostics

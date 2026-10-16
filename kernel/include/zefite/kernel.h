@@ -41,4 +41,7 @@
 #include "zefite/drivers/part.h"
 #include "zefite/drivers/vinput.h"
 
+/* Networking Subsystem */
+#include "zefite/net/netdev.h"
+
 #endif /* ZEFITE_KERNEL_H */
