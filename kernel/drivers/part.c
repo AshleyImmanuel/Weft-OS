@@ -15,7 +15,8 @@ static int part_dev_read(device_t* dev, uint64_t offset, void* buf, size_t count
         return -ENODEV;
     }
 
-    uint64_t total_bytes = part->sector_count * dev->block_info.sector_size;
+    uint32_t sector_sz = dev->block_info.sector_size ? dev->block_info.sector_size : 512;
+    uint64_t total_bytes = part->sector_count * sector_sz;
     if (offset >= total_bytes) {
         *bytes_read = 0;
         return EOK;
@@ -24,7 +25,7 @@ static int part_dev_read(device_t* dev, uint64_t offset, void* buf, size_t count
         count = (size_t)(total_bytes - offset);
     }
 
-    uint64_t parent_offset = (part->start_lba * dev->block_info.sector_size) + offset;
+    uint64_t parent_offset = (part->start_lba * sector_sz) + offset;
     return device_read(part->parent, parent_offset, buf, count, bytes_read);
 }
 
@@ -40,12 +41,13 @@ static int part_dev_write(device_t* dev, uint64_t offset, const void* buf, size_
         return -EROFS;
     }
 
-    uint64_t total_bytes = part->sector_count * dev->block_info.sector_size;
+    uint32_t sector_sz = dev->block_info.sector_size ? dev->block_info.sector_size : 512;
+    uint64_t total_bytes = part->sector_count * sector_sz;
     if (offset >= total_bytes || offset + count > total_bytes) {
         return -ENOSPC;
     }
 
-    uint64_t parent_offset = (part->start_lba * dev->block_info.sector_size) + offset;
+    uint64_t parent_offset = (part->start_lba * sector_sz) + offset;
     return device_write(part->parent, parent_offset, buf, count, bytes_written);
 }
 
@@ -103,8 +105,10 @@ int part_device_create(part_device_t* part_dev, const char* name, device_t* pare
     part_dev->base.dev_class = DEV_CLASS_BLOCK;
     part_dev->base.flags = parent->flags;
     part_dev->base.ops = &g_part_ops;
-    part_dev->base.block_info.sector_size = parent->block_info.sector_size;
-    part_dev->base.block_info.block_size = parent->block_info.block_size;
+    uint32_t s_size = parent->block_info.sector_size ? parent->block_info.sector_size : 512;
+    uint32_t b_size = parent->block_info.block_size ? parent->block_info.block_size : 1024;
+    part_dev->base.block_info.sector_size = s_size;
+    part_dev->base.block_info.block_size = b_size;
     part_dev->base.block_info.total_sectors = sector_count;
 
     int err = device_register(&part_dev->base);
