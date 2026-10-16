@@ -617,39 +617,95 @@ int ext2_write_file(ext2_fs_t* fs, uint32_t inode_num, uint64_t offset, const vo
                 inode.i_block[logical_block] = phys_block;
                 inode.i_blocks += fs->sectors_per_block;
             } else {
-                /* Singly indirect block allocation */
                 uint32_t ptrs_per_block = fs->block_size / sizeof(uint32_t);
                 uint32_t rel_idx = logical_block - 12;
-                if (rel_idx >= ptrs_per_block) {
-                    return -EFBIG;
-                }
 
-                if (inode.i_block[12] == 0) {
-                    uint32_t ind_blk = 0;
-                    err = ext2_alloc_block(fs, &ind_blk);
+                if (rel_idx < ptrs_per_block) {
+                    /* Singly indirect block allocation */
+                    if (inode.i_block[12] == 0) {
+                        uint32_t ind_blk = 0;
+                        err = ext2_alloc_block(fs, &ind_blk);
+                        if (err != EOK) {
+                            return err;
+                        }
+                        inode.i_block[12] = ind_blk;
+                        inode.i_blocks += fs->sectors_per_block;
+                    }
+
+                    err = ext2_alloc_block(fs, &phys_block);
                     if (err != EOK) {
                         return err;
                     }
-                    inode.i_block[12] = ind_blk;
+
+                    uint8_t ind_table[BCACHE_MAX_BLOCK_SZ];
+                    err = ext2_read_raw_block(fs, inode.i_block[12], ind_table);
+                    if (err != EOK) {
+                        return err;
+                    }
+                    ((uint32_t*)ind_table)[rel_idx] = phys_block;
+                    err = ext2_write_raw_block(fs, inode.i_block[12], ind_table);
+                    if (err != EOK) {
+                        return err;
+                    }
+                    inode.i_blocks += fs->sectors_per_block;
+                } else {
+                    /* Doubly indirect block allocation */
+                    uint32_t dbl_idx = rel_idx - ptrs_per_block;
+                    uint32_t dbl_capacity = ptrs_per_block * ptrs_per_block;
+                    if (dbl_idx >= dbl_capacity) {
+                        return -EFBIG;
+                    }
+
+                    if (inode.i_block[13] == 0) {
+                        uint32_t dbl_blk = 0;
+                        err = ext2_alloc_block(fs, &dbl_blk);
+                        if (err != EOK) {
+                            return err;
+                        }
+                        inode.i_block[13] = dbl_blk;
+                        inode.i_blocks += fs->sectors_per_block;
+                    }
+
+                    uint32_t idx1 = dbl_idx / ptrs_per_block;
+                    uint32_t idx2 = dbl_idx % ptrs_per_block;
+
+                    uint8_t dbl_table[BCACHE_MAX_BLOCK_SZ];
+                    err = ext2_read_raw_block(fs, inode.i_block[13], dbl_table);
+                    if (err != EOK) {
+                        return err;
+                    }
+
+                    uint32_t sgl_blk = ((uint32_t*)dbl_table)[idx1];
+                    if (sgl_blk == 0) {
+                        err = ext2_alloc_block(fs, &sgl_blk);
+                        if (err != EOK) {
+                            return err;
+                        }
+                        ((uint32_t*)dbl_table)[idx1] = sgl_blk;
+                        err = ext2_write_raw_block(fs, inode.i_block[13], dbl_table);
+                        if (err != EOK) {
+                            return err;
+                        }
+                        inode.i_blocks += fs->sectors_per_block;
+                    }
+
+                    err = ext2_alloc_block(fs, &phys_block);
+                    if (err != EOK) {
+                        return err;
+                    }
+
+                    uint8_t sgl_table[BCACHE_MAX_BLOCK_SZ];
+                    err = ext2_read_raw_block(fs, sgl_blk, sgl_table);
+                    if (err != EOK) {
+                        return err;
+                    }
+                    ((uint32_t*)sgl_table)[idx2] = phys_block;
+                    err = ext2_write_raw_block(fs, sgl_blk, sgl_table);
+                    if (err != EOK) {
+                        return err;
+                    }
                     inode.i_blocks += fs->sectors_per_block;
                 }
-
-                err = ext2_alloc_block(fs, &phys_block);
-                if (err != EOK) {
-                    return err;
-                }
-
-                uint8_t ind_table[BCACHE_MAX_BLOCK_SZ];
-                err = ext2_read_raw_block(fs, inode.i_block[12], ind_table);
-                if (err != EOK) {
-                    return err;
-                }
-                ((uint32_t*)ind_table)[rel_idx] = phys_block;
-                err = ext2_write_raw_block(fs, inode.i_block[12], ind_table);
-                if (err != EOK) {
-                    return err;
-                }
-                inode.i_blocks += fs->sectors_per_block;
             }
         }
 

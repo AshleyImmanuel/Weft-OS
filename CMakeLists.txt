@@ -48,6 +48,8 @@ set(ZEFITE_ARCH_C_SOURCES
 # Core freestanding library
 set(ZEFITE_LIB_SOURCES
     kernel/lib/kstring.c
+    kernel/lib/mbr.c
+    kernel/lib/sha256.c
 )
 
 # Hardware device drivers
@@ -533,3 +535,38 @@ add_executable(unit_tests_storage_fault
 target_include_directories(unit_tests_storage_fault PRIVATE kernel/include)
 target_compile_definitions(unit_tests_storage_fault PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_storage_fault COMMAND unit_tests_storage_fault)
+
+# Disk image builder utility
+add_executable(mkzefite_image
+    tools/mkimage/main.c
+    kernel/lib/image_builder.c
+    kernel/lib/mbr.c
+    kernel/lib/sha256.c
+    kernel/fs/ext2.c
+    kernel/drivers/vblk.c
+    kernel/core/bcache.c
+    kernel/core/device.c
+    kernel/core/devmgr.c
+    kernel/core/sync.c
+    kernel/lib/kstring.c
+)
+target_include_directories(mkzefite_image PRIVATE kernel/include)
+target_compile_definitions(mkzefite_image PRIVATE ZEFITE_HOST_TEST=1)
+
+# Disk image builder unit tests
+add_executable(unit_tests_image_builder
+    tests/unit/test_image_builder.c
+    kernel/lib/image_builder.c
+    kernel/lib/mbr.c
+    kernel/lib/sha256.c
+    kernel/fs/ext2.c
+    kernel/drivers/vblk.c
+    kernel/core/bcache.c
+    kernel/core/device.c
+    kernel/core/devmgr.c
+    kernel/core/sync.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_image_builder PRIVATE kernel/include)
+target_compile_definitions(unit_tests_image_builder PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_image_builder COMMAND unit_tests_image_builder)
