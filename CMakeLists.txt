@@ -55,6 +55,7 @@ set(ZEFITE_DRIVERS_SOURCES
     kernel/drivers/serial.c
     kernel/drivers/vblk.c
     kernel/drivers/ata.c
+    kernel/drivers/vinput.c
 )
 
 # Core platform and diagnostics
@@ -66,6 +67,7 @@ set(ZEFITE_CORE_SOURCES
     kernel/core/panic.c
     kernel/core/device.c
     kernel/core/bcache.c
+    kernel/core/input.c
 )
 
 # Memory management subsystem
@@ -487,6 +489,18 @@ add_executable(unit_tests_persistence
 target_include_directories(unit_tests_persistence PRIVATE kernel/include)
 target_compile_definitions(unit_tests_persistence PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_persistence COMMAND unit_tests_persistence)
+
+add_executable(unit_tests_input
+    tests/unit/test_input.c
+    kernel/core/input.c
+    kernel/drivers/vinput.c
+    kernel/core/device.c
+    kernel/core/sync.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_input PRIVATE kernel/include)
+target_compile_definitions(unit_tests_input PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_input COMMAND unit_tests_input)
 
 
 
