@@ -1,0 +1,44 @@
+#ifndef ZEFITE_KERNEL_H
+#define ZEFITE_KERNEL_H
+
+#include "zefite/types.h"
+#include "zefite/errno.h"
+#include "zefite/kstring.h"
+#include "zefite/sync.h"
+#include "zefite/panic.h"
+#include "zefite/serial.h"
+#include "zefite/bootinfo.h"
+#include "zefite/timer.h"
+#include "zefite/irq.h"
+
+/* Memory Management */
+#include "zefite/mm/pmm.h"
+#include "zefite/mm/vmm.h"
+#include "zefite/mm/aspace.h"
+#include "zefite/mm/heap.h"
+#include "zefite/mm/mmap.h"
+
+/* Concurrency & Multitasking */
+#include "zefite/thread.h"
+#include "zefite/sched.h"
+#include "zefite/process.h"
+#include "zefite/service.h"
+
+/* System Call & IPC Subsystem */
+#include "zefite/syscall.h"
+#include "zefite/ipc.h"
+#include "zefite/capability.h"
+#include "zefite/uaccess.h"
+
+/* Devices & Storage Subsystem */
+#include "zefite/device.h"
+#include "zefite/devmgr.h"
+#include "zefite/bcache.h"
+#include "zefite/vfs.h"
+#include "zefite/fs/ext2.h"
+#include "zefite/drivers/vblk.h"
+#include "zefite/drivers/ata.h"
+#include "zefite/drivers/part.h"
+#include "zefite/drivers/vinput.h"
+
+#endif /* ZEFITE_KERNEL_H */

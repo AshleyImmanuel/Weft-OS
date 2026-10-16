@@ -25,7 +25,9 @@
 #include "zefite/drivers/part.h"
 #include "zefite/drivers/vinput.h"
 
-void kernel_main(struct zefite_boot_info *info) {
+/* Modular Initialization Stages */
+
+static void init_arch(void) {
     /* Initialize early hardware serial diagnostics */
     serial_init();
 
@@ -61,132 +63,158 @@ void kernel_main(struct zefite_boot_info *info) {
     if (!spinlock_is_locked(&boot_lock)) {
         kprintf("[SYNC] Spinlock release verified OK\n");
     }
+}
 
-    if (info != 0) {
-        kprintf("Boot Info Address: 0x%p\n", (void *)info);
+static int init_memory(struct zefite_boot_info *info) {
+    if (info == 0) {
+        kprintf("Boot Info: None provided (standalone direct boot)\n");
+        return -1;
+    }
 
-        int valid = bootinfo_validate(info);
-        if (valid == BOOTINFO_OK) {
-            uint64_t usable = bootinfo_get_usable_memory(info);
-            kprintf("Boot Info Validated. Raw usable bytes: 0x%llx\n", (unsigned long long)usable);
+    kprintf("Boot Info Address: 0x%p\n", (void *)info);
 
-            extern char __kernel_start[];
-            extern char __kernel_end[];
-            int mmap_rc = mmap_parse(info, (uint64_t)&__kernel_start, (uint64_t)&__kernel_end);
-            if (mmap_rc == MMAP_OK) {
-                mmap_dump_summary();
+    int valid = bootinfo_validate(info);
+    if (valid != BOOTINFO_OK) {
+        kprintf("Boot Info Invalid, code: %d\n", valid);
+        return -1;
+    }
 
-                /* Initialize Physical Page Allocator */
-                int pmm_rc = pmm_init_from_mmap();
-                if (pmm_rc == 0) {
-                    uint64_t test_frame = pmm_alloc_frame();
-                    if (test_frame != PMM_FRAME_INVALID) {
-                        kprintf("[PMM] Verified frame allocation at: 0x%llx\n", (unsigned long long)test_frame);
-                        pmm_free_frame(test_frame);
-                        kprintf("[PMM] Verified frame release OK\n");
-                    }
+    uint64_t usable = bootinfo_get_usable_memory(info);
+    kprintf("Boot Info Validated. Raw usable bytes: 0x%llx\n", (unsigned long long)usable);
 
-                    /* Initialize Virtual Memory Manager */
-                    vmm_init();
+    extern char __kernel_start[];
+    extern char __kernel_end[];
+    int mmap_rc = mmap_parse(info, (uint64_t)&__kernel_start, (uint64_t)&__kernel_end);
+    if (mmap_rc != MMAP_OK) {
+        kprintf("[MMAP] Error parsing memory map: %d\n", mmap_rc);
+        return -1;
+    }
 
-                    /* Dynamically size initial kernel heap based on discovered physical memory */
+    mmap_dump_summary();
+
+    /* Initialize Physical Page Allocator */
+    int pmm_rc = pmm_init_from_mmap();
+    if (pmm_rc != 0) {
+        kprintf("[PMM] Error initializing physical memory allocator: %d\n", pmm_rc);
+        return -1;
+    }
+
+    uint64_t test_frame = pmm_alloc_frame();
+    if (test_frame != PMM_FRAME_INVALID) {
+        kprintf("[PMM] Verified frame allocation at: 0x%llx\n", (unsigned long long)test_frame);
+        pmm_free_frame(test_frame);
+        kprintf("[PMM] Verified frame release OK\n");
+    }
+
+    /* Initialize Virtual Memory Manager */
+    vmm_init();
+
+    /* Dynamically size initial kernel heap based on discovered physical memory */
 #define HEAP_MIN_FRAMES     16
 #define HEAP_BASE_FRAMES    64
 #define HEAP_MAX_FRAMES     4096
 #define HEAP_DISCOVERY_DIV  8
 
-                    uint64_t free_frames = pmm_get_free_frames();
-                    size_t heap_frames = free_frames / HEAP_DISCOVERY_DIV;
-                    if (heap_frames < HEAP_BASE_FRAMES) {
-                        heap_frames = (free_frames > HEAP_MIN_FRAMES) ? (free_frames / 2) : HEAP_MIN_FRAMES;
-                    }
-                    if (heap_frames > HEAP_MAX_FRAMES) {
-                        heap_frames = HEAP_MAX_FRAMES;
-                    }
+    uint64_t free_frames = pmm_get_free_frames();
+    size_t heap_frames = free_frames / HEAP_DISCOVERY_DIV;
+    if (heap_frames < HEAP_BASE_FRAMES) {
+        heap_frames = (free_frames > HEAP_MIN_FRAMES) ? (free_frames / 2) : HEAP_MIN_FRAMES;
+    }
+    if (heap_frames > HEAP_MAX_FRAMES) {
+        heap_frames = HEAP_MAX_FRAMES;
+    }
 
-                    uint64_t heap_phys = pmm_alloc_frames(heap_frames);
-                    if (heap_phys != PMM_FRAME_INVALID) {
-                        kmalloc_init((void *)heap_phys, heap_frames * PAGE_SIZE);
-                        kprintf("[HEAP] Initialized with %llu KiB arena (%llu frames)\n",
-                                (unsigned long long)((heap_frames * PAGE_SIZE) / 1024),
-                                (unsigned long long)heap_frames);
-                    }
+    uint64_t heap_phys = pmm_alloc_frames(heap_frames);
+    if (heap_phys != PMM_FRAME_INVALID) {
+        kmalloc_init((void *)heap_phys, heap_frames * PAGE_SIZE);
+        kprintf("[HEAP] Initialized with %llu KiB arena (%llu frames)\n",
+                (unsigned long long)((heap_frames * PAGE_SIZE) / 1024),
+                (unsigned long long)heap_frames);
+    }
 
-                    /* Initialize Address Space Subsystem */
-                    aspace_init_subsystem();
-                    kprintf("[ASPACE] Kernel address space and virtual memory isolation initialized\n");
+    /* Initialize Address Space Subsystem */
+    aspace_init_subsystem();
+    kprintf("[ASPACE] Kernel address space and virtual memory isolation initialized\n");
 
-                    /* Initialize Timer Subsystem (100 Hz = 10 ms per tick) */
-                    timer_init(TIMER_DEFAULT_FREQ_HZ);
+    return 0;
+}
 
-                    /* Initialize Thread Subsystem */
-                    thread_init_subsystem();
-                    kprintf("[THREAD] Subsystem initialized; main thread active (TID 1)\n");
+static int init_tasks(void) {
+    /* Initialize Timer Subsystem (100 Hz = 10 ms per tick) */
+    timer_init(TIMER_DEFAULT_FREQ_HZ);
 
-                    /* Initialize Process Subsystem */
-                    process_init_subsystem();
-                    kprintf("[PROCESS] Subsystem initialized; Kernel PCB active (PID 0)\n");
+    /* Initialize Thread Subsystem */
+    thread_init_subsystem();
+    kprintf("[THREAD] Subsystem initialized; main thread active (TID 1)\n");
 
-                    /* Initialize Cooperative Scheduler */
-                    int sched_rc = sched_init();
-                    if (sched_rc == 0) {
-                        kprintf("[SCHED] Cooperative round-robin scheduler and idle thread initialized\n");
-                    }
+    /* Initialize Process Subsystem */
+    process_init_subsystem();
+    kprintf("[PROCESS] Subsystem initialized; Kernel PCB active (PID 0)\n");
 
-                    /* Initialize Virtual Filesystem Subsystem */
-                    vfs_init();
-                    kprintf("[VFS] Virtual filesystem and ext2 driver initialized\n");
+    /* Initialize Cooperative Scheduler */
+    int sched_rc = sched_init();
+    if (sched_rc == 0) {
+        kprintf("[SCHED] Cooperative round-robin scheduler and idle thread initialized\n");
+    }
 
-                    /* Initialize Device Subsystem and Topology Manager */
-                    device_subsystem_init();
-                    kprintf("[DEVMGR] Device abstraction and topology manager initialized\n");
+    return sched_rc;
+}
 
-                    /* Initialize Unified Block Cache */
-                    bcache_init();
-                    kprintf("[BCACHE] Unified block buffer cache initialized\n");
+static void init_storage_and_devices(void) {
+    /* Initialize Virtual Filesystem Subsystem */
+    vfs_init();
+    kprintf("[VFS] Virtual filesystem and ext2 driver initialized\n");
 
-                    /* Probe and register hardware ATA storage controllers */
-                    ata_subsystem_init();
-                    kprintf("[ATA] IDE/ATA storage controllers probed\n");
+    /* Initialize Device Subsystem and Topology Manager */
+    device_subsystem_init();
+    kprintf("[DEVMGR] Device abstraction and topology manager initialized\n");
 
-                    /* Probe MBR partitions on primary storage */
-                    device_t* hda_dev = device_acquire_by_name("hda");
-                    if (hda_dev != NULL) {
-                        size_t parts_found = 0;
-                        mbr_probe_partitions(hda_dev, &parts_found);
-                        kprintf("[MBR] Partition scan on hda: %u partition(s) detected\n", (unsigned int)parts_found);
-                        device_release(hda_dev);
-                    }
+    /* Initialize Unified Block Cache */
+    bcache_init();
+    kprintf("[BCACHE] Unified block buffer cache initialized\n");
 
-                    /* Mount Root Filesystem if storage is present */
-                    int mount_rc = vfs_mount("hda1", "/", "ext2", VFS_MNT_RDONLY);
-                    if (mount_rc == EOK) {
-                        kprintf("[VFS] Mounted root filesystem / from hda1 (ext2, ro)\n");
-                    } else {
-                        /* Fallback attempt to mount unpartitioned hda */
-                        mount_rc = vfs_mount("hda", "/", "ext2", VFS_MNT_RDONLY);
-                        if (mount_rc == EOK) {
-                            kprintf("[VFS] Mounted root filesystem / from hda (ext2, ro)\n");
-                        } else {
-                            kprintf("[VFS] No boot filesystem mounted; running in memory-only baseline\n");
-                        }
-                    }
+    /* Probe and register hardware ATA storage controllers */
+    ata_subsystem_init();
+    kprintf("[ATA] IDE/ATA storage controllers probed\n");
 
-                    /* Initialize Virtual Input Subsystem */
-                    static vinput_device_t default_kbd;
-                    static vinput_device_t default_mouse;
-                    vinput_device_create(&default_kbd, "kbd0", VINPUT_TYPE_KEYBOARD, DEV_FLAG_NONE);
-                    vinput_device_create(&default_mouse, "mouse0", VINPUT_TYPE_MOUSE, DEV_FLAG_NONE);
-                    kprintf("[INPUT] Virtual keyboard and mouse devices registered\n");
-                }
-            } else {
-                kprintf("[MMAP] Error parsing memory map: %d\n", mmap_rc);
-            }
-        } else {
-            kprintf("Boot Info Invalid, code: %d\n", valid);
-        }
+    /* Probe MBR partitions on primary storage */
+    device_t* hda_dev = device_acquire_by_name("hda");
+    if (hda_dev != NULL) {
+        size_t parts_found = 0;
+        mbr_probe_partitions(hda_dev, &parts_found);
+        kprintf("[MBR] Partition scan on hda: %u partition(s) detected\n", (unsigned int)parts_found);
+        device_release(hda_dev);
+    }
+
+    /* Mount Root Filesystem if storage is present */
+    int mount_rc = vfs_mount("hda1", "/", "ext2", VFS_MNT_RDONLY);
+    if (mount_rc == EOK) {
+        kprintf("[VFS] Mounted root filesystem / from hda1 (ext2, ro)\n");
     } else {
-        kprintf("Boot Info: None provided (standalone direct boot)\n");
+        /* Fallback attempt to mount unpartitioned hda */
+        mount_rc = vfs_mount("hda", "/", "ext2", VFS_MNT_RDONLY);
+        if (mount_rc == EOK) {
+            kprintf("[VFS] Mounted root filesystem / from hda (ext2, ro)\n");
+        } else {
+            kprintf("[VFS] No boot filesystem mounted; running in memory-only baseline\n");
+        }
+    }
+
+    /* Initialize Virtual Input Subsystem */
+    static vinput_device_t default_kbd;
+    static vinput_device_t default_mouse;
+    vinput_device_create(&default_kbd, "kbd0", VINPUT_TYPE_KEYBOARD, DEV_FLAG_NONE);
+    vinput_device_create(&default_mouse, "mouse0", VINPUT_TYPE_MOUSE, DEV_FLAG_NONE);
+    kprintf("[INPUT] Virtual keyboard and mouse devices registered\n");
+}
+
+void kernel_main(struct zefite_boot_info *info) {
+    init_arch();
+
+    if (init_memory(info) == 0) {
+        if (init_tasks() == 0) {
+            init_storage_and_devices();
+        }
     }
 
     /* Production halt loop */
