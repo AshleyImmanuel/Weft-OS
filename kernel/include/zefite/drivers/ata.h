@@ -22,4 +22,8 @@ int ata_subsystem_init(void);
 /* Probe and register ATA drive */
 int ata_probe_drive(uint16_t io_base, uint16_t ctrl_base, uint8_t drive_index, ata_drive_t* out_drive, const char* dev_name);
 
+#if defined(ZEFITE_HOST_TEST)
+void ata_set_mock_buffer(uint8_t drive_index, void* buf, size_t size);
+#endif
+
 #endif /* ZEFITE_DRIVERS_ATA_H */

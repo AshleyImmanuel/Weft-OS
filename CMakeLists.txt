@@ -57,6 +57,7 @@ set(ZEFITE_DRIVERS_SOURCES
     kernel/drivers/serial.c
     kernel/drivers/vblk.c
     kernel/drivers/ata.c
+    kernel/drivers/part.c
     kernel/drivers/vinput.c
 )
 
@@ -570,3 +571,23 @@ add_executable(unit_tests_image_builder
 target_include_directories(unit_tests_image_builder PRIVATE kernel/include)
 target_compile_definitions(unit_tests_image_builder PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_image_builder COMMAND unit_tests_image_builder)
+
+# Partition block device and MBR probe unit tests
+add_executable(unit_tests_part
+    tests/unit/test_part.c
+    kernel/drivers/part.c
+    kernel/drivers/vblk.c
+    kernel/drivers/ata.c
+    kernel/lib/mbr.c
+    kernel/lib/sha256.c
+    kernel/lib/image_builder.c
+    kernel/core/bcache.c
+    kernel/core/device.c
+    kernel/core/devmgr.c
+    kernel/core/sync.c
+    kernel/lib/kstring.c
+    kernel/fs/ext2.c
+)
+target_include_directories(unit_tests_part PRIVATE kernel/include)
+target_compile_definitions(unit_tests_part PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_part COMMAND unit_tests_part)

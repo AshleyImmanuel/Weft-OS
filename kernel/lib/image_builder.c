@@ -72,7 +72,8 @@ int image_builder_format_ext2(void* partition_buf, size_t partition_bytes, uint3
     sb->s_rev_level = 1;
     sb->s_first_ino = 11;
     sb->s_inode_size = 128;
-    kstrncpy(sb->s_volume_name, volume_label ? volume_label : IMAGE_DEFAULT_VOLUME_LABEL, 15);
+    kstrncpy(sb->s_volume_name, volume_label ? volume_label : IMAGE_DEFAULT_VOLUME_LABEL, sizeof(sb->s_volume_name) - 1);
+    sb->s_volume_name[sizeof(sb->s_volume_name) - 1] = '\0';
 
     /* 2. Group Descriptor Table Setup */
     uint32_t gdt_block = (block_size == 1024) ? 2 : 1;
@@ -163,6 +164,26 @@ int image_builder_format_ext2(void* partition_buf, size_t partition_bytes, uint3
     return EOK;
 }
 
+static int image_populate_file(ext2_fs_t* fs, const char* path, uint16_t mode,
+                               const void* data, size_t size) {
+    uint32_t f_ino = 0;
+    int err = ext2_create(fs, path, EXT2_S_IFREG | mode, &f_ino);
+    if (err != EOK) {
+        return err;
+    }
+    if (data && size > 0) {
+        size_t written = 0;
+        err = ext2_write_file(fs, f_ino, 0, data, size, &written);
+        if (err != EOK) {
+            return err;
+        }
+        if (written != size) {
+            return -EIO;
+        }
+    }
+    return EOK;
+}
+
 int image_builder_create(const image_builder_config_t* cfg, uint8_t* disk_buf, size_t disk_buf_size,
                          image_manifest_info_t* out_manifest) {
     if (!cfg || !disk_buf) {
@@ -236,46 +257,65 @@ int image_builder_create(const image_builder_config_t* cfg, uint8_t* disk_buf, s
     }
 
     /* Populate directory structure: /boot, /etc, /bin, /dev, /var, /home */
-    ext2_mkdir(&fs, "/boot", 0755);
-    ext2_mkdir(&fs, "/etc", 0755);
-    ext2_mkdir(&fs, "/bin", 0755);
-    ext2_mkdir(&fs, "/dev", 0755);
-    ext2_mkdir(&fs, "/var", 0755);
-    ext2_mkdir(&fs, "/home", 0755);
+    static const char* const sys_dirs[] = {
+        "/boot", "/etc", "/bin", "/dev", "/var", "/home"
+    };
+    for (size_t i = 0; i < sizeof(sys_dirs) / sizeof(sys_dirs[0]); i++) {
+        err = ext2_mkdir(&fs, sys_dirs[i], 0755);
+        if (err != EOK && err != -EEXIST) {
+            ext2_unmount(&fs);
+            bcache_flush_device(&vblk.base);
+            vblk_device_destroy(&vblk);
+            return err;
+        }
+    }
 
     /* Populate system configuration files */
-    uint32_t f_ino = 0;
-    size_t written = 0;
-
-    /* /etc/hostname */
     const char* hostname = "zefite-os\n";
-    if (ext2_create(&fs, "/etc/hostname", EXT2_S_IFREG | 0644, &f_ino) == EOK) {
-        ext2_write_file(&fs, f_ino, 0, hostname, kstrlen(hostname), &written);
+    err = image_populate_file(&fs, "/etc/hostname", 0644, hostname, kstrlen(hostname));
+    if (err != EOK) {
+        ext2_unmount(&fs);
+        bcache_flush_device(&vblk.base);
+        vblk_device_destroy(&vblk);
+        return err;
     }
 
-    /* /etc/version */
     const char* version = "0.1.0\n";
-    if (ext2_create(&fs, "/etc/version", EXT2_S_IFREG | 0644, &f_ino) == EOK) {
-        ext2_write_file(&fs, f_ino, 0, version, kstrlen(version), &written);
+    err = image_populate_file(&fs, "/etc/version", 0644, version, kstrlen(version));
+    if (err != EOK) {
+        ext2_unmount(&fs);
+        bcache_flush_device(&vblk.base);
+        vblk_device_destroy(&vblk);
+        return err;
     }
 
-    /* /etc/os-release */
     const char* os_release = "NAME=Zefite OS\nVERSION=0.1.0\nID=zefite\nPRETTY_NAME=Zefite OS 0.1.0\n";
-    if (ext2_create(&fs, "/etc/os-release", EXT2_S_IFREG | 0644, &f_ino) == EOK) {
-        ext2_write_file(&fs, f_ino, 0, os_release, kstrlen(os_release), &written);
+    err = image_populate_file(&fs, "/etc/os-release", 0644, os_release, kstrlen(os_release));
+    if (err != EOK) {
+        ext2_unmount(&fs);
+        bcache_flush_device(&vblk.base);
+        vblk_device_destroy(&vblk);
+        return err;
     }
 
-    /* /boot/config.txt */
     const char* boot_cfg = cfg->config_payload ? cfg->config_payload : "console=ttyS0 root=/dev/vda1 quiet\n";
-    if (ext2_create(&fs, "/boot/config.txt", EXT2_S_IFREG | 0644, &f_ino) == EOK) {
-        ext2_write_file(&fs, f_ino, 0, boot_cfg, kstrlen(boot_cfg), &written);
+    err = image_populate_file(&fs, "/boot/config.txt", 0644, boot_cfg, kstrlen(boot_cfg));
+    if (err != EOK) {
+        ext2_unmount(&fs);
+        bcache_flush_device(&vblk.base);
+        vblk_device_destroy(&vblk);
+        return err;
     }
 
     /* /boot/kernel.bin */
     char kernel_hash[SHA256_HEX_STRING_SIZE] = {0};
     if (cfg->kernel_payload && cfg->kernel_payload_size > 0) {
-        if (ext2_create(&fs, "/boot/kernel.bin", EXT2_S_IFREG | 0644, &f_ino) == EOK) {
-            ext2_write_file(&fs, f_ino, 0, cfg->kernel_payload, cfg->kernel_payload_size, &written);
+        err = image_populate_file(&fs, "/boot/kernel.bin", 0644, cfg->kernel_payload, cfg->kernel_payload_size);
+        if (err != EOK) {
+            ext2_unmount(&fs);
+            bcache_flush_device(&vblk.base);
+            vblk_device_destroy(&vblk);
+            return err;
         }
         uint8_t khash_bin[SHA256_DIGEST_SIZE];
         sha256_hash(cfg->kernel_payload, cfg->kernel_payload_size, khash_bin);
@@ -302,6 +342,11 @@ int image_builder_create(const image_builder_config_t* cfg, uint8_t* disk_buf, s
 
     /* Step 7: Populate Output Manifest Telemetry */
     if (out_manifest) {
+        uint32_t total_blocks = (uint32_t)(part_bytes / cfg->block_size);
+        uint32_t blocks_per_group = (cfg->block_size == 1024) ? 8192 : (cfg->block_size * 8);
+        uint32_t first_data_block = (cfg->block_size == 1024) ? 1 : 0;
+        uint32_t num_groups = (total_blocks - first_data_block + blocks_per_group - 1) / blocks_per_group;
+
         kmemset(out_manifest, 0, sizeof(*out_manifest));
         out_manifest->total_sectors = cfg->total_sectors;
         out_manifest->sector_size = cfg->sector_size;
@@ -310,7 +355,7 @@ int image_builder_create(const image_builder_config_t* cfg, uint8_t* disk_buf, s
         out_manifest->partition_sectors = part_sectors;
         out_manifest->partition_type = MBR_PARTITION_TYPE_EXT2;
         out_manifest->block_size = cfg->block_size;
-        out_manifest->block_groups_count = (uint32_t)((part_bytes / cfg->block_size) / ((cfg->block_size == 1024) ? 8192 : (cfg->block_size * 8)) + 1);
+        out_manifest->block_groups_count = num_groups;
         out_manifest->kernel_size_bytes = cfg->kernel_payload_size;
         kstrncpy(out_manifest->kernel_sha256, kernel_hash, SHA256_HEX_STRING_SIZE - 1);
         kstrncpy(out_manifest->image_sha256, img_hash_hex, SHA256_HEX_STRING_SIZE - 1);
@@ -434,7 +479,11 @@ int image_builder_write_files(const image_builder_config_t* cfg, const char* ima
             fprintf(mfp, "  \"kernel_sha256\": \"%s\",\n", manifest.kernel_sha256);
             fprintf(mfp, "  \"image_sha256\": \"%s\",\n", manifest.image_sha256);
             fprintf(mfp, "  \"directories\": [\"/boot\", \"/etc\", \"/bin\", \"/dev\", \"/var\", \"/home\"],\n");
-            fprintf(mfp, "  \"files\": [\"/boot/kernel.bin\", \"/boot/config.txt\", \"/etc/hostname\", \"/etc/version\", \"/etc/os-release\"]\n");
+            if (cfg->kernel_payload && cfg->kernel_payload_size > 0) {
+                fprintf(mfp, "  \"files\": [\"/boot/kernel.bin\", \"/boot/config.txt\", \"/etc/hostname\", \"/etc/version\", \"/etc/os-release\"]\n");
+            } else {
+                fprintf(mfp, "  \"files\": [\"/boot/config.txt\", \"/etc/hostname\", \"/etc/version\", \"/etc/os-release\"]\n");
+            }
             fprintf(mfp, "}\n");
             fclose(mfp);
         }

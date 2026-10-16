@@ -18,6 +18,12 @@
 #include "zefite/process.h"
 #include "zefite/sched.h"
 #include "zefite/vfs.h"
+#include "zefite/device.h"
+#include "zefite/devmgr.h"
+#include "zefite/bcache.h"
+#include "zefite/drivers/ata.h"
+#include "zefite/drivers/part.h"
+#include "zefite/drivers/vinput.h"
 
 void kernel_main(struct zefite_boot_info *info) {
     /* Initialize early hardware serial diagnostics */
@@ -130,6 +136,48 @@ void kernel_main(struct zefite_boot_info *info) {
                     /* Initialize Virtual Filesystem Subsystem */
                     vfs_init();
                     kprintf("[VFS] Virtual filesystem and ext2 driver initialized\n");
+
+                    /* Initialize Device Subsystem and Topology Manager */
+                    device_subsystem_init();
+                    kprintf("[DEVMGR] Device abstraction and topology manager initialized\n");
+
+                    /* Initialize Unified Block Cache */
+                    bcache_init();
+                    kprintf("[BCACHE] Unified block buffer cache initialized\n");
+
+                    /* Probe and register hardware ATA storage controllers */
+                    ata_subsystem_init();
+                    kprintf("[ATA] IDE/ATA storage controllers probed\n");
+
+                    /* Probe MBR partitions on primary storage */
+                    device_t* hda_dev = device_acquire_by_name("hda");
+                    if (hda_dev != NULL) {
+                        size_t parts_found = 0;
+                        mbr_probe_partitions(hda_dev, &parts_found);
+                        kprintf("[MBR] Partition scan on hda: %u partition(s) detected\n", (unsigned int)parts_found);
+                        device_release(hda_dev);
+                    }
+
+                    /* Mount Root Filesystem if storage is present */
+                    int mount_rc = vfs_mount("hda1", "/", "ext2", VFS_MNT_RDONLY);
+                    if (mount_rc == EOK) {
+                        kprintf("[VFS] Mounted root filesystem / from hda1 (ext2, ro)\n");
+                    } else {
+                        /* Fallback attempt to mount unpartitioned hda */
+                        mount_rc = vfs_mount("hda", "/", "ext2", VFS_MNT_RDONLY);
+                        if (mount_rc == EOK) {
+                            kprintf("[VFS] Mounted root filesystem / from hda (ext2, ro)\n");
+                        } else {
+                            kprintf("[VFS] No boot filesystem mounted; running in memory-only baseline\n");
+                        }
+                    }
+
+                    /* Initialize Virtual Input Subsystem */
+                    static vinput_device_t default_kbd;
+                    static vinput_device_t default_mouse;
+                    vinput_device_create(&default_kbd, "kbd0", VINPUT_TYPE_KEYBOARD, DEV_FLAG_NONE);
+                    vinput_device_create(&default_mouse, "mouse0", VINPUT_TYPE_MOUSE, DEV_FLAG_NONE);
+                    kprintf("[INPUT] Virtual keyboard and mouse devices registered\n");
                 }
             } else {
                 kprintf("[MMAP] Error parsing memory map: %d\n", mmap_rc);

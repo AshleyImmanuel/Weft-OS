@@ -38,6 +38,22 @@ static ata_drive_t g_ata_drives[4];
 static size_t g_ata_drive_count = 0;
 static spinlock_t g_ata_lock;
 
+#if defined(ZEFITE_HOST_TEST)
+static uint8_t* g_ata_mock_bufs[4] = {NULL, NULL, NULL, NULL};
+static size_t g_ata_mock_sizes[4] = {0, 0, 0, 0};
+
+void ata_set_mock_buffer(uint8_t drive_index, void* buf, size_t size) {
+    if (drive_index < 4) {
+        g_ata_mock_bufs[drive_index] = (uint8_t*)buf;
+        g_ata_mock_sizes[drive_index] = size;
+        if (g_ata_drives[drive_index].is_present && size > 0) {
+            g_ata_drives[drive_index].total_sectors = size / ATA_SECTOR_SIZE;
+            g_ata_drives[drive_index].base.block_info.total_sectors = size / ATA_SECTOR_SIZE;
+        }
+    }
+}
+#endif
+
 #if !defined(ZEFITE_HOST_TEST)
 
 static void ata_io_wait(uint16_t ctrl_base) {
@@ -150,7 +166,12 @@ static int ata_dev_read(device_t* dev, uint64_t offset, void* buf, size_t count,
 
     while (remaining > 0) {
 #if defined(ZEFITE_HOST_TEST)
-        kmemset(sector_buf, 0, ATA_SECTOR_SIZE);
+        uint8_t d_idx = drive->drive_index;
+        if (d_idx < 4 && g_ata_mock_bufs[d_idx] && (start_sector + 1) * ATA_SECTOR_SIZE <= g_ata_mock_sizes[d_idx]) {
+            kmemcpy(sector_buf, g_ata_mock_bufs[d_idx] + (start_sector * ATA_SECTOR_SIZE), ATA_SECTOR_SIZE);
+        } else {
+            kmemset(sector_buf, 0, ATA_SECTOR_SIZE);
+        }
 #else
         int err = ata_read_sector_pio(drive, start_sector, sector_buf);
         if (err != EOK) {
@@ -209,7 +230,12 @@ static int ata_dev_write(device_t* dev, uint64_t offset, const void* buf, size_t
         /* If sub-sector write, read-modify-write */
         if (sector_offset != 0 || to_write < ATA_SECTOR_SIZE) {
 #if defined(ZEFITE_HOST_TEST)
-            kmemset(sector_buf, 0, ATA_SECTOR_SIZE);
+            uint8_t d_idx = drive->drive_index;
+            if (d_idx < 4 && g_ata_mock_bufs[d_idx] && (start_sector + 1) * ATA_SECTOR_SIZE <= g_ata_mock_sizes[d_idx]) {
+                kmemcpy(sector_buf, g_ata_mock_bufs[d_idx] + (start_sector * ATA_SECTOR_SIZE), ATA_SECTOR_SIZE);
+            } else {
+                kmemset(sector_buf, 0, ATA_SECTOR_SIZE);
+            }
 #else
             int err = ata_read_sector_pio(drive, start_sector, sector_buf);
             if (err != EOK) {
@@ -218,7 +244,11 @@ static int ata_dev_write(device_t* dev, uint64_t offset, const void* buf, size_t
             }
 #endif
             kmemcpy(sector_buf + sector_offset, src, to_write);
-#if !defined(ZEFITE_HOST_TEST)
+#if defined(ZEFITE_HOST_TEST)
+            if (d_idx < 4 && g_ata_mock_bufs[d_idx] && (start_sector + 1) * ATA_SECTOR_SIZE <= g_ata_mock_sizes[d_idx]) {
+                kmemcpy(g_ata_mock_bufs[d_idx] + (start_sector * ATA_SECTOR_SIZE), sector_buf, ATA_SECTOR_SIZE);
+            }
+#else
             err = ata_write_sector_pio(drive, start_sector, sector_buf);
             if (err != EOK) {
                 spinlock_release(&g_ata_lock);
@@ -228,7 +258,12 @@ static int ata_dev_write(device_t* dev, uint64_t offset, const void* buf, size_t
         } else {
             /* Full sector write */
             kmemcpy(sector_buf, src, ATA_SECTOR_SIZE);
-#if !defined(ZEFITE_HOST_TEST)
+#if defined(ZEFITE_HOST_TEST)
+            uint8_t d_idx = drive->drive_index;
+            if (d_idx < 4 && g_ata_mock_bufs[d_idx] && (start_sector + 1) * ATA_SECTOR_SIZE <= g_ata_mock_sizes[d_idx]) {
+                kmemcpy(g_ata_mock_bufs[d_idx] + (start_sector * ATA_SECTOR_SIZE), sector_buf, ATA_SECTOR_SIZE);
+            }
+#else
             int err = ata_write_sector_pio(drive, start_sector, sector_buf);
             if (err != EOK) {
                 spinlock_release(&g_ata_lock);

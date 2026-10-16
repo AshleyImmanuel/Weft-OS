@@ -46,6 +46,10 @@ $qemuArgs = @(
     "-m", "128M"
 )
 
+if (Test-Path "build/zefite_disk.img") {
+    $qemuArgs += @("-drive", "format=raw,file=build/zefite_disk.img,if=ide")
+}
+
 $process = Start-Process -FilePath $qemuPath -ArgumentList $qemuArgs -PassThru -NoNewWindow
 
 $elapsed = 0
