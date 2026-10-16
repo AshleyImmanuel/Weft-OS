@@ -56,6 +56,7 @@ typedef struct device_ops {
 /* Unified Device Descriptor */
 typedef struct device {
     device_id_t dev_id;
+    device_id_t parent_id; /* ID of parent bus/controller (DEVICE_ID_INVALID if root) */
     char name[DEVICE_NAME_MAX_LEN];
     device_class_t dev_class;
     device_status_t status;
@@ -73,6 +74,11 @@ int device_subsystem_init(void);
 /* Registration and Lookup */
 int device_register(device_t* dev);
 int device_unregister(device_t* dev);
+int device_set_status(device_t* dev, device_status_t new_status);
+
+/* Non-retaining Device Inspection */
+device_t* device_lookup_by_id(device_id_t dev_id);
+device_t* device_lookup_by_name(const char* name);
 
 /* Reference-Counted Acquisition and Release */
 device_t* device_acquire_by_id(device_id_t dev_id);

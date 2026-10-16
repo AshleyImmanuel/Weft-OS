@@ -1,4 +1,5 @@
 #include "zefite/device.h"
+#include "zefite/devmgr.h"
 #include "zefite/kstring.h"
 #include "zefite/sync.h"
 
@@ -14,6 +15,7 @@ int device_subsystem_init(void) {
     }
     g_next_device_id = 1;
     g_device_subsystem_initialized = true;
+    devmgr_init();
     return EOK;
 }
 
@@ -51,6 +53,14 @@ int device_register(device_t* dev) {
     }
 
     spinlock_acquire(&g_device_lock);
+
+    /* Verify device pointer is not already registered */
+    for (size_t i = 0; i < DEVICE_MAX_COUNT; i++) {
+        if (g_device_table[i] == dev) {
+            spinlock_release(&g_device_lock);
+            return -EALREADY;
+        }
+    }
 
     /* Verify uniqueness of canonical device name */
     for (size_t i = 0; i < DEVICE_MAX_COUNT; i++) {
@@ -96,6 +106,10 @@ int device_register(device_t* dev) {
         }
     }
 
+    /* Dispatch lifecycle events */
+    devmgr_dispatch_event(dev, DEV_EVENT_REGISTERED);
+    devmgr_dispatch_event(dev, DEV_EVENT_ONLINE);
+
     return EOK;
 }
 
@@ -140,7 +154,52 @@ int device_unregister(device_t* dev) {
         }
     }
 
+    /* Dispatch removal event to all registered listeners */
+    devmgr_dispatch_event(dev, DEV_EVENT_REMOVED);
+
     return EOK;
+}
+
+device_t* device_lookup_by_id(device_id_t dev_id) {
+    if (dev_id == DEVICE_ID_INVALID) {
+        return NULL;
+    }
+
+    spinlock_acquire(&g_device_lock);
+
+    for (size_t i = 0; i < DEVICE_MAX_COUNT; i++) {
+        device_t* dev = g_device_table[i];
+        if (dev && dev->dev_id == dev_id) {
+            spinlock_release(&g_device_lock);
+            return dev;
+        }
+    }
+
+    spinlock_release(&g_device_lock);
+    return NULL;
+}
+
+device_t* device_lookup_by_name(const char* name) {
+    if (!name || name[0] == '\0') {
+        return NULL;
+    }
+
+    spinlock_acquire(&g_device_lock);
+
+    for (size_t i = 0; i < DEVICE_MAX_COUNT; i++) {
+        device_t* dev = g_device_table[i];
+        if (dev && kstrcmp(dev->name, name) == 0) {
+            spinlock_release(&g_device_lock);
+            return dev;
+        }
+    }
+
+    spinlock_release(&g_device_lock);
+    return NULL;
+}
+
+int device_set_status(device_t* dev, device_status_t new_status) {
+    return devmgr_set_device_status(dev, new_status);
 }
 
 device_t* device_acquire_by_id(device_id_t dev_id) {

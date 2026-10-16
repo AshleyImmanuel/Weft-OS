@@ -66,6 +66,7 @@ set(ZEFITE_CORE_SOURCES
     kernel/core/timer.c
     kernel/core/panic.c
     kernel/core/device.c
+    kernel/core/devmgr.c
     kernel/core/bcache.c
     kernel/core/input.c
 )
@@ -398,6 +399,7 @@ add_test(NAME unit_tests_security_adversarial COMMAND unit_tests_security_advers
 add_executable(unit_tests_device
     tests/unit/test_device.c
     kernel/core/device.c
+    kernel/core/devmgr.c
     kernel/core/sync.c
     kernel/lib/kstring.c
 )
@@ -410,6 +412,7 @@ add_executable(unit_tests_vblk
     kernel/drivers/vblk.c
     kernel/drivers/ata.c
     kernel/core/device.c
+    kernel/core/devmgr.c
     kernel/core/sync.c
     kernel/lib/kstring.c
 )
@@ -422,6 +425,7 @@ add_executable(unit_tests_bcache
     kernel/core/bcache.c
     kernel/drivers/vblk.c
     kernel/core/device.c
+    kernel/core/devmgr.c
     kernel/core/sync.c
     kernel/lib/kstring.c
 )
@@ -443,6 +447,7 @@ add_executable(unit_tests_ext2_read
     kernel/core/bcache.c
     kernel/drivers/vblk.c
     kernel/core/device.c
+    kernel/core/devmgr.c
     kernel/core/sync.c
     kernel/lib/kstring.c
 )
@@ -456,6 +461,7 @@ add_executable(unit_tests_ext2_write
     kernel/core/bcache.c
     kernel/drivers/vblk.c
     kernel/core/device.c
+    kernel/core/devmgr.c
     kernel/core/sync.c
     kernel/lib/kstring.c
 )
@@ -495,12 +501,24 @@ add_executable(unit_tests_input
     kernel/core/input.c
     kernel/drivers/vinput.c
     kernel/core/device.c
+    kernel/core/devmgr.c
     kernel/core/sync.c
     kernel/lib/kstring.c
 )
 target_include_directories(unit_tests_input PRIVATE kernel/include)
 target_compile_definitions(unit_tests_input PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_input COMMAND unit_tests_input)
+
+add_executable(unit_tests_devmgr
+    tests/unit/test_devmgr.c
+    kernel/core/devmgr.c
+    kernel/core/device.c
+    kernel/core/sync.c
+    kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_devmgr PRIVATE kernel/include)
+target_compile_definitions(unit_tests_devmgr PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_devmgr COMMAND unit_tests_devmgr)
 
 
 
