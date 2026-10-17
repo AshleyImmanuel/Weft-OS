@@ -89,6 +89,7 @@ set(ZEFITE_MM_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/core/heap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/fault.c
     ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pressure.c
 )
 
 # Process lifecycle and multitasking scheduler subsystem

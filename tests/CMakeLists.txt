@@ -490,5 +490,22 @@ target_include_directories(unit_tests_replacement PRIVATE ${CMAKE_SOURCE_DIR}/ke
 target_compile_definitions(unit_tests_replacement PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_replacement COMMAND unit_tests_replacement)
 
+# ------------------------------------------------------------------------------
+# 8. Experimental Subsystem: Resource-Pressure & Phase Detection (Phase EXP03)
+# ------------------------------------------------------------------------------
+
+add_executable(unit_tests_pressure
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_pressure.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pressure.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/fault.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_pressure PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_pressure PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_pressure COMMAND unit_tests_pressure)
+
 
 
