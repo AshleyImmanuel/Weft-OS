@@ -476,4 +476,19 @@ target_include_directories(unit_tests_page_fault PRIVATE ${CMAKE_SOURCE_DIR}/ker
 target_compile_definitions(unit_tests_page_fault PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_page_fault COMMAND unit_tests_page_fault)
 
+# ------------------------------------------------------------------------------
+# 7. Experimental Subsystem: Page Replacement & Belady's OPT (Phase EXP02)
+# ------------------------------------------------------------------------------
+
+add_executable(unit_tests_replacement
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_replacement PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_replacement PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_replacement COMMAND unit_tests_replacement)
+
+
 
