@@ -2,6 +2,7 @@
 #include "zefite/arch/x86_64/cpu.h"
 #include "zefite/serial.h"
 #include "zefite/panic.h"
+#include "zefite/mm/fault.h"
 
 static const char *exception_messages[] = {
     "Division By Zero",
@@ -44,9 +45,14 @@ void exception_handler(struct interrupt_frame *frame) {
         msg = exception_messages[frame->int_no];
     }
 
-    /* On Page Fault (14), print CR2 containing the faulting address */
+    /* On Page Fault (14), attempt dispatch to registered recoverable fault handler */
     if (frame->int_no == 14) {
         uint64_t cr2 = read_cr2();
+        int rc = page_fault_dispatch(cr2, frame->err_code, frame);
+        if (rc == PAGE_FAULT_HANDLED) {
+            return;
+        }
+
         serial_puts("Faulting Virtual Address (CR2): ");
         serial_put_hex(cr2);
         serial_puts("\n");

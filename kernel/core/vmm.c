@@ -473,3 +473,148 @@ int vmm_destroy_user_pml4(page_table_t *pml4, bool free_user_frames) {
     spinlock_irqrestore(&vmm_lock, irq_flags);
     return VMM_OK;
 }
+
+static page_table_entry_t *vmm_get_pte_unlocked(page_table_t *pml4, uint64_t virt_addr) {
+    if (!pml4 || !vmm_is_canonical(virt_addr)) {
+        return NULL;
+    }
+
+    uint64_t pml4_idx = VMM_PML4_INDEX(virt_addr);
+    uint64_t pdpt_idx = VMM_PDPT_INDEX(virt_addr);
+    uint64_t pd_idx   = VMM_PD_INDEX(virt_addr);
+    uint64_t pt_idx   = VMM_PT_INDEX(virt_addr);
+
+    if (!(pml4[0][pml4_idx] & VMM_FLAG_PRESENT)) {
+        return NULL;
+    }
+    page_table_t *pdpt = (page_table_t *)vmm_phys_to_virt(pml4[0][pml4_idx] & VMM_FRAME_MASK);
+
+    if (!(pdpt[0][pdpt_idx] & VMM_FLAG_PRESENT)) {
+        return NULL;
+    }
+    page_table_t *pd = (page_table_t *)vmm_phys_to_virt(pdpt[0][pdpt_idx] & VMM_FRAME_MASK);
+
+    if (!(pd[0][pd_idx] & VMM_FLAG_PRESENT)) {
+        return NULL;
+    }
+    if (pd[0][pd_idx] & VMM_FLAG_HUGE) {
+        return &pd[0][pd_idx];
+    }
+
+    page_table_t *pt = (page_table_t *)vmm_phys_to_virt(pd[0][pd_idx] & VMM_FRAME_MASK);
+    if (!(pt[0][pt_idx] & VMM_FLAG_PRESENT)) {
+        return NULL;
+    }
+
+    return &pt[0][pt_idx];
+}
+
+int vmm_get_page_flags(const page_table_t *pml4, uint64_t virt_addr, uint64_t *out_flags) {
+    if (!pml4 || !out_flags) {
+        return VMM_ERR_NULL;
+    }
+    if (!vmm_is_canonical(virt_addr)) {
+        return VMM_ERR_NON_CANONICAL;
+    }
+
+    uint64_t irq_flags = spinlock_irqsave(&vmm_lock);
+    page_table_entry_t *pte = vmm_get_pte_unlocked((page_table_t *)pml4, virt_addr);
+    if (!pte) {
+        spinlock_irqrestore(&vmm_lock, irq_flags);
+        return VMM_ERR_NOT_MAPPED;
+    }
+
+    *out_flags = (*pte) & VMM_FLAGS_MASK;
+    spinlock_irqrestore(&vmm_lock, irq_flags);
+    return VMM_OK;
+}
+
+bool vmm_is_page_accessed(const page_table_t *pml4, uint64_t virt_addr) {
+    if (!pml4 || !vmm_is_canonical(virt_addr)) {
+        return false;
+    }
+
+    uint64_t irq_flags = spinlock_irqsave(&vmm_lock);
+    page_table_entry_t *pte = vmm_get_pte_unlocked((page_table_t *)pml4, virt_addr);
+    bool accessed = (pte && ((*pte) & VMM_FLAG_ACCESSED)) ? true : false;
+    spinlock_irqrestore(&vmm_lock, irq_flags);
+    return accessed;
+}
+
+int vmm_clear_page_accessed(page_table_t *pml4, uint64_t virt_addr) {
+    if (!pml4) {
+        return VMM_ERR_NULL;
+    }
+    if (!vmm_is_canonical(virt_addr)) {
+        return VMM_ERR_NON_CANONICAL;
+    }
+
+    uint64_t irq_flags = spinlock_irqsave(&vmm_lock);
+    page_table_entry_t *pte = vmm_get_pte_unlocked(pml4, virt_addr);
+    if (!pte) {
+        spinlock_irqrestore(&vmm_lock, irq_flags);
+        return VMM_ERR_NOT_MAPPED;
+    }
+
+    *pte &= ~VMM_FLAG_ACCESSED;
+    vmm_invlpg(virt_addr);
+    spinlock_irqrestore(&vmm_lock, irq_flags);
+    return VMM_OK;
+}
+
+bool vmm_is_page_dirty(const page_table_t *pml4, uint64_t virt_addr) {
+    if (!pml4 || !vmm_is_canonical(virt_addr)) {
+        return false;
+    }
+
+    uint64_t irq_flags = spinlock_irqsave(&vmm_lock);
+    page_table_entry_t *pte = vmm_get_pte_unlocked((page_table_t *)pml4, virt_addr);
+    bool dirty = (pte && ((*pte) & VMM_FLAG_DIRTY)) ? true : false;
+    spinlock_irqrestore(&vmm_lock, irq_flags);
+    return dirty;
+}
+
+int vmm_clear_page_dirty(page_table_t *pml4, uint64_t virt_addr) {
+    if (!pml4) {
+        return VMM_ERR_NULL;
+    }
+    if (!vmm_is_canonical(virt_addr)) {
+        return VMM_ERR_NON_CANONICAL;
+    }
+
+    uint64_t irq_flags = spinlock_irqsave(&vmm_lock);
+    page_table_entry_t *pte = vmm_get_pte_unlocked(pml4, virt_addr);
+    if (!pte) {
+        spinlock_irqrestore(&vmm_lock, irq_flags);
+        return VMM_ERR_NOT_MAPPED;
+    }
+
+    *pte &= ~VMM_FLAG_DIRTY;
+    vmm_invlpg(virt_addr);
+    spinlock_irqrestore(&vmm_lock, irq_flags);
+    return VMM_OK;
+}
+
+int vmm_set_page_flags_bits(page_table_t *pml4, uint64_t virt_addr, uint64_t set_mask, uint64_t clear_mask) {
+    if (!pml4) {
+        return VMM_ERR_NULL;
+    }
+    if (!vmm_is_canonical(virt_addr)) {
+        return VMM_ERR_NON_CANONICAL;
+    }
+
+    uint64_t irq_flags = spinlock_irqsave(&vmm_lock);
+    page_table_entry_t *pte = vmm_get_pte_unlocked(pml4, virt_addr);
+    if (!pte) {
+        spinlock_irqrestore(&vmm_lock, irq_flags);
+        return VMM_ERR_NOT_MAPPED;
+    }
+
+    uint64_t flags = (*pte) & VMM_FLAGS_MASK;
+    flags = (flags & ~clear_mask) | (set_mask & VMM_FLAGS_MASK) | VMM_FLAG_PRESENT;
+    *pte = ((*pte) & VMM_FRAME_MASK) | flags;
+    vmm_invlpg(virt_addr);
+    spinlock_irqrestore(&vmm_lock, irq_flags);
+    return VMM_OK;
+}
+

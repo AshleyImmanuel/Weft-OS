@@ -123,4 +123,12 @@ uint64_t vmm_get_kernel_pml4_phys(void);
 int vmm_switch_pml4(uint64_t pml4_phys);
 uint64_t vmm_get_active_pml4(void);
 
+/* Hardware Page Telemetry and Flag Manipulation (Research A/B) */
+int vmm_get_page_flags(const page_table_t *pml4, uint64_t virt_addr, uint64_t *out_flags);
+bool vmm_is_page_accessed(const page_table_t *pml4, uint64_t virt_addr);
+int vmm_clear_page_accessed(page_table_t *pml4, uint64_t virt_addr);
+bool vmm_is_page_dirty(const page_table_t *pml4, uint64_t virt_addr);
+int vmm_clear_page_dirty(page_table_t *pml4, uint64_t virt_addr);
+int vmm_set_page_flags_bits(page_table_t *pml4, uint64_t virt_addr, uint64_t set_mask, uint64_t clear_mask);
+
 #endif /* ZEFITE_MM_VMM_H */

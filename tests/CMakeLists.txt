@@ -459,3 +459,21 @@ target_include_directories(unit_tests_netdev PRIVATE ${CMAKE_SOURCE_DIR}/kernel/
 target_compile_definitions(unit_tests_netdev PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_netdev COMMAND unit_tests_netdev)
 
+# ------------------------------------------------------------------------------
+# 6. Experimental Subsystem: Hardware Telemetry and Page Faults (Phase EXP01)
+# ------------------------------------------------------------------------------
+
+add_executable(unit_tests_page_fault
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_page_fault.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/fault.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_page_fault PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_page_fault PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_page_fault COMMAND unit_tests_page_fault)
+
+
