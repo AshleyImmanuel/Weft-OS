@@ -17,7 +17,8 @@ typedef enum device_class {
     DEV_CLASS_CHAR    = 2,
     DEV_CLASS_NET     = 3,
     DEV_CLASS_INPUT   = 4,
-    DEV_CLASS_BUS     = 5
+    DEV_CLASS_BUS     = 5,
+    DEV_CLASS_DISPLAY = 6
 } device_class_t;
 
 /* Device Status Lifecycle */

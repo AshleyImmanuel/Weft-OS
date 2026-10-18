@@ -342,7 +342,7 @@ static bool stats_collector_iter(device_t* dev, void* ctx) {
         default: break;
     }
 
-    if (dev->dev_class <= DEV_CLASS_BUS) {
+    if (dev->dev_class <= DEV_CLASS_DISPLAY) {
         sc->stats->class_counts[dev->dev_class]++;
     }
 

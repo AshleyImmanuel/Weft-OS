@@ -28,6 +28,8 @@
 #include "zefite/net/net.h"
 #include "zefite/drivers/loopback.h"
 #include "zefite/drivers/virtio_net.h"
+#include "zefite/video/surface.h"
+#include "zefite/video/framebuffer.h"
 
 /* Modular Initialization Stages */
 
@@ -240,12 +242,29 @@ static void init_network(void) {
     kprintf("[NET] Network protocol stack and service daemon initialized\n");
 }
 
+static void init_display(struct zefite_boot_info *info) {
+    if (!info) {
+        return;
+    }
+    static fb_device_t default_fb0;
+    int rc = fb_device_init_from_bootinfo(&default_fb0, info);
+    if (rc == EOK) {
+        kprintf("[FB] Framebuffer device fb0 initialized (%ux%u, %u bpp)\n",
+                (unsigned int)default_fb0.frontbuffer.width,
+                (unsigned int)default_fb0.frontbuffer.height,
+                (unsigned int)default_fb0.frontbuffer.bpp);
+    } else {
+        kprintf("[FB] No framebuffer provided by bootloader or initialization failed: %d\n", rc);
+    }
+}
+
 void kernel_main(struct zefite_boot_info *info) {
     init_arch();
 
     if (init_memory(info) == 0) {
         if (init_tasks() == 0) {
             init_storage_and_devices();
+            init_display(info);
             init_network();
         }
     }

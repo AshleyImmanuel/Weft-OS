@@ -170,6 +170,9 @@
 #ifndef EOPNOTSUPP
 #define EOPNOTSUPP      95   /* Operation not supported on transport endpoint */
 #endif
+#ifndef ENOTSUP
+#define ENOTSUP         EOPNOTSUPP /* Operation not supported */
+#endif
 #ifndef EAFNOSUPPORT
 #define EAFNOSUPPORT    97   /* Address family not supported by protocol */
 #endif

@@ -30,7 +30,7 @@ int device_register(device_t* dev) {
     if (dev->name[0] == '\0') {
         return -EINVAL;
     }
-    if (dev->dev_class < DEV_CLASS_BLOCK || dev->dev_class > DEV_CLASS_BUS) {
+    if (dev->dev_class < DEV_CLASS_BLOCK || dev->dev_class > DEV_CLASS_DISPLAY) {
         return -EINVAL;
     }
 

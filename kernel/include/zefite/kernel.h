@@ -46,4 +46,8 @@
 #include "zefite/drivers/loopback.h"
 #include "zefite/drivers/virtio_net.h"
 
+/* Video & Display Subsystem */
+#include "zefite/video/surface.h"
+#include "zefite/video/framebuffer.h"
+
 #endif /* ZEFITE_KERNEL_H */

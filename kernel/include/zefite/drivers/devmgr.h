@@ -31,7 +31,7 @@ typedef struct devmgr_stats {
     size_t devices_offline;
     size_t devices_error;
     size_t devices_busy;
-    size_t class_counts[DEV_CLASS_BUS + 1];
+    size_t class_counts[DEV_CLASS_DISPLAY + 1];
     uint64_t events_dispatched;
 } devmgr_stats_t;
 

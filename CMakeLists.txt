@@ -152,6 +152,12 @@ set(ZEFITE_NET_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/net/net.c
 )
 
+# Video and graphics subsystem
+set(ZEFITE_VIDEO_SOURCES
+    ${CMAKE_SOURCE_DIR}/kernel/video/surface.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/framebuffer.c
+)
+
 # Composite kernel runtime bundle for process / syscall / integration tests
 set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_LIB_SOURCES}
@@ -163,6 +169,7 @@ set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_POLICY_SOURCES}
     ${ZEFITE_DEV_SOURCES}
     ${ZEFITE_NET_SOURCES}
+    ${ZEFITE_VIDEO_SOURCES}
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/virtio_net.c
