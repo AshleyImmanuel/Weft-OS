@@ -78,6 +78,7 @@ set(ZEFITE_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/core/devmgr.c
     ${CMAKE_SOURCE_DIR}/kernel/core/bcache.c
     ${CMAKE_SOURCE_DIR}/kernel/core/input.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/arbitration.c
 )
 
 # Memory management subsystem

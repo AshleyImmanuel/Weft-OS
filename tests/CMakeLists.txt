@@ -507,5 +507,19 @@ target_include_directories(unit_tests_pressure PRIVATE ${CMAKE_SOURCE_DIR}/kerne
 target_compile_definitions(unit_tests_pressure PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_pressure COMMAND unit_tests_pressure)
 
+# ------------------------------------------------------------------------------
+# 9. Experimental Subsystem: Cross-Subsystem Arbitration Bus (Phase EXP04)
+# ------------------------------------------------------------------------------
+
+add_executable(unit_tests_arbitration
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_arbitration.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/arbitration.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_arbitration PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_arbitration PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_arbitration COMMAND unit_tests_arbitration)
+
 
 
