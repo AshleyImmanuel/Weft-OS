@@ -126,6 +126,7 @@ set(ZEFITE_NET_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/net/ethernet.c
     ${CMAKE_SOURCE_DIR}/kernel/net/arp.c
     ${CMAKE_SOURCE_DIR}/kernel/net/ipv4.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/icmp.c
 )
 
 # Composite kernel runtime bundle for process / syscall / integration tests
