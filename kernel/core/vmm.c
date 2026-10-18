@@ -689,11 +689,12 @@ int vmm_demand_page_adaptive(page_table_t *pml4,
     return VMM_OK;
 }
 
-int vmm_demand_page_opt(page_table_t *pml4,
-                       uint64_t fault_addr,
-                       uint64_t flags,
-                       struct opt_state *opt_state,
-                       uint64_t *out_evicted_addr) {
+int vmm_demand_page_opt_rip(page_table_t *pml4,
+                           uint64_t fault_addr,
+                           uint64_t fault_rip,
+                           uint64_t flags,
+                           struct opt_state *opt_state,
+                           uint64_t *out_evicted_addr) {
     if (!pml4 || !opt_state) {
         return VMM_ERR_NULL;
     }
@@ -707,7 +708,7 @@ int vmm_demand_page_opt(page_table_t *pml4,
     }
 
     uint64_t evicted_page = OPT_INVALID_ADDR;
-    int rep_rc = opt_package_reference(opt_state, page_addr, (flags & VMM_FLAG_WRITABLE) != 0, &evicted_page);
+    int rep_rc = opt_package_reference_rip(opt_state, page_addr, fault_rip, (flags & VMM_FLAG_WRITABLE) != 0, &evicted_page);
     if (rep_rc < 0) {
         return -10;
     }
@@ -751,6 +752,14 @@ int vmm_demand_page_opt(page_table_t *pml4,
     }
 
     return VMM_OK;
+}
+
+int vmm_demand_page_opt(page_table_t *pml4,
+                       uint64_t fault_addr,
+                       uint64_t flags,
+                       struct opt_state *opt_state,
+                       uint64_t *out_evicted_addr) {
+    return vmm_demand_page_opt_rip(pml4, fault_addr, 0, flags, opt_state, out_evicted_addr);
 }
 
 

@@ -1,6 +1,10 @@
 #include "zefite/mm/opt_package.h"
 #include "zefite/kstring.h"
 
+static inline size_t rip_hash(uint64_t rip) {
+    return (size_t)((rip ^ (rip >> 6) ^ (rip >> 12)) % OPT_RIP_TABLE_SIZE);
+}
+
 int opt_package_init(opt_state_t *state, size_t capacity) {
     if (!state || capacity == 0 || capacity > OPT_MAX_CAPACITY) {
         return -1;
@@ -44,13 +48,77 @@ int opt_package_enable_predictive_horizon(opt_state_t *state, size_t horizon_dep
     return 0;
 }
 
+int opt_package_register_affine_domain(opt_state_t *state, uint64_t base_addr, int64_t stride_bytes, uint64_t total_iters, uint32_t period) {
+    if (!state || total_iters == 0) {
+        return -1;
+    }
+
+    uint64_t flags = spinlock_irqsave(&state->lock);
+    state->mode = OPT_MODE_AFFINE_SOLVER;
+    state->affine_domain.base_page = base_addr & ~(4095ULL);
+    int64_t stride_pages = stride_bytes / 4096;
+    if (stride_pages == 0) {
+        stride_pages = (stride_bytes >= 0) ? 1 : -1;
+    }
+    state->affine_domain.stride_pages = stride_pages;
+    state->affine_domain.total_iters = total_iters;
+    state->affine_domain.current_iter = 0;
+    state->affine_domain.period = period;
+    state->affine_domain.active = true;
+    spinlock_irqrestore(&state->lock, flags);
+    return 0;
+}
+
+int opt_package_enable_rip_learner(opt_state_t *state) {
+    if (!state) {
+        return -1;
+    }
+
+    uint64_t flags = spinlock_irqsave(&state->lock);
+    state->mode = OPT_MODE_RIP_LEARNER;
+    for (size_t i = 0; i < OPT_RIP_TABLE_SIZE; i++) {
+        state->rip_table[i].rip_tag = 0;
+        state->rip_table[i].counter = 2; /* Speculative streaming / non-reuse until proven */
+        state->rip_table[i].valid = 0;
+    }
+    spinlock_irqrestore(&state->lock, flags);
+    return 0;
+}
+
+int opt_package_enable_hybrid(opt_state_t *state, uint64_t base_addr, int64_t stride_bytes, uint64_t total_iters, uint32_t period) {
+    if (!state || total_iters == 0) {
+        return -1;
+    }
+
+    uint64_t flags = spinlock_irqsave(&state->lock);
+    state->mode = OPT_MODE_HYBRID;
+    state->affine_domain.base_page = base_addr & ~(4095ULL);
+    int64_t stride_pages = stride_bytes / 4096;
+    if (stride_pages == 0) {
+        stride_pages = (stride_bytes >= 0) ? 1 : -1;
+    }
+    state->affine_domain.stride_pages = stride_pages;
+    state->affine_domain.total_iters = total_iters;
+    state->affine_domain.current_iter = 0;
+    state->affine_domain.period = period;
+    state->affine_domain.active = true;
+
+    for (size_t i = 0; i < OPT_RIP_TABLE_SIZE; i++) {
+        state->rip_table[i].rip_tag = 0;
+        state->rip_table[i].counter = 2;
+        state->rip_table[i].valid = 0;
+    }
+    spinlock_irqrestore(&state->lock, flags);
+    return 0;
+}
+
 static size_t select_victim_trace_guided(opt_state_t *state, bool *out_is_infinite) {
     size_t victim_idx = 0;
     size_t furthest_distance = 0;
     *out_is_infinite = false;
 
     if (!state->trace || state->current_step >= state->trace_len) {
-        return state->count - 1; /* Fallback to LRU tail */
+        return state->count - 1; /* Fallback to tail */
     }
 
     for (size_t f = 0; f < state->count; f++) {
@@ -65,7 +133,6 @@ static size_t select_victim_trace_guided(opt_state_t *state, bool *out_is_infini
         }
 
         if (next_use == (size_t)-1) {
-            /* Page is never referenced again in the trace: ideal victim */
             *out_is_infinite = true;
             return f;
         }
@@ -92,15 +159,11 @@ static size_t select_victim_predictive(opt_state_t *state, uint64_t current_page
     }
 
     mem_pattern_type_t pattern = pattern_tracker_get_pattern(&state->tracker);
-    uint64_t prefetch_page = 0;
-    pattern_tracker_get_action(&state->tracker, &prefetch_page);
-
     int64_t stride = state->tracker.detected_stride;
     if (stride == 0) {
         stride = 1;
     }
 
-    /* Build projected future horizon */
     if (pattern == MEM_PATTERN_SEQUENTIAL || pattern == MEM_PATTERN_STRIDED) {
         uint64_t curr = current_page >> 12;
         for (size_t i = 0; i < depth; i++) {
@@ -108,7 +171,6 @@ static size_t select_victim_predictive(opt_state_t *state, uint64_t current_page
             projected_horizon[i] = curr << 12;
         }
     } else if (pattern == MEM_PATTERN_CYCLIC && state->tracker.detected_period > 0) {
-        /* Repeat cyclic sequence into future */
         uint32_t period = state->tracker.detected_period;
         for (size_t i = 0; i < depth; i++) {
             size_t hist_offset = (i % period);
@@ -121,11 +183,9 @@ static size_t select_victim_predictive(opt_state_t *state, uint64_t current_page
             projected_horizon[i] = state->tracker.window[slot].virt_page << 12;
         }
     } else {
-        /* Unknown or random: default LRU */
         return state->count - 1;
     }
 
-    /* Run Belady selection over the projected future horizon */
     for (size_t f = 0; f < state->count; f++) {
         uint64_t candidate_page = state->entries[f].virt_addr;
         size_t next_use = (size_t)-1;
@@ -151,7 +211,117 @@ static size_t select_victim_predictive(opt_state_t *state, uint64_t current_page
     return victim_idx;
 }
 
-int opt_package_reference(opt_state_t *state, uint64_t virt_addr, bool is_write, uint64_t *out_evicted) {
+static size_t calculate_affine_distance(const opt_affine_domain_t *dom, uint64_t page) {
+    if (!dom->active || dom->current_iter >= dom->total_iters) {
+        return (size_t)-1;
+    }
+
+    int64_t diff = (int64_t)(page >> 12) - (int64_t)(dom->base_page >> 12);
+    if (dom->stride_pages == 0) {
+        return (diff == 0) ? 1 : (size_t)-1;
+    }
+
+    if (diff % dom->stride_pages != 0) {
+        return (size_t)-1;
+    }
+
+    int64_t iter = diff / dom->stride_pages;
+    if (dom->period > 0) {
+        /* Cyclic/nested loop: pages recur every period iterations */
+        if (iter < 0 || iter >= (int64_t)dom->period) {
+            return (size_t)-1;
+        }
+        int64_t cur_phase = (int64_t)(dom->current_iter % dom->period);
+        if (iter > cur_phase) {
+            return (size_t)(iter - cur_phase);
+        } else {
+            return (size_t)((int64_t)dom->period - cur_phase + iter);
+        }
+    } else {
+        /* Single-pass linear domain */
+        if (iter <= (int64_t)dom->current_iter || iter >= (int64_t)dom->total_iters) {
+            return (size_t)-1;
+        }
+        return (size_t)(iter - (int64_t)dom->current_iter);
+    }
+}
+
+static size_t select_victim_affine(opt_state_t *state, bool *out_is_infinite) {
+    size_t victim_idx = 0;
+    size_t furthest_distance = 0;
+    *out_is_infinite = false;
+
+    for (size_t f = 0; f < state->count; f++) {
+        uint64_t page = state->entries[f].virt_addr;
+        size_t dist = calculate_affine_distance(&state->affine_domain, page);
+
+        if (dist == (size_t)-1) {
+            *out_is_infinite = true;
+            return f;
+        }
+
+        if (dist > furthest_distance) {
+            furthest_distance = dist;
+            victim_idx = f;
+        }
+    }
+
+    return victim_idx;
+}
+
+static size_t select_victim_rip_learner(opt_state_t *state, bool *out_is_infinite) {
+    size_t victim_idx = 0;
+    uint8_t min_counter = 8;
+    *out_is_infinite = false;
+
+    for (size_t f = 0; f < state->count; f++) {
+        uint64_t rip = state->entries[f].faulting_rip;
+        uint8_t c = 4;
+        if (rip != 0) {
+            size_t idx = rip_hash(rip);
+            if (state->rip_table[idx].valid && state->rip_table[idx].rip_tag == rip) {
+                c = state->rip_table[idx].counter;
+            }
+        }
+        if (c < min_counter) {
+            min_counter = c;
+            victim_idx = f;
+        }
+    }
+
+    if (min_counter <= 3) {
+        *out_is_infinite = true;
+    }
+
+    return victim_idx;
+}
+
+static size_t select_victim_hybrid(opt_state_t *state, bool *out_is_infinite) {
+    /* 1. Try Affine Loop Solver first */
+    if (state->affine_domain.active) {
+        size_t aff_victim = select_victim_affine(state, out_is_infinite);
+        if (*out_is_infinite) {
+            state->affine_optimal_evictions++;
+            return aff_victim;
+        }
+    }
+
+    /* 2. Try RIP Learner */
+    size_t rip_victim = select_victim_rip_learner(state, out_is_infinite);
+    if (*out_is_infinite) {
+        state->rip_guided_evictions++;
+        return rip_victim;
+    }
+
+    /* 3. Fallback to Affine furthest distance */
+    if (state->affine_domain.active) {
+        return select_victim_affine(state, out_is_infinite);
+    }
+
+    return state->count - 1;
+}
+
+int opt_package_reference_rip(opt_state_t *state, uint64_t virt_addr, uint64_t rip, bool is_write, uint64_t *out_evicted) {
     if (!state || state->capacity == 0) {
         return -1;
     }
@@ -177,7 +347,24 @@ int opt_package_reference(opt_state_t *state, uint64_t virt_addr, bool is_write,
             if (is_write) {
                 state->entries[i].dirty = 1;
             }
+
+            /* Reward RIP for cache hit */
+            if (state->entries[i].faulting_rip != 0) {
+                size_t h = rip_hash(state->entries[i].faulting_rip);
+                if (state->rip_table[h].valid && state->rip_table[h].rip_tag == state->entries[i].faulting_rip) {
+                    if (state->rip_table[h].counter < 7) {
+                        state->rip_table[h].counter += 2;
+                        if (state->rip_table[h].counter > 7) {
+                            state->rip_table[h].counter = 7;
+                        }
+                    }
+                }
+            }
+
             state->current_step++;
+            if (state->affine_domain.active) {
+                state->affine_domain.current_iter++;
+            }
             spinlock_irqrestore(&state->lock, flags);
             return 0; /* Cache Hit */
         }
@@ -190,9 +377,23 @@ int opt_package_reference(opt_state_t *state, uint64_t virt_addr, bool is_write,
         /* Cold insertion without eviction */
         size_t idx = state->count++;
         state->entries[idx].virt_addr = virt_addr;
+        state->entries[idx].faulting_rip = rip;
         state->entries[idx].accessed = 1;
         state->entries[idx].dirty = is_write ? 1 : 0;
+
+        if (rip != 0) {
+            size_t h = rip_hash(rip);
+            if (!state->rip_table[h].valid || state->rip_table[h].rip_tag != rip) {
+                state->rip_table[h].rip_tag = rip;
+                state->rip_table[h].counter = 2;
+                state->rip_table[h].valid = 1;
+            }
+        }
+
         state->current_step++;
+        if (state->affine_domain.active) {
+            state->affine_domain.current_iter++;
+        }
         spinlock_irqrestore(&state->lock, flags);
         return 1; /* Fault without eviction */
     }
@@ -201,16 +402,52 @@ int opt_package_reference(opt_state_t *state, uint64_t virt_addr, bool is_write,
     bool is_infinite = false;
     size_t victim_idx;
 
-    if (state->mode == OPT_MODE_TRACE_GUIDED) {
+    switch (state->mode) {
+    case OPT_MODE_TRACE_GUIDED:
         victim_idx = select_victim_trace_guided(state, &is_infinite);
-    } else {
+        break;
+    case OPT_MODE_PREDICTIVE_HORIZON:
         victim_idx = select_victim_predictive(state, virt_addr, &is_infinite);
+        break;
+    case OPT_MODE_AFFINE_SOLVER:
+        victim_idx = select_victim_affine(state, &is_infinite);
+        state->affine_optimal_evictions++;
+        break;
+    case OPT_MODE_RIP_LEARNER:
+        victim_idx = select_victim_rip_learner(state, &is_infinite);
+        state->rip_guided_evictions++;
+        break;
+    case OPT_MODE_HYBRID:
+    default:
+        victim_idx = select_victim_hybrid(state, &is_infinite);
+        break;
+    }
+
+    /* Penalize victim RIP if evicted without sufficient reuses */
+    uint64_t v_rip = state->entries[victim_idx].faulting_rip;
+    if (v_rip != 0) {
+        size_t vh = rip_hash(v_rip);
+        if (state->rip_table[vh].valid && state->rip_table[vh].rip_tag == v_rip) {
+            if (state->rip_table[vh].counter > 0) {
+                state->rip_table[vh].counter--;
+            }
+        }
     }
 
     uint64_t victim_addr = state->entries[victim_idx].virt_addr;
     state->entries[victim_idx].virt_addr = virt_addr;
+    state->entries[victim_idx].faulting_rip = rip;
     state->entries[victim_idx].accessed = 1;
     state->entries[victim_idx].dirty = is_write ? 1 : 0;
+
+    if (rip != 0) {
+        size_t h = rip_hash(rip);
+        if (!state->rip_table[h].valid || state->rip_table[h].rip_tag != rip) {
+            state->rip_table[h].rip_tag = rip;
+            state->rip_table[h].counter = 2;
+            state->rip_table[h].valid = 1;
+        }
+    }
 
     state->stats.evictions++;
     state->optimal_evictions++;
@@ -223,8 +460,15 @@ int opt_package_reference(opt_state_t *state, uint64_t virt_addr, bool is_write,
     }
 
     state->current_step++;
+    if (state->affine_domain.active) {
+        state->affine_domain.current_iter++;
+    }
     spinlock_irqrestore(&state->lock, flags);
     return 2; /* Fault with eviction */
+}
+
+int opt_package_reference(opt_state_t *state, uint64_t virt_addr, bool is_write, uint64_t *out_evicted) {
+    return opt_package_reference_rip(state, virt_addr, 0, is_write, out_evicted);
 }
 
 void opt_package_get_stats(const opt_state_t *state, page_replacement_stats_t *out_stats) {
@@ -242,19 +486,15 @@ void opt_package_reset(opt_state_t *state) {
         return;
     }
     uint64_t flags = spinlock_irqsave(&state->lock);
-    size_t cap = state->capacity;
-    const uint64_t *tr = state->trace;
-    size_t tr_len = state->trace_len;
-    opt_mode_t m = state->mode;
-    size_t h_depth = state->horizon_depth;
-
-    kmemset(state, 0, sizeof(opt_state_t));
-    state->capacity = cap;
-    state->trace = tr;
-    state->trace_len = tr_len;
-    state->mode = m;
-    state->horizon_depth = h_depth;
-    pattern_tracker_init(&state->tracker);
-    spinlock_init(&state->lock);
+    state->count = 0;
+    state->current_step = 0;
+    state->simulated_time = 0;
+    kmemset(state->entries, 0, sizeof(state->entries));
+    kmemset(&state->stats, 0, sizeof(state->stats));
+    state->optimal_evictions = 0;
+    state->infinite_distance_evictions = 0;
+    state->affine_optimal_evictions = 0;
+    state->rip_guided_evictions = 0;
+    state->affine_domain.active = false;
     spinlock_irqrestore(&state->lock, flags);
 }
