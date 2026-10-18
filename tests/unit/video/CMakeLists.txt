@@ -30,3 +30,20 @@ add_executable(unit_tests_damage
 target_include_directories(unit_tests_damage PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_damage PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_damage COMMAND unit_tests_damage)
+
+add_executable(unit_tests_font
+    test_font.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/font.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/surface.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/framebuffer.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/damage.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/bootinfo.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/heap.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_font PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_font PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_font COMMAND unit_tests_font)

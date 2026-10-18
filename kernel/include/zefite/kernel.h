@@ -50,5 +50,6 @@
 #include "zefite/video/surface.h"
 #include "zefite/video/framebuffer.h"
 #include "zefite/video/damage.h"
+#include "zefite/video/font.h"
 
 #endif /* ZEFITE_KERNEL_H */
