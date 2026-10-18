@@ -20,5 +20,8 @@ int net_subsystem_init(void) {
     /* 6. Initialize Transmission Control Protocol Engine and TCB Table */
     tcp_init();
 
+    /* 7. Initialize Unified Socket Subsystem */
+    socket_subsystem_init();
+
     return EOK;
 }

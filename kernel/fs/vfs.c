@@ -472,6 +472,41 @@ static void split_vfs_path(const char* path, char* parent, char* filename) {
     }
 }
 
+int vfs_file_alloc(vfs_node_t* node, uint32_t flags, vfs_file_t** out_file) {
+    if (!node || !out_file) {
+        return -EINVAL;
+    }
+
+    spinlock_acquire(&g_vfs_lock);
+    int slot = -1;
+    for (size_t i = 0; i < VFS_MAX_OPEN_FILES; i++) {
+        if (!g_file_table[i].is_open) {
+            slot = (int)i;
+            break;
+        }
+    }
+
+    if (slot == -1) {
+        spinlock_release(&g_vfs_lock);
+        return -ENFILE;
+    }
+
+    vfs_file_t* file = &g_file_table[slot];
+    file->node = node;
+    file->flags = flags;
+    file->offset = 0;
+    file->refcount = 1;
+    file->is_open = true;
+
+    if (flags & VFS_O_APPEND) {
+        file->offset = node->size;
+    }
+
+    spinlock_release(&g_vfs_lock);
+    *out_file = file;
+    return EOK;
+}
+
 int vfs_open(const char* path, uint32_t flags, uint16_t mode, vfs_file_t** out_file) {
     if (!path || !out_file || path[0] != '/') {
         return -EINVAL;
@@ -521,34 +556,13 @@ int vfs_open(const char* path, uint32_t flags, uint16_t mode, vfs_file_t** out_f
         return -EROFS;
     }
 
-    /* Allocate open file slot */
-    spinlock_acquire(&g_vfs_lock);
-    int slot = -1;
-    for (size_t i = 0; i < VFS_MAX_OPEN_FILES; i++) {
-        if (!g_file_table[i].is_open) {
-            slot = (int)i;
-            break;
-        }
-    }
-
-    if (slot == -1) {
-        spinlock_release(&g_vfs_lock);
+    vfs_file_t* file = NULL;
+    err = vfs_file_alloc(node, flags, &file);
+    if (err != EOK) {
         vfs_node_release(node);
-        return -ENFILE;
+        return err;
     }
 
-    vfs_file_t* file = &g_file_table[slot];
-    file->node = node;
-    file->flags = flags;
-    file->offset = 0;
-    file->refcount = 1;
-    file->is_open = true;
-
-    if (flags & VFS_O_APPEND) {
-        file->offset = node->size;
-    }
-
-    spinlock_release(&g_vfs_lock);
 
     if (node->ops && node->ops->open) {
         err = node->ops->open(node, flags);

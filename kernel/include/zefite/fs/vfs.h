@@ -30,6 +30,7 @@
 #define VFS_NODE_DIR        2
 #define VFS_NODE_DEV        3
 #define VFS_NODE_SYMLINK    4
+#define VFS_NODE_SOCKET     5
 
 /* Mount Flags */
 #define VFS_MNT_RDONLY      0x0001
@@ -136,5 +137,6 @@ vfs_node_t* vfs_node_alloc(void);
 void vfs_node_ref(vfs_node_t* node);
 void vfs_node_release(vfs_node_t* node);
 int vfs_resolve_node(const char* path, vfs_node_t** out_node);
+int vfs_file_alloc(vfs_node_t* node, uint32_t flags, vfs_file_t** out_file);
 
 #endif /* ZEFITE_FS_VFS_H */

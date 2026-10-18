@@ -13,6 +13,7 @@
 #include "zefite/service.h"
 #include "zefite/serial.h"
 #include "zefite/kstring.h"
+#include "zefite/socket.h"
 
 static int64_t sys_version_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                                   uint64_t a3, uint64_t a4, uint64_t a5) {
@@ -292,6 +293,29 @@ static int64_t sys_write_handler(uint64_t a0, uint64_t a1, uint64_t a2,
             total_written += written_now;
         }
         return (int64_t)total_written;
+    } else if (cap.type == CAP_TYPE_SOCKET) {
+        zefite_socket_t *sock = (zefite_socket_t *)cap.object;
+        char buf[SYS_WRITE_CHUNK_SIZE];
+        size_t total_written = 0;
+        while (total_written < count) {
+            size_t to_copy = count - total_written;
+            if (to_copy > sizeof(buf)) {
+                to_copy = sizeof(buf);
+            }
+            if (copy_from_user(buf, (const void *)(uptr + total_written), to_copy) != 0) {
+                return (total_written > 0) ? (int64_t)total_written : -EFAULT;
+            }
+            size_t written_now = 0;
+            int w_rc = socket_send(sock, buf, to_copy, 0, &written_now);
+            if (w_rc != 0) {
+                return (total_written > 0) ? (int64_t)total_written : (int64_t)w_rc;
+            }
+            if (written_now == 0) {
+                break;
+            }
+            total_written += written_now;
+        }
+        return (int64_t)total_written;
     }
 
     return -EINVAL;
@@ -347,6 +371,29 @@ static int64_t sys_read_handler(uint64_t a0, uint64_t a1, uint64_t a2,
             }
             size_t read_now = 0;
             int r_rc = vfs_read(file, buf, to_read, &read_now);
+            if (r_rc != 0) {
+                return (total_read > 0) ? (int64_t)total_read : (int64_t)r_rc;
+            }
+            if (read_now == 0) {
+                break;
+            }
+            if (copy_to_user((void *)(uptr + total_read), buf, read_now) != 0) {
+                return (total_read > 0) ? (int64_t)total_read : -EFAULT;
+            }
+            total_read += read_now;
+        }
+        return (int64_t)total_read;
+    } else if (cap.type == CAP_TYPE_SOCKET) {
+        zefite_socket_t *sock = (zefite_socket_t *)cap.object;
+        char buf[SYS_WRITE_CHUNK_SIZE];
+        size_t total_read = 0;
+        while (total_read < count) {
+            size_t to_read = count - total_read;
+            if (to_read > sizeof(buf)) {
+                to_read = sizeof(buf);
+            }
+            size_t read_now = 0;
+            int r_rc = socket_recv(sock, buf, to_read, 0, &read_now);
             if (r_rc != 0) {
                 return (total_read > 0) ? (int64_t)total_read : (int64_t)r_rc;
             }
@@ -695,6 +742,444 @@ static int64_t sys_sysinfo_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     return 0;
 }
 
+static int64_t sys_socket_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                 uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    handle_t h = -1;
+    int rc = socket_create_handle((int)a0, (int)a1, (int)a2, &h);
+    if (rc != 0) {
+        return (int64_t)rc;
+    }
+    return (int64_t)h;
+}
+
+static int64_t sys_bind_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                               uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    handle_t h = (handle_t)a0;
+    virt_addr_t uaddr = (virt_addr_t)a1;
+    socklen_t addrlen = (socklen_t)a2;
+
+    if (addrlen < sizeof(struct sockaddr_in) || addrlen > 128) {
+        return -EINVAL;
+    }
+
+    zefite_socket_t *sock = socket_from_handle(h);
+    if (!sock) {
+        return -ENOTSOCK;
+    }
+
+    int val = validate_user_ptr((const void *)uaddr, addrlen, UACCESS_READ);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+
+    struct sockaddr_in kaddr;
+    if (copy_from_user(&kaddr, (const void *)uaddr, sizeof(kaddr)) != 0) {
+        return -EFAULT;
+    }
+
+    return (int64_t)socket_bind(sock, (const struct sockaddr *)&kaddr, addrlen);
+}
+
+static int64_t sys_connect_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                  uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    handle_t h = (handle_t)a0;
+    virt_addr_t uaddr = (virt_addr_t)a1;
+    socklen_t addrlen = (socklen_t)a2;
+
+    if (addrlen < sizeof(struct sockaddr_in) || addrlen > 128) {
+        return -EINVAL;
+    }
+
+    zefite_socket_t *sock = socket_from_handle(h);
+    if (!sock) {
+        return -ENOTSOCK;
+    }
+
+    int val = validate_user_ptr((const void *)uaddr, addrlen, UACCESS_READ);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+
+    struct sockaddr_in kaddr;
+    if (copy_from_user(&kaddr, (const void *)uaddr, sizeof(kaddr)) != 0) {
+        return -EFAULT;
+    }
+
+    return (int64_t)socket_connect(sock, (const struct sockaddr *)&kaddr, addrlen);
+}
+
+static int64_t sys_listen_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                 uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    handle_t h = (handle_t)a0;
+    int backlog = (int)a1;
+
+    zefite_socket_t *sock = socket_from_handle(h);
+    if (!sock) {
+        return -ENOTSOCK;
+    }
+
+    return (int64_t)socket_listen(sock, backlog);
+}
+
+static int64_t sys_accept_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                 uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    handle_t h = (handle_t)a0;
+    virt_addr_t ucli_addr = (virt_addr_t)a1;
+    virt_addr_t uaddrlen = (virt_addr_t)a2;
+
+    zefite_socket_t *sock = socket_from_handle(h);
+    if (!sock) {
+        return -ENOTSOCK;
+    }
+
+    socklen_t kaddrlen = sizeof(struct sockaddr_in);
+    if (uaddrlen != 0) {
+        int val = validate_user_ptr((void *)uaddrlen, sizeof(socklen_t), UACCESS_READ | UACCESS_WRITE);
+        if (val != 0) {
+            return (int64_t)val;
+        }
+        if (copy_from_user(&kaddrlen, (const void *)uaddrlen, sizeof(socklen_t)) != 0) {
+            return -EFAULT;
+        }
+    }
+
+    if (ucli_addr != 0) {
+        int val = validate_user_ptr((void *)ucli_addr, kaddrlen, UACCESS_WRITE);
+        if (val != 0) {
+            return (int64_t)val;
+        }
+    }
+
+    struct sockaddr_in kcli_addr;
+    kmemset(&kcli_addr, 0, sizeof(kcli_addr));
+    zefite_socket_t *client_sock = NULL;
+    int rc = socket_accept(sock, (struct sockaddr *)&kcli_addr, &kaddrlen, &client_sock);
+    if (rc != 0) {
+        return (int64_t)rc;
+    }
+
+    process_t *proc = process_get_current();
+    handle_t client_h = -1;
+    if (proc != NULL) {
+        capability_t cap;
+        cap.type = CAP_TYPE_SOCKET;
+        cap.rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER | CAP_RIGHT_INSPECT;
+        cap.object = client_sock;
+        client_h = handle_allocate(&proc->handles, cap);
+        if (client_h < 0) {
+            socket_close(client_sock);
+            return (int64_t)client_h;
+        }
+    } else {
+        client_h = (handle_t)client_sock->id;
+    }
+
+    if (ucli_addr != 0 && copy_to_user((void *)ucli_addr, &kcli_addr, sizeof(kcli_addr)) != 0) {
+        return -EFAULT;
+    }
+    if (uaddrlen != 0 && copy_to_user((void *)uaddrlen, &kaddrlen, sizeof(kaddrlen)) != 0) {
+        return -EFAULT;
+    }
+
+    return (int64_t)client_h;
+}
+
+static int64_t sys_sendto_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                 uint64_t a3, uint64_t a4, uint64_t a5) {
+    handle_t h = (handle_t)a0;
+    virt_addr_t ubuf = (virt_addr_t)a1;
+    size_t len = (size_t)a2;
+    int flags = (int)a3;
+    virt_addr_t udest_addr = (virt_addr_t)a4;
+    socklen_t addrlen = (socklen_t)a5;
+
+    if (len > 0) {
+        int val = validate_user_ptr((const void *)ubuf, len, UACCESS_READ);
+        if (val != 0) {
+            return (int64_t)val;
+        }
+    }
+
+    process_t *proc = process_get_current();
+    capability_t cap;
+    zefite_socket_t *sock = NULL;
+    if (proc != NULL) {
+        int rc = handle_lookup(&proc->handles, h, CAP_RIGHT_WRITE, &cap);
+        if (rc != 0) {
+            return (int64_t)rc;
+        }
+        if (cap.type != CAP_TYPE_SOCKET || cap.object == NULL) {
+            return -ENOTSOCK;
+        }
+        sock = (zefite_socket_t *)cap.object;
+    } else {
+        sock = socket_from_handle(h);
+        if (!sock) return -ENOTSOCK;
+    }
+
+    struct sockaddr_in kdest;
+    const struct sockaddr *dest_ptr = NULL;
+    if (udest_addr != 0) {
+        if (addrlen < sizeof(struct sockaddr_in)) {
+            return -EINVAL;
+        }
+        int val = validate_user_ptr((const void *)udest_addr, addrlen, UACCESS_READ);
+        if (val != 0) {
+            return (int64_t)val;
+        }
+        if (copy_from_user(&kdest, (const void *)udest_addr, sizeof(kdest)) != 0) {
+            return -EFAULT;
+        }
+        dest_ptr = (const struct sockaddr *)&kdest;
+    }
+
+    char kbuf[SYS_WRITE_CHUNK_SIZE];
+    size_t total_sent = 0;
+    while (total_sent < len || (len == 0 && total_sent == 0)) {
+        size_t to_send = len - total_sent;
+        if (to_send > sizeof(kbuf)) {
+            to_send = sizeof(kbuf);
+        }
+        if (to_send > 0 && copy_from_user(kbuf, (const void *)(ubuf + total_sent), to_send) != 0) {
+            return (total_sent > 0) ? (int64_t)total_sent : -EFAULT;
+        }
+        size_t sent_now = 0;
+        int rc = socket_sendto(sock, kbuf, to_send, flags, dest_ptr, addrlen, &sent_now);
+        if (rc != 0) {
+            return (total_sent > 0) ? (int64_t)total_sent : (int64_t)rc;
+        }
+        total_sent += sent_now;
+        if (len == 0 || sent_now == 0) {
+            break;
+        }
+    }
+    return (int64_t)total_sent;
+}
+
+static int64_t sys_recvfrom_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                   uint64_t a3, uint64_t a4, uint64_t a5) {
+    handle_t h = (handle_t)a0;
+    virt_addr_t ubuf = (virt_addr_t)a1;
+    size_t len = (size_t)a2;
+    int flags = (int)a3;
+    virt_addr_t usrc_addr = (virt_addr_t)a4;
+    virt_addr_t uaddrlen = (virt_addr_t)a5;
+
+    if (len > 0) {
+        int val = validate_user_ptr((void *)ubuf, len, UACCESS_WRITE);
+        if (val != 0) {
+            return (int64_t)val;
+        }
+    }
+
+    process_t *proc = process_get_current();
+    capability_t cap;
+    zefite_socket_t *sock = NULL;
+    if (proc != NULL) {
+        int rc = handle_lookup(&proc->handles, h, CAP_RIGHT_READ, &cap);
+        if (rc != 0) {
+            return (int64_t)rc;
+        }
+        if (cap.type != CAP_TYPE_SOCKET || cap.object == NULL) {
+            return -ENOTSOCK;
+        }
+        sock = (zefite_socket_t *)cap.object;
+    } else {
+        sock = socket_from_handle(h);
+        if (!sock) return -ENOTSOCK;
+    }
+
+    socklen_t kaddrlen = sizeof(struct sockaddr_in);
+    if (uaddrlen != 0) {
+        int val = validate_user_ptr((void *)uaddrlen, sizeof(socklen_t), UACCESS_READ | UACCESS_WRITE);
+        if (val != 0) {
+            return (int64_t)val;
+        }
+        if (copy_from_user(&kaddrlen, (const void *)uaddrlen, sizeof(socklen_t)) != 0) {
+            return -EFAULT;
+        }
+    }
+
+    if (usrc_addr != 0) {
+        int val = validate_user_ptr((void *)usrc_addr, kaddrlen, UACCESS_WRITE);
+        if (val != 0) {
+            return (int64_t)val;
+        }
+    }
+
+    char kbuf[SYS_WRITE_CHUNK_SIZE];
+    size_t to_recv = (len < sizeof(kbuf)) ? len : sizeof(kbuf);
+    size_t recvd = 0;
+    struct sockaddr_in ksrc;
+    kmemset(&ksrc, 0, sizeof(ksrc));
+
+    int rc = socket_recvfrom(sock, kbuf, to_recv, flags, (struct sockaddr *)&ksrc, &kaddrlen, &recvd);
+    if (rc != 0) {
+        return (int64_t)rc;
+    }
+
+    if (recvd > 0 && copy_to_user((void *)ubuf, kbuf, recvd) != 0) {
+        return -EFAULT;
+    }
+
+    if (usrc_addr != 0 && copy_to_user((void *)usrc_addr, &ksrc, sizeof(ksrc)) != 0) {
+        return -EFAULT;
+    }
+    if (uaddrlen != 0 && copy_to_user((void *)uaddrlen, &kaddrlen, sizeof(kaddrlen)) != 0) {
+        return -EFAULT;
+    }
+
+    return (int64_t)recvd;
+}
+
+static int64_t sys_send_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                               uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a4; (void)a5;
+    return sys_sendto_handler(a0, a1, a2, a3, 0, 0);
+}
+
+static int64_t sys_recv_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                               uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a4; (void)a5;
+    return sys_recvfrom_handler(a0, a1, a2, a3, 0, 0);
+}
+
+static int64_t sys_poll_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                               uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a3; (void)a4; (void)a5;
+    virt_addr_t ufds = (virt_addr_t)a0;
+    size_t nfds = (size_t)a1;
+    int timeout_ms = (int)a2;
+
+    if (nfds == 0) {
+        return 0;
+    }
+    if (nfds > 64) {
+        return -EINVAL;
+    }
+
+    int val = validate_user_ptr((void *)ufds, nfds * sizeof(struct pollfd), UACCESS_READ | UACCESS_WRITE);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+
+    struct pollfd kfds[64];
+    if (copy_from_user(kfds, (const void *)ufds, nfds * sizeof(struct pollfd)) != 0) {
+        return -EFAULT;
+    }
+
+    int ready = 0;
+    int rc = socket_poll_fds(kfds, nfds, timeout_ms, &ready);
+    if (rc != 0) {
+        return (int64_t)rc;
+    }
+
+    if (copy_to_user((void *)ufds, kfds, nfds * sizeof(struct pollfd)) != 0) {
+        return -EFAULT;
+    }
+
+    return (int64_t)ready;
+}
+
+static int64_t sys_setsockopt_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                     uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a5;
+    handle_t h = (handle_t)a0;
+    int level = (int)a1;
+    int optname = (int)a2;
+    virt_addr_t uoptval = (virt_addr_t)a3;
+    socklen_t optlen = (socklen_t)a4;
+
+    if (optlen == 0 || optlen > 64) {
+        return -EINVAL;
+    }
+
+    zefite_socket_t *sock = socket_from_handle(h);
+    if (!sock) {
+        return -ENOTSOCK;
+    }
+
+    int val = validate_user_ptr((const void *)uoptval, optlen, UACCESS_READ);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+
+    uint8_t koptval[64];
+    if (copy_from_user(koptval, (const void *)uoptval, optlen) != 0) {
+        return -EFAULT;
+    }
+
+    return (int64_t)socket_setsockopt(sock, level, optname, koptval, optlen);
+}
+
+static int64_t sys_getsockopt_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                     uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a5;
+    handle_t h = (handle_t)a0;
+    int level = (int)a1;
+    int optname = (int)a2;
+    virt_addr_t uoptval = (virt_addr_t)a3;
+    virt_addr_t uoptlen = (virt_addr_t)a4;
+
+    zefite_socket_t *sock = socket_from_handle(h);
+    if (!sock) {
+        return -ENOTSOCK;
+    }
+
+    int val = validate_user_ptr((void *)uoptlen, sizeof(socklen_t), UACCESS_READ | UACCESS_WRITE);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+
+    socklen_t koptlen = 0;
+    if (copy_from_user(&koptlen, (const void *)uoptlen, sizeof(socklen_t)) != 0) {
+        return -EFAULT;
+    }
+
+    if (koptlen == 0 || koptlen > 64) {
+        return -EINVAL;
+    }
+
+    val = validate_user_ptr((void *)uoptval, koptlen, UACCESS_WRITE);
+    if (val != 0) {
+        return (int64_t)val;
+    }
+
+    uint8_t koptval[64];
+    int rc = socket_getsockopt(sock, level, optname, koptval, &koptlen);
+    if (rc != 0) {
+        return (int64_t)rc;
+    }
+
+    if (copy_to_user((void *)uoptval, koptval, koptlen) != 0) {
+        return -EFAULT;
+    }
+    if (copy_to_user((void *)uoptlen, &koptlen, sizeof(koptlen)) != 0) {
+        return -EFAULT;
+    }
+
+    return 0;
+}
+
+static int64_t sys_shutdown_handler(uint64_t a0, uint64_t a1, uint64_t a2,
+                                   uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    handle_t h = (handle_t)a0;
+    int how = (int)a1;
+
+    zefite_socket_t *sock = socket_from_handle(h);
+    if (!sock) {
+        return -ENOTSOCK;
+    }
+
+    return (int64_t)socket_shutdown(sock, how);
+}
+
 /* Syscall Table */
 static const struct syscall_entry syscall_table[SYS_MAX_SYSCALL] = {
     [SYS_version]        = { .fn = sys_version_handler,        .nargs = 0, .name = "sys_version" },
@@ -721,6 +1206,19 @@ static const struct syscall_entry syscall_table[SYS_MAX_SYSCALL] = {
     [SYS_service_ctrl]   = { .fn = sys_service_ctrl_handler,   .nargs = 3, .name = "sys_service_ctrl" },
     [SYS_sysinfo]        = { .fn = sys_sysinfo_handler,        .nargs = 1, .name = "sys_sysinfo" },
     [SYS_time]           = { .fn = sys_time_handler,           .nargs = 0, .name = "sys_time" },
+    [SYS_socket]         = { .fn = sys_socket_handler,         .nargs = 3, .name = "sys_socket" },
+    [SYS_bind]           = { .fn = sys_bind_handler,           .nargs = 3, .name = "sys_bind" },
+    [SYS_connect]        = { .fn = sys_connect_handler,        .nargs = 3, .name = "sys_connect" },
+    [SYS_listen]         = { .fn = sys_listen_handler,         .nargs = 2, .name = "sys_listen" },
+    [SYS_accept]         = { .fn = sys_accept_handler,         .nargs = 3, .name = "sys_accept" },
+    [SYS_sendto]         = { .fn = sys_sendto_handler,         .nargs = 6, .name = "sys_sendto" },
+    [SYS_recvfrom]       = { .fn = sys_recvfrom_handler,       .nargs = 6, .name = "sys_recvfrom" },
+    [SYS_send]           = { .fn = sys_send_handler,           .nargs = 4, .name = "sys_send" },
+    [SYS_recv]           = { .fn = sys_recv_handler,           .nargs = 4, .name = "sys_recv" },
+    [SYS_poll]           = { .fn = sys_poll_handler,           .nargs = 3, .name = "sys_poll" },
+    [SYS_setsockopt]     = { .fn = sys_setsockopt_handler,     .nargs = 5, .name = "sys_setsockopt" },
+    [SYS_getsockopt]     = { .fn = sys_getsockopt_handler,     .nargs = 5, .name = "sys_getsockopt" },
+    [SYS_shutdown]       = { .fn = sys_shutdown_handler,       .nargs = 2, .name = "sys_shutdown" },
 };
 
 const struct syscall_entry *syscall_lookup(uint64_t nr) {
@@ -841,6 +1339,91 @@ int syscall_validate_call(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
         case SYS_service_ctrl: {
             if (a0 == SERVICE_CTRL_STATUS && a2 != 0) {
                 return validate_user_ptr((void *)a2, sizeof(service_status_t), UACCESS_WRITE);
+            }
+            break;
+        }
+
+        case SYS_bind:
+        case SYS_connect: {
+            if (a2 < sizeof(struct sockaddr_in) || a2 > 128) {
+                return -EINVAL;
+            }
+            return validate_user_ptr((const void *)a1, (size_t)a2, UACCESS_READ);
+        }
+
+        case SYS_accept: {
+            if (a1 != 0) {
+                int v = validate_user_ptr((void *)a1, sizeof(struct sockaddr_in), UACCESS_WRITE);
+                if (v != 0) return v;
+            }
+            if (a2 != 0) {
+                return validate_user_ptr((void *)a2, sizeof(socklen_t), UACCESS_READ | UACCESS_WRITE);
+            }
+            break;
+        }
+
+        case SYS_sendto: {
+            if (a2 > 0) {
+                int v = validate_user_ptr((const void *)a1, (size_t)a2, UACCESS_READ);
+                if (v != 0) return v;
+            }
+            if (a4 != 0) {
+                if (a5 < sizeof(struct sockaddr_in) || a5 > 128) return -EINVAL;
+                return validate_user_ptr((const void *)a4, (size_t)a5, UACCESS_READ);
+            }
+            break;
+        }
+
+        case SYS_recvfrom: {
+            if (a2 > 0) {
+                int v = validate_user_ptr((void *)a1, (size_t)a2, UACCESS_WRITE);
+                if (v != 0) return v;
+            }
+            if (a4 != 0) {
+                int v = validate_user_ptr((void *)a4, sizeof(struct sockaddr_in), UACCESS_WRITE);
+                if (v != 0) return v;
+            }
+            if (a5 != 0) {
+                return validate_user_ptr((void *)a5, sizeof(socklen_t), UACCESS_READ | UACCESS_WRITE);
+            }
+            break;
+        }
+
+        case SYS_send: {
+            if (a2 > 0) {
+                return validate_user_ptr((const void *)a1, (size_t)a2, UACCESS_READ);
+            }
+            break;
+        }
+
+        case SYS_recv: {
+            if (a2 > 0) {
+                return validate_user_ptr((void *)a1, (size_t)a2, UACCESS_WRITE);
+            }
+            break;
+        }
+
+        case SYS_poll: {
+            if (a1 > 0) {
+                if (a1 > 64) return -EINVAL;
+                return validate_user_ptr((void *)a0, (size_t)a1 * sizeof(struct pollfd), UACCESS_READ | UACCESS_WRITE);
+            }
+            break;
+        }
+
+        case SYS_setsockopt: {
+            if (a4 > 0) {
+                if (a4 > 64) return -EINVAL;
+                return validate_user_ptr((const void *)a3, (size_t)a4, UACCESS_READ);
+            }
+            break;
+        }
+
+        case SYS_getsockopt: {
+            int v = validate_user_ptr((void *)a4, sizeof(socklen_t), UACCESS_READ | UACCESS_WRITE);
+            if (v != 0) return v;
+            if (a3 != 0) {
+                return validate_user_ptr((void *)a3, sizeof(int), UACCESS_WRITE);
             }
             break;
         }

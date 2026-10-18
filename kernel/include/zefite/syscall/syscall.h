@@ -45,7 +45,22 @@
 #define SYS_sysinfo           50
 #define SYS_time              51
 
-#define SYS_MAX_SYSCALL       64
+/* Network Socket System Calls (Phase N09) */
+#define SYS_socket            60
+#define SYS_bind              61
+#define SYS_connect           62
+#define SYS_listen            63
+#define SYS_accept            64
+#define SYS_sendto            65
+#define SYS_recvfrom          66
+#define SYS_send              67
+#define SYS_recv              68
+#define SYS_poll              69
+#define SYS_setsockopt        70
+#define SYS_getsockopt        71
+#define SYS_shutdown          72
+
+#define SYS_MAX_SYSCALL       96
 
 /* Maximum Arguments supported by Syscall ABI */
 #define SYS_MAX_ARGS          6

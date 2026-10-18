@@ -131,13 +131,18 @@ set(ZEFITE_FS_SOURCES
 )
 
 # Network stack subsystem
-set(ZEFITE_NET_SOURCES
+set(ZEFITE_NET_PROTO_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/net/ethernet.c
     ${CMAKE_SOURCE_DIR}/kernel/net/arp.c
     ${CMAKE_SOURCE_DIR}/kernel/net/ipv4.c
     ${CMAKE_SOURCE_DIR}/kernel/net/icmp.c
     ${CMAKE_SOURCE_DIR}/kernel/net/udp.c
     ${CMAKE_SOURCE_DIR}/kernel/net/tcp.c
+)
+
+set(ZEFITE_NET_SOURCES
+    ${ZEFITE_NET_PROTO_SOURCES}
+    ${CMAKE_SOURCE_DIR}/kernel/net/socket.c
     ${CMAKE_SOURCE_DIR}/kernel/net/net.c
 )
 
@@ -151,11 +156,14 @@ set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_FS_SOURCES}
     ${ZEFITE_POLICY_SOURCES}
     ${ZEFITE_DEV_SOURCES}
+    ${ZEFITE_NET_SOURCES}
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
 )
 
-# Shared full network stack bundle for network tests
+# Shared full network stack bundle for network protocol tests
 set(ZEFITE_NET_FULL_STACK
-    ${ZEFITE_NET_SOURCES}
+    ${ZEFITE_NET_PROTO_SOURCES}
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c

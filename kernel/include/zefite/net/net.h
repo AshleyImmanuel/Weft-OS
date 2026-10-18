@@ -10,6 +10,7 @@
 #include "zefite/net/icmp.h"
 #include "zefite/net/udp.h"
 #include "zefite/net/tcp.h"
+#include "zefite/net/socket.h"
 
 /* Modular Network Subsystem Lifecycle */
 int net_subsystem_init(void);

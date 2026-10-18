@@ -6,6 +6,8 @@
 #include "zefite/vfs.h"
 #include "zefite/errno.h"
 
+#include "zefite/socket.h"
+
 int channel_endpoint_close(channel_endpoint_t *ep) {
     (void)ep;
     return 0;
@@ -13,6 +15,11 @@ int channel_endpoint_close(channel_endpoint_t *ep) {
 
 int vfs_close(vfs_file_t *file) {
     (void)file;
+    return 0;
+}
+
+int socket_close(zefite_socket_t *sock) {
+    (void)sock;
     return 0;
 }
 

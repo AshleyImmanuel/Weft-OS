@@ -101,3 +101,12 @@ add_executable(unit_tests_tcp
 target_include_directories(unit_tests_tcp PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_tcp PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_tcp COMMAND unit_tests_tcp)
+
+add_executable(unit_tests_socket
+    test_socket.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/serial.c
+)
+target_include_directories(unit_tests_socket PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_socket PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_socket COMMAND unit_tests_socket)
