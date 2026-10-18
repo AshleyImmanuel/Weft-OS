@@ -119,6 +119,11 @@ set(ZEFITE_FS_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/core/vfs.c
 )
 
+# Network stack subsystem
+set(ZEFITE_NET_SOURCES
+    ${CMAKE_SOURCE_DIR}/kernel/net/ethernet.c
+)
+
 # Composite kernel runtime bundle for process / syscall / integration tests
 set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_LIB_SOURCES}
