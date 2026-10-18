@@ -65,6 +65,7 @@ set(ZEFITE_DRIVERS_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/drivers/part.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/vinput.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
 )
 
 # Core platform and diagnostics
