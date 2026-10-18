@@ -120,3 +120,12 @@ target_include_directories(unit_tests_net_services PRIVATE ${CMAKE_SOURCE_DIR}/k
 target_compile_definitions(unit_tests_net_services PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_net_services COMMAND unit_tests_net_services)
 
+add_executable(unit_tests_net_cli
+    test_net_cli.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/serial.c
+)
+target_include_directories(unit_tests_net_cli PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_net_cli PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_net_cli COMMAND unit_tests_net_cli)
+

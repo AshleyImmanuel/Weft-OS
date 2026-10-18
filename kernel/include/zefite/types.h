@@ -8,6 +8,8 @@
 typedef uint64_t phys_addr_t;
 typedef uint64_t virt_addr_t;
 typedef int32_t handle_t;
+typedef uint32_t uid_t;
+typedef uint32_t gid_t;
 
 #define INVALID_HANDLE ((handle_t)-1)
 

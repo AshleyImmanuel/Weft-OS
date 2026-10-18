@@ -14,6 +14,7 @@
 #include "zefite/net/dhcp.h"
 #include "zefite/net/dns.h"
 #include "zefite/net/diag.h"
+#include "zefite/net/netcli.h"
 
 /* Modular Network Subsystem Lifecycle */
 int net_subsystem_init(void);

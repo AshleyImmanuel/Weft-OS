@@ -16,6 +16,7 @@
 #include "zefite/sync.h"
 #include "zefite/thread.h"
 #include "zefite/process.h"
+#include "zefite/identity.h"
 #include "zefite/sched.h"
 #include "zefite/vfs.h"
 #include "zefite/device.h"
@@ -152,6 +153,10 @@ static int init_tasks(void) {
     /* Initialize Process Subsystem */
     process_init_subsystem();
     kprintf("[PROCESS] Subsystem initialized; Kernel PCB active (PID 0)\n");
+
+    /* Initialize Identity and User Account Subsystem */
+    identity_init();
+    kprintf("[IDENTITY] User accounts and permission model initialized (root, netd, user)\n");
 
     /* Initialize Cooperative Scheduler */
     int sched_rc = sched_init();

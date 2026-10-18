@@ -29,5 +29,8 @@ int net_subsystem_init(void) {
     /* 9. Initialize Dynamic Host Configuration Protocol Client */
     dhcp_client_init(dhcp_get_default_client(), NULL);
 
+    /* 10. Initialize Network Service Daemon */
+    netd_init();
+
     return EOK;
 }

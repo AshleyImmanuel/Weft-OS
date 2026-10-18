@@ -133,8 +133,12 @@ process_t *process_create(const char *name, process_t *parent, aspace_t *aspace)
     /* Initialize capability handle table: inherit transferable capabilities or setup standard console */
     if (parent != NULL) {
         handle_table_clone(&proc->handles, &parent->handles);
+        proc->uid = parent->uid;
+        proc->gid = parent->gid;
     } else {
         handle_table_init_standard(&proc->handles);
+        proc->uid = 0;
+        proc->gid = 0;
     }
 
     /* Manage address space */
@@ -387,4 +391,33 @@ size_t process_get_count(void) {
     size_t count = active_process_count;
     spinlock_irqrestore(&process_subsystem_lock, flags);
     return count;
+}
+
+uid_t process_get_uid(const process_t *proc) {
+    if (proc == NULL) {
+        return 0;
+    }
+    return proc->uid;
+}
+
+gid_t process_get_gid(const process_t *proc) {
+    if (proc == NULL) {
+        return 0;
+    }
+    return proc->gid;
+}
+
+int process_set_credentials(process_t *proc, uid_t uid, gid_t gid) {
+    if (proc == NULL) {
+        return -EINVAL;
+    }
+    process_t *curr = process_get_current();
+    if (curr != NULL && curr->uid != 0) {
+        return -EPERM;
+    }
+    uint64_t flags = spinlock_irqsave(&proc->lock);
+    proc->uid = uid;
+    proc->gid = gid;
+    spinlock_irqrestore(&proc->lock, flags);
+    return 0;
 }

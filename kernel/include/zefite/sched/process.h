@@ -45,6 +45,9 @@ typedef struct process {
 
     uint64_t start_time_ms;       /* Uptime timestamp when process was created */
     uint64_t user_ticks;          /* Total CPU ticks consumed */
+
+    uid_t uid;                    /* User ID owner */
+    gid_t gid;                    /* Primary group ID owner */
 } process_t;
 
 /* Subsystem initialization */
@@ -68,5 +71,10 @@ void process_destroy(process_t *proc);
 
 /* Metrics */
 size_t process_get_count(void);
+
+/* Process Credentials */
+uid_t process_get_uid(const process_t *proc);
+gid_t process_get_gid(const process_t *proc);
+int process_set_credentials(process_t *proc, uid_t uid, gid_t gid);
 
 #endif /* ZEFITE_SCHED_PROCESS_H */

@@ -83,6 +83,7 @@ set(ZEFITE_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
     ${CMAKE_SOURCE_DIR}/kernel/core/panic.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/identity.c
 )
 
 # Cross-subsystem policy coordination and runtime invariant monitoring
@@ -146,6 +147,7 @@ set(ZEFITE_NET_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/net/dhcp.c
     ${CMAKE_SOURCE_DIR}/kernel/net/dns.c
     ${CMAKE_SOURCE_DIR}/kernel/net/diag.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/netcli.c
     ${CMAKE_SOURCE_DIR}/kernel/net/net.c
 )
 
