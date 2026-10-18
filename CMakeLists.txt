@@ -156,6 +156,7 @@ set(ZEFITE_NET_SOURCES
 set(ZEFITE_VIDEO_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/video/surface.c
     ${CMAKE_SOURCE_DIR}/kernel/video/framebuffer.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/damage.c
 )
 
 # Composite kernel runtime bundle for process / syscall / integration tests

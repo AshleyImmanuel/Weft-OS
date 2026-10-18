@@ -49,5 +49,6 @@
 /* Video & Display Subsystem */
 #include "zefite/video/surface.h"
 #include "zefite/video/framebuffer.h"
+#include "zefite/video/damage.h"
 
 #endif /* ZEFITE_KERNEL_H */

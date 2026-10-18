@@ -1,5 +1,6 @@
 #include "zefite/video/framebuffer.h"
 #include "zefite/video/surface.h"
+#include "zefite/video/damage.h"
 #include "zefite/drivers/device.h"
 #include "zefite/kstring.h"
 #include "zefite/mm/heap.h"
@@ -109,6 +110,24 @@ static int fb_dev_ioctl(device_t *dev, uint32_t cmd, void *arg) {
             }
             return fb_present_rect(fb, (const rect_t *)arg);
 
+        case FB_IOCTL_MARK_DAMAGE:
+            if (!arg) {
+                return -EINVAL;
+            }
+            return fb_mark_damage(fb, (const rect_t *)arg);
+
+        case FB_IOCTL_PRESENT_DAMAGE:
+            return fb_present_damage(fb);
+
+        case FB_IOCTL_GET_STATS:
+            if (!arg) {
+                return -EINVAL;
+            }
+            return fb_get_stats(fb, (fb_stats_t *)arg);
+
+        case FB_IOCTL_RESET_STATS:
+            return fb_reset_stats(fb);
+
         case FB_IOCTL_SET_RESOLUTION:
             return -ENOTSUP;
 
@@ -121,7 +140,11 @@ static int fb_dev_flush(device_t *dev) {
     if (!dev) {
         return -EINVAL;
     }
-    return fb_present((fb_device_t *)dev);
+    fb_device_t *fb = (fb_device_t *)dev;
+    if (!damage_region_is_empty(&fb->damage)) {
+        return fb_present_damage(fb);
+    }
+    return fb_present(fb);
 }
 
 static void fb_dev_destructor(device_t *dev) {
@@ -172,6 +195,9 @@ int fb_device_init(fb_device_t *fb, uint32_t width, uint32_t height, uint32_t pi
     if (rc != EOK) {
         return rc;
     }
+
+    damage_region_init(&fb->damage);
+    kmemset(&fb->stats, 0, sizeof(fb->stats));
 
     if (backbuffer_mem != NULL) {
         rc = surface_init(&fb->backbuffer, width, height, pitch, format, backbuffer_mem, SURFACE_FLAG_NONE);
@@ -238,6 +264,28 @@ int fb_device_init_from_bootinfo(fb_device_t *fb, const struct zefite_boot_info 
                           format, (void *)(uintptr_t)info->fb.base_address, NULL);
 }
 
+static int fb_copy_rect_raw(fb_device_t *fb, const rect_t *clipped, size_t *out_bytes_copied) {
+    uint8_t bytes_per_pixel = fb->frontbuffer.bytes_per_pixel;
+    size_t copy_bytes = (size_t)clipped->width * bytes_per_pixel;
+    size_t copied = 0;
+
+    for (int32_t row = 0; row < clipped->height; row++) {
+        int32_t y = clipped->y + row;
+        size_t offset = ((size_t)y * fb->frontbuffer.pitch) + ((size_t)clipped->x * bytes_per_pixel);
+
+        uint8_t *dst = (uint8_t *)fb->frontbuffer.pixels + offset;
+        const uint8_t *src = (const uint8_t *)fb->backbuffer.pixels + offset;
+
+        kmemcpy(dst, src, copy_bytes);
+        copied += copy_bytes;
+    }
+
+    if (out_bytes_copied) {
+        *out_bytes_copied = copied;
+    }
+    return EOK;
+}
+
 int fb_present(fb_device_t *fb) {
     if (!fb) {
         return -EINVAL;
@@ -245,9 +293,23 @@ int fb_present(fb_device_t *fb) {
     if (!fb->double_buffered) {
         return EOK;
     }
+    if (!fb->frontbuffer.pixels || !fb->backbuffer.pixels) {
+        return -EIO;
+    }
 
     rect_t entire = rect_make(0, 0, (int32_t)fb->frontbuffer.width, (int32_t)fb->frontbuffer.height);
-    return fb_present_rect(fb, &entire);
+    size_t bytes_copied = 0;
+
+    spinlock_acquire(&fb->lock);
+    fb_copy_rect_raw(fb, &entire, &bytes_copied);
+    spinlock_release(&fb->lock);
+
+    fb->stats.frames_presented++;
+    fb->stats.full_flips++;
+    fb->stats.bytes_copied += bytes_copied;
+    damage_region_reset(&fb->damage);
+
+    return EOK;
 }
 
 int fb_present_rect(fb_device_t *fb, const rect_t *dirty_rect) {
@@ -267,21 +329,102 @@ int fb_present_rect(fb_device_t *fb, const rect_t *dirty_rect) {
         return EOK;
     }
 
-    uint8_t bytes_per_pixel = fb->frontbuffer.bytes_per_pixel;
-    size_t copy_bytes = (size_t)clipped.width * bytes_per_pixel;
+    size_t bytes_copied = 0;
+
+    spinlock_acquire(&fb->lock);
+    fb_copy_rect_raw(fb, &clipped, &bytes_copied);
+    spinlock_release(&fb->lock);
+
+    uint64_t full_frame = (uint64_t)fb->frontbuffer.pitch * fb->frontbuffer.height;
+    fb->stats.frames_presented++;
+    fb->stats.damage_flips++;
+    fb->stats.rects_batched++;
+    fb->stats.bytes_copied += bytes_copied;
+    if (full_frame > bytes_copied) {
+        fb->stats.bytes_saved += (full_frame - bytes_copied);
+    }
+
+    return EOK;
+}
+
+int fb_mark_damage(fb_device_t *fb, const rect_t *dirty_rect) {
+    if (!fb || !dirty_rect) {
+        return -EINVAL;
+    }
+    rect_t fb_bounds = rect_make(0, 0, (int32_t)fb->frontbuffer.width, (int32_t)fb->frontbuffer.height);
+    return damage_region_add(&fb->damage, dirty_rect, &fb_bounds);
+}
+
+int fb_present_damage(fb_device_t *fb) {
+    if (!fb) {
+        return -EINVAL;
+    }
+    if (!fb->double_buffered) {
+        return EOK;
+    }
+    if (!fb->frontbuffer.pixels || !fb->backbuffer.pixels) {
+        return -EIO;
+    }
+
+    if (damage_region_is_empty(&fb->damage)) {
+        return EOK;
+    }
+
+    if (fb->damage.is_full_damage) {
+        return fb_present(fb);
+    }
+
+    const rect_t *rects = NULL;
+    size_t count = damage_region_get_rects(&fb->damage, &rects);
+    if (count == 0) {
+        return EOK;
+    }
+
+    rect_t fb_bounds = rect_make(0, 0, (int32_t)fb->frontbuffer.width, (int32_t)fb->frontbuffer.height);
+    size_t total_copied = 0;
 
     spinlock_acquire(&fb->lock);
 
-    for (int32_t row = 0; row < clipped.height; row++) {
-        int32_t y = clipped.y + row;
-        size_t offset = ((size_t)y * fb->frontbuffer.pitch) + ((size_t)clipped.x * bytes_per_pixel);
+    for (size_t i = 0; i < count; i++) {
+        rect_t clipped = rect_intersect(&rects[i], &fb_bounds);
+        if (rect_is_empty(&clipped)) {
+            continue;
+        }
 
-        uint8_t *dst = (uint8_t *)fb->frontbuffer.pixels + offset;
-        const uint8_t *src = (const uint8_t *)fb->backbuffer.pixels + offset;
-
-        kmemcpy(dst, src, copy_bytes);
+        size_t batch_bytes = 0;
+        fb_copy_rect_raw(fb, &clipped, &batch_bytes);
+        total_copied += batch_bytes;
     }
 
+    spinlock_release(&fb->lock);
+
+    uint64_t full_frame = (uint64_t)fb->frontbuffer.pitch * fb->frontbuffer.height;
+    fb->stats.frames_presented++;
+    fb->stats.damage_flips++;
+    fb->stats.rects_batched += count;
+    fb->stats.bytes_copied += total_copied;
+    if (full_frame > total_copied) {
+        fb->stats.bytes_saved += (full_frame - total_copied);
+    }
+
+    damage_region_reset(&fb->damage);
+    return EOK;
+}
+
+int fb_get_stats(const fb_device_t *fb, fb_stats_t *out_stats) {
+    if (!fb || !out_stats) {
+        return -EINVAL;
+    }
+    *out_stats = fb->stats;
+    return EOK;
+}
+
+int fb_reset_stats(fb_device_t *fb) {
+    if (!fb) {
+        return -EINVAL;
+    }
+    spinlock_acquire(&fb->lock);
+    kmemset(&fb->stats, 0, sizeof(fb->stats));
     spinlock_release(&fb->lock);
     return EOK;
 }
