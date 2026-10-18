@@ -634,6 +634,26 @@ target_include_directories(unit_tests_adaptive_demand_paging PRIVATE ${CMAKE_SOU
 target_compile_definitions(unit_tests_adaptive_demand_paging PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_adaptive_demand_paging COMMAND unit_tests_adaptive_demand_paging)
 
+# ------------------------------------------------------------------------------
+# 14. Experimental Subsystem: Memory Deadlock Freedom & Concurrency Stress
+# ------------------------------------------------------------------------------
+
+add_executable(unit_tests_memory_deadlock_and_concurrency
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_memory_deadlock_and_concurrency.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/fault.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_memory_deadlock_and_concurrency PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_memory_deadlock_and_concurrency PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_memory_deadlock_and_concurrency COMMAND unit_tests_memory_deadlock_and_concurrency)
+
+
 
 
 

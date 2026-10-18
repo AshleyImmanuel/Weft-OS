@@ -647,6 +647,13 @@ int vmm_demand_page_adaptive(page_table_t *pml4,
         return VMM_OK;
     }
 
+    /* Check if page is already mapped in PML4 (e.g. concurrent thread won race) */
+    uint64_t existing_phys = vmm_virt_to_phys(pml4, page_addr);
+    if (existing_phys != 0) {
+        vmm_set_page_flags_bits(pml4, page_addr, VMM_FLAG_ACCESSED | (flags & VMM_FLAGS_MASK), 0);
+        return VMM_OK;
+    }
+
     /* Allocate physical frame for the faulting page */
     uint64_t phys_frame = pmm_alloc_frame();
     if (phys_frame == PMM_FRAME_INVALID) {
