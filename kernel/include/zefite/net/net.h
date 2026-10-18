@@ -11,6 +11,9 @@
 #include "zefite/net/udp.h"
 #include "zefite/net/tcp.h"
 #include "zefite/net/socket.h"
+#include "zefite/net/dhcp.h"
+#include "zefite/net/dns.h"
+#include "zefite/net/diag.h"
 
 /* Modular Network Subsystem Lifecycle */
 int net_subsystem_init(void);

@@ -143,6 +143,9 @@ set(ZEFITE_NET_PROTO_SOURCES
 set(ZEFITE_NET_SOURCES
     ${ZEFITE_NET_PROTO_SOURCES}
     ${CMAKE_SOURCE_DIR}/kernel/net/socket.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/dhcp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/dns.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/diag.c
     ${CMAKE_SOURCE_DIR}/kernel/net/net.c
 )
 

@@ -23,5 +23,11 @@ int net_subsystem_init(void) {
     /* 7. Initialize Unified Socket Subsystem */
     socket_subsystem_init();
 
+    /* 8. Initialize Domain Name System Resolver */
+    dns_resolver_init(dns_get_default_resolver());
+
+    /* 9. Initialize Dynamic Host Configuration Protocol Client */
+    dhcp_client_init(dhcp_get_default_client(), NULL);
+
     return EOK;
 }

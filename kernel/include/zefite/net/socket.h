@@ -192,5 +192,6 @@ int socket_poll_fds(struct pollfd* fds, size_t nfds, int timeout_ms, int* out_re
 zefite_socket_t* socket_get_by_id(int id);
 zefite_socket_t* socket_from_handle(handle_t h);
 int socket_create_handle(int domain, int type, int protocol, handle_t* out_h);
+void socket_get_table_counts(size_t* out_total, size_t* out_stream, size_t* out_dgram, size_t* out_raw);
 
 #endif /* ZEFITE_NET_SOCKET_H */

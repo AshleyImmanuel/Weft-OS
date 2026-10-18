@@ -856,3 +856,26 @@ int socket_create_handle(int domain, int type, int protocol, handle_t* out_h) {
     *out_h = (handle_t)sock->id;
     return EOK;
 }
+
+void socket_get_table_counts(size_t* out_total, size_t* out_stream, size_t* out_dgram, size_t* out_raw) {
+    size_t total = 0, stream = 0, dgram = 0, raw = 0;
+    spinlock_acquire(&g_socket_lock);
+    for (size_t i = 0; i < SOCKET_MAX_TABLE; i++) {
+        if (g_socket_table[i].active) {
+            total++;
+            if (g_socket_table[i].type == SOCK_STREAM) {
+                stream++;
+            } else if (g_socket_table[i].type == SOCK_DGRAM) {
+                dgram++;
+            } else if (g_socket_table[i].type == SOCK_RAW) {
+                raw++;
+            }
+        }
+    }
+    spinlock_release(&g_socket_lock);
+    if (out_total) *out_total = total;
+    if (out_stream) *out_stream = stream;
+    if (out_dgram) *out_dgram = dgram;
+    if (out_raw) *out_raw = raw;
+}
+
