@@ -541,6 +541,24 @@ target_include_directories(unit_tests_icmp PRIVATE ${CMAKE_SOURCE_DIR}/kernel/in
 target_compile_definitions(unit_tests_icmp PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_icmp COMMAND unit_tests_icmp)
 
+add_executable(unit_tests_udp
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_udp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/udp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/icmp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/ipv4.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/arp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/ethernet.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_udp PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_udp PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_udp COMMAND unit_tests_udp)
+
 
 
 # ------------------------------------------------------------------------------
