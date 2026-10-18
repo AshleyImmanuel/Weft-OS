@@ -42,6 +42,7 @@
 #include "zefite/drivers/vinput.h"
 
 /* Networking Subsystem */
-#include "zefite/net/netdev.h"
+#include "zefite/net/net.h"
+#include "zefite/drivers/loopback.h"
 
 #endif /* ZEFITE_KERNEL_H */

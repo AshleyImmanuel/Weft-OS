@@ -24,6 +24,8 @@
 #include "zefite/drivers/ata.h"
 #include "zefite/drivers/part.h"
 #include "zefite/drivers/vinput.h"
+#include "zefite/net/net.h"
+#include "zefite/drivers/loopback.h"
 
 /* Modular Initialization Stages */
 
@@ -208,12 +210,27 @@ static void init_storage_and_devices(void) {
     kprintf("[INPUT] Virtual keyboard and mouse devices registered\n");
 }
 
+static void init_network(void) {
+    /* Initialize Network Protocol Stack (Ethernet, ARP, IPv4, ICMP, UDP) */
+    net_subsystem_init();
+
+    /* Register and initialize software loopback device lo0 */
+    static net_device_t default_lo0;
+    int rc = loopback_init(&default_lo0);
+    if (rc == EOK) {
+        kprintf("[NET] Network subsystem and loopback (lo0) initialized\n");
+    } else {
+        kprintf("[NET] Error initializing loopback: %d\n", rc);
+    }
+}
+
 void kernel_main(struct zefite_boot_info *info) {
     init_arch();
 
     if (init_memory(info) == 0) {
         if (init_tasks() == 0) {
             init_storage_and_devices();
+            init_network();
         }
     }
 

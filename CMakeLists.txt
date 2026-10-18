@@ -86,39 +86,39 @@ set(ZEFITE_CORE_SOURCES
 
 # Memory management subsystem
 set(ZEFITE_MM_SOURCES
-    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/aspace.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/heap.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/fault.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pressure.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/mmap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/vmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/aspace.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/heap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/fault.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pressure.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/opt_package.c
 )
 
 # Process lifecycle and multitasking scheduler subsystem
 set(ZEFITE_SCHED_SOURCES
-    ${CMAKE_SOURCE_DIR}/kernel/core/thread.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/sched.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/process.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/service.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/thread.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/sched.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/process.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/service.c
 )
 
 # System call ABI, capability handles, IPC channels, and user boundary validation
 set(ZEFITE_SYSCALL_SOURCES
-    ${CMAKE_SOURCE_DIR}/kernel/core/capability.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/channel.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/uaccess.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/syscall.c
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/capability.c
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/channel.c
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/uaccess.c
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/syscall.c
     ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/boundary.c
 )
 
 # Filesystem subsystem
 set(ZEFITE_FS_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/fs/ext2.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/vfs.c
+    ${CMAKE_SOURCE_DIR}/kernel/fs/vfs.c
 )
 
 # Network stack subsystem
@@ -128,6 +128,7 @@ set(ZEFITE_NET_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/net/ipv4.c
     ${CMAKE_SOURCE_DIR}/kernel/net/icmp.c
     ${CMAKE_SOURCE_DIR}/kernel/net/udp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/net.c
 )
 
 # Composite kernel runtime bundle for process / syscall / integration tests
@@ -138,6 +139,24 @@ set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_SCHED_SOURCES}
     ${ZEFITE_SYSCALL_SOURCES}
     ${ZEFITE_FS_SOURCES}
+)
+
+# Shared full network stack bundle for network tests
+set(ZEFITE_NET_FULL_STACK
+    ${ZEFITE_NET_SOURCES}
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+
+# Shared memory management test bundle
+set(ZEFITE_MM_CORE_BUNDLE
+    ${ZEFITE_MM_SOURCES}
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
 
 # ==============================================================================

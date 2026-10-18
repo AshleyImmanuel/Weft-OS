@@ -39,7 +39,7 @@ add_test(NAME unit_tests_irq COMMAND unit_tests_irq)
 
 add_executable(unit_tests_mmap
     ${CMAKE_SOURCE_DIR}/tests/unit/test_mmap.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/mmap.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
 target_include_directories(unit_tests_mmap PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
@@ -47,8 +47,8 @@ add_test(NAME unit_tests_mmap COMMAND unit_tests_mmap)
 
 add_executable(unit_tests_pmm
     ${CMAKE_SOURCE_DIR}/tests/unit/test_pmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/mmap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
@@ -58,14 +58,7 @@ add_test(NAME unit_tests_pmm COMMAND unit_tests_pmm)
 
 add_executable(unit_tests_vmm
     ${CMAKE_SOURCE_DIR}/tests/unit/test_vmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
-    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+    ${ZEFITE_MM_CORE_BUNDLE}
 )
 target_include_directories(unit_tests_vmm PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_vmm PRIVATE ZEFITE_HOST_TEST=1)
@@ -73,7 +66,7 @@ add_test(NAME unit_tests_vmm COMMAND unit_tests_vmm)
 
 add_executable(unit_tests_heap
     ${CMAKE_SOURCE_DIR}/tests/unit/test_heap.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/heap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/heap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
@@ -100,11 +93,11 @@ add_test(NAME unit_tests_sync COMMAND unit_tests_sync)
 
 add_executable(unit_tests_thread
     ${CMAKE_SOURCE_DIR}/tests/unit/test_thread.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/thread.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/sched.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/thread.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/sched.c
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/heap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/heap.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
 target_include_directories(unit_tests_thread PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
@@ -113,11 +106,11 @@ add_test(NAME unit_tests_thread COMMAND unit_tests_thread)
 
 add_executable(unit_tests_sched
     ${CMAKE_SOURCE_DIR}/tests/unit/test_sched.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/sched.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/thread.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/sched.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/thread.c
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/heap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/heap.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
 target_include_directories(unit_tests_sched PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
@@ -126,11 +119,11 @@ add_test(NAME unit_tests_sched COMMAND unit_tests_sched)
 
 add_executable(unit_tests_preempt
     ${CMAKE_SOURCE_DIR}/tests/unit/test_preempt.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/sched.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/thread.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/sched.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/thread.c
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/heap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/heap.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
 target_include_directories(unit_tests_preempt PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
@@ -152,17 +145,17 @@ add_test(NAME unit_tests_panic COMMAND unit_tests_panic)
 add_executable(integration_tests_kernel_baseline
     ${CMAKE_SOURCE_DIR}/tests/integration/test_kernel_baseline.c
     ${CMAKE_SOURCE_DIR}/kernel/core/bootinfo.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/heap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/mmap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/vmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/opt_package.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/heap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/thread.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/sched.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/thread.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/sched.c
     ${CMAKE_SOURCE_DIR}/kernel/core/panic.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
@@ -173,17 +166,17 @@ add_test(NAME integration_tests_kernel_baseline COMMAND integration_tests_kernel
 add_executable(stress_tests_kernel
     ${CMAKE_SOURCE_DIR}/tests/stress/test_stress.c
     ${CMAKE_SOURCE_DIR}/kernel/core/bootinfo.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/heap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/mmap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/vmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/opt_package.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/heap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/thread.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/sched.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/thread.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/sched.c
     ${CMAKE_SOURCE_DIR}/kernel/core/panic.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
@@ -242,7 +235,7 @@ add_test(NAME unit_tests_process COMMAND unit_tests_process)
 
 add_executable(unit_tests_capability
     ${CMAKE_SOURCE_DIR}/tests/unit/test_capability.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/capability.c
+    ${CMAKE_SOURCE_DIR}/kernel/syscall/capability.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
@@ -510,15 +503,7 @@ add_test(NAME unit_tests_arp COMMAND unit_tests_arp)
 
 add_executable(unit_tests_ipv4
     ${CMAKE_SOURCE_DIR}/tests/unit/test_ipv4.c
-    ${CMAKE_SOURCE_DIR}/kernel/net/ipv4.c
-    ${CMAKE_SOURCE_DIR}/kernel/net/arp.c
-    ${CMAKE_SOURCE_DIR}/kernel/net/ethernet.c
-    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
-    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/device.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/devmgr.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
-    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+    ${ZEFITE_NET_FULL_STACK}
 )
 target_include_directories(unit_tests_ipv4 PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_ipv4 PRIVATE ZEFITE_HOST_TEST=1)
@@ -526,16 +511,7 @@ add_test(NAME unit_tests_ipv4 COMMAND unit_tests_ipv4)
 
 add_executable(unit_tests_icmp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_icmp.c
-    ${CMAKE_SOURCE_DIR}/kernel/net/icmp.c
-    ${CMAKE_SOURCE_DIR}/kernel/net/ipv4.c
-    ${CMAKE_SOURCE_DIR}/kernel/net/arp.c
-    ${CMAKE_SOURCE_DIR}/kernel/net/ethernet.c
-    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
-    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/device.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/devmgr.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
-    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+    ${ZEFITE_NET_FULL_STACK}
 )
 target_include_directories(unit_tests_icmp PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_icmp PRIVATE ZEFITE_HOST_TEST=1)
@@ -543,23 +519,11 @@ add_test(NAME unit_tests_icmp COMMAND unit_tests_icmp)
 
 add_executable(unit_tests_udp
     ${CMAKE_SOURCE_DIR}/tests/unit/test_udp.c
-    ${CMAKE_SOURCE_DIR}/kernel/net/udp.c
-    ${CMAKE_SOURCE_DIR}/kernel/net/icmp.c
-    ${CMAKE_SOURCE_DIR}/kernel/net/ipv4.c
-    ${CMAKE_SOURCE_DIR}/kernel/net/arp.c
-    ${CMAKE_SOURCE_DIR}/kernel/net/ethernet.c
-    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
-    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/device.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/devmgr.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
-    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+    ${ZEFITE_NET_FULL_STACK}
 )
 target_include_directories(unit_tests_udp PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_udp PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_udp COMMAND unit_tests_udp)
-
-
 
 # ------------------------------------------------------------------------------
 # 6. Experimental Subsystem: Hardware Telemetry and Page Faults (Phase EXP01)
@@ -567,15 +531,7 @@ add_test(NAME unit_tests_udp COMMAND unit_tests_udp)
 
 add_executable(unit_tests_page_fault
     ${CMAKE_SOURCE_DIR}/tests/unit/test_page_fault.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/fault.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
-    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+    ${ZEFITE_MM_CORE_BUNDLE}
 )
 target_include_directories(unit_tests_page_fault PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_page_fault PRIVATE ZEFITE_HOST_TEST=1)
@@ -587,8 +543,8 @@ add_test(NAME unit_tests_page_fault COMMAND unit_tests_page_fault)
 
 add_executable(unit_tests_replacement
     ${CMAKE_SOURCE_DIR}/tests/unit/test_replacement.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pattern.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
@@ -602,11 +558,11 @@ add_test(NAME unit_tests_replacement COMMAND unit_tests_replacement)
 
 add_executable(unit_tests_pressure
     ${CMAKE_SOURCE_DIR}/tests/unit/test_pressure.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pressure.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/fault.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pressure.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/fault.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/mmap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
@@ -662,7 +618,7 @@ add_test(NAME unit_tests_policy_engine COMMAND unit_tests_policy_engine)
 
 add_executable(unit_tests_pattern_memory
     ${CMAKE_SOURCE_DIR}/tests/unit/test_pattern_memory.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pattern.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
@@ -676,15 +632,7 @@ add_test(NAME unit_tests_pattern_memory COMMAND unit_tests_pattern_memory)
 
 add_executable(unit_tests_adaptive_demand_paging
     ${CMAKE_SOURCE_DIR}/tests/unit/test_adaptive_demand_paging.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/fault.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
-    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+    ${ZEFITE_MM_CORE_BUNDLE}
 )
 target_include_directories(unit_tests_adaptive_demand_paging PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_adaptive_demand_paging PRIVATE ZEFITE_HOST_TEST=1)
@@ -696,15 +644,7 @@ add_test(NAME unit_tests_adaptive_demand_paging COMMAND unit_tests_adaptive_dema
 
 add_executable(unit_tests_memory_deadlock_and_concurrency
     ${CMAKE_SOURCE_DIR}/tests/unit/test_memory_deadlock_and_concurrency.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/fault.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
-    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+    ${ZEFITE_MM_CORE_BUNDLE}
 )
 target_include_directories(unit_tests_memory_deadlock_and_concurrency PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_memory_deadlock_and_concurrency PRIVATE ZEFITE_HOST_TEST=1)
@@ -716,18 +656,19 @@ add_test(NAME unit_tests_memory_deadlock_and_concurrency COMMAND unit_tests_memo
 
 add_executable(unit_tests_opt_package
     ${CMAKE_SOURCE_DIR}/tests/unit/test_opt_package.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/opt_package.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/vmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/mmap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
 target_include_directories(unit_tests_opt_package PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_opt_package PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_opt_package COMMAND unit_tests_opt_package)
+
 
 
 

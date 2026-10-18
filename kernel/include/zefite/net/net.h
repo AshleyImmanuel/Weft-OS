@@ -1,0 +1,16 @@
+#ifndef ZEFITE_NET_H
+#define ZEFITE_NET_H
+
+#include "zefite/types.h"
+#include "zefite/errno.h"
+#include "zefite/net/netdev.h"
+#include "zefite/net/ethernet.h"
+#include "zefite/net/arp.h"
+#include "zefite/net/ipv4.h"
+#include "zefite/net/icmp.h"
+#include "zefite/net/udp.h"
+
+/* Modular Network Subsystem Lifecycle */
+int net_subsystem_init(void);
+
+#endif /* ZEFITE_NET_H */
