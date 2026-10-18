@@ -3,6 +3,10 @@
 
 #include "zefite/types.h"
 
+#if defined(ZEFITE_HOST_TEST)
+#include <errno.h>
+#endif
+
 /* Standard POSIX / Kernel Error Codes */
 #ifndef EOK
 #define EOK              0   /* Success */

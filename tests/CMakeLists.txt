@@ -508,6 +508,22 @@ target_include_directories(unit_tests_arp PRIVATE ${CMAKE_SOURCE_DIR}/kernel/inc
 target_compile_definitions(unit_tests_arp PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_arp COMMAND unit_tests_arp)
 
+add_executable(unit_tests_ipv4
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_ipv4.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/ipv4.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/arp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/ethernet.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_ipv4 PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_ipv4 PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_ipv4 COMMAND unit_tests_ipv4)
+
 
 
 # ------------------------------------------------------------------------------
