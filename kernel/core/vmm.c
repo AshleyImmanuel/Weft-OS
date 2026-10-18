@@ -1,5 +1,6 @@
 #include "zefite/mm/vmm.h"
 #include "zefite/mm/replacement.h"
+#include "zefite/mm/opt_package.h"
 #include "zefite/arch/x86_64/cpu.h"
 #include "zefite/kstring.h"
 #include "zefite/serial.h"
@@ -687,5 +688,70 @@ int vmm_demand_page_adaptive(page_table_t *pml4,
 
     return VMM_OK;
 }
+
+int vmm_demand_page_opt(page_table_t *pml4,
+                       uint64_t fault_addr,
+                       uint64_t flags,
+                       struct opt_state *opt_state,
+                       uint64_t *out_evicted_addr) {
+    if (!pml4 || !opt_state) {
+        return VMM_ERR_NULL;
+    }
+    if (!vmm_is_canonical(fault_addr)) {
+        return VMM_ERR_NON_CANONICAL;
+    }
+
+    uint64_t page_addr = fault_addr & ~(PAGE_SIZE - 1);
+    if (out_evicted_addr) {
+        *out_evicted_addr = OPT_INVALID_ADDR;
+    }
+
+    uint64_t evicted_page = OPT_INVALID_ADDR;
+    int rep_rc = opt_package_reference(opt_state, page_addr, (flags & VMM_FLAG_WRITABLE) != 0, &evicted_page);
+    if (rep_rc < 0) {
+        return -10;
+    }
+
+    if (rep_rc == 0) {
+        /* Cache Hit: already resident in OPT state */
+        return VMM_OK;
+    }
+
+    /* Check if already present in hardware PML4 (e.g. concurrent race) */
+    uint64_t existing_phys = vmm_virt_to_phys(pml4, page_addr);
+    if (existing_phys != 0) {
+        vmm_set_page_flags_bits(pml4, page_addr, VMM_FLAG_ACCESSED | (flags & VMM_FLAGS_MASK), 0);
+        return VMM_OK;
+    }
+
+    /* Allocate physical frame for newly faulted page */
+    uint64_t phys_frame = pmm_alloc_frame();
+    if (phys_frame == PMM_FRAME_INVALID) {
+        return VMM_ERR_OOM;
+    }
+
+    /* If eviction occurred, unmap victim from PML4 and free frame */
+    if (rep_rc == 2 && evicted_page != OPT_INVALID_ADDR && evicted_page != page_addr) {
+        uint64_t victim_phys = vmm_virt_to_phys(pml4, evicted_page);
+        if (victim_phys != 0) {
+            vmm_unmap_page(pml4, evicted_page);
+            pmm_free_frame(victim_phys);
+        }
+        if (out_evicted_addr) {
+            *out_evicted_addr = evicted_page;
+        }
+    }
+
+    /* Map the virtual page */
+    uint64_t map_flags = flags | VMM_FLAG_PRESENT | VMM_FLAG_ACCESSED;
+    int map_rc = vmm_map_page(pml4, page_addr, phys_frame, map_flags);
+    if (map_rc != VMM_OK) {
+        pmm_free_frame(phys_frame);
+        return map_rc;
+    }
+
+    return VMM_OK;
+}
+
 
 

@@ -61,6 +61,7 @@ add_executable(unit_tests_vmm
     ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
     ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
     ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
@@ -156,6 +157,7 @@ add_executable(integration_tests_kernel_baseline
     ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
     ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
     ${CMAKE_SOURCE_DIR}/kernel/core/heap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
@@ -176,6 +178,7 @@ add_executable(stress_tests_kernel
     ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
     ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
     ${CMAKE_SOURCE_DIR}/kernel/core/heap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
@@ -517,6 +520,7 @@ add_executable(unit_tests_page_fault
     ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
     ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
     ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
@@ -627,6 +631,7 @@ add_executable(unit_tests_adaptive_demand_paging
     ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
@@ -646,12 +651,32 @@ add_executable(unit_tests_memory_deadlock_and_concurrency
     ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
 target_include_directories(unit_tests_memory_deadlock_and_concurrency PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_memory_deadlock_and_concurrency PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_memory_deadlock_and_concurrency COMMAND unit_tests_memory_deadlock_and_concurrency)
+
+# ------------------------------------------------------------------------------
+# 15. Experimental Subsystem: Online Belady OPT Package (Phase OPT01)
+# ------------------------------------------------------------------------------
+
+add_executable(unit_tests_opt_package
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_opt_package.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_opt_package PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_opt_package PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_opt_package COMMAND unit_tests_opt_package)
 
 
 

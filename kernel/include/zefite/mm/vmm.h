@@ -139,4 +139,12 @@ int vmm_demand_page_adaptive(page_table_t *pml4,
                             struct adaptive_state *rep_state,
                             uint64_t *out_evicted_addr);
 
+/* Demand Paging with Online Belady OPT Package */
+struct opt_state;
+int vmm_demand_page_opt(page_table_t *pml4,
+                       uint64_t fault_addr,
+                       uint64_t flags,
+                       struct opt_state *opt_state,
+                       uint64_t *out_evicted_addr);
+
 #endif /* ZEFITE_MM_VMM_H */

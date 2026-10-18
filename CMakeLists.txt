@@ -95,6 +95,7 @@ set(ZEFITE_MM_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pressure.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/opt_package.c
 )
 
 # Process lifecycle and multitasking scheduler subsystem
