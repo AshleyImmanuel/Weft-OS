@@ -44,5 +44,6 @@
 /* Networking Subsystem */
 #include "zefite/net/net.h"
 #include "zefite/drivers/loopback.h"
+#include "zefite/drivers/virtio_net.h"
 
 #endif /* ZEFITE_KERNEL_H */

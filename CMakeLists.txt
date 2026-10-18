@@ -74,6 +74,7 @@ set(ZEFITE_DRIVERS_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/drivers/vinput.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/virtio_net.c
 )
 
 # Core platform and diagnostics
@@ -164,6 +165,7 @@ set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_NET_SOURCES}
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/virtio_net.c
 )
 
 # Shared full network stack bundle for network protocol tests
@@ -171,6 +173,7 @@ set(ZEFITE_NET_FULL_STACK
     ${ZEFITE_NET_PROTO_SOURCES}
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/virtio_net.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c

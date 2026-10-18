@@ -129,3 +129,13 @@ target_include_directories(unit_tests_net_cli PRIVATE ${CMAKE_SOURCE_DIR}/kernel
 target_compile_definitions(unit_tests_net_cli PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_net_cli COMMAND unit_tests_net_cli)
 
+add_executable(unit_tests_virtio_net
+    test_virtio_net.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/serial.c
+)
+target_include_directories(unit_tests_virtio_net PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_virtio_net PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_virtio_net COMMAND unit_tests_virtio_net)
+
+

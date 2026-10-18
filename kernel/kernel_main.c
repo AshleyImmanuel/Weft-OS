@@ -27,6 +27,7 @@
 #include "zefite/drivers/vinput.h"
 #include "zefite/net/net.h"
 #include "zefite/drivers/loopback.h"
+#include "zefite/drivers/virtio_net.h"
 
 /* Modular Initialization Stages */
 
@@ -216,17 +217,27 @@ static void init_storage_and_devices(void) {
 }
 
 static void init_network(void) {
-    /* Initialize Network Protocol Stack (Ethernet, ARP, IPv4, ICMP, UDP) */
-    net_subsystem_init();
-
     /* Register and initialize software loopback device lo0 */
     static net_device_t default_lo0;
     int rc = loopback_init(&default_lo0);
     if (rc == EOK) {
-        kprintf("[NET] Network subsystem and loopback (lo0) initialized\n");
+        kprintf("[NET] Loopback device (lo0) initialized\n");
     } else {
         kprintf("[NET] Error initializing loopback: %d\n", rc);
     }
+
+    /* Register and initialize paravirtualized VirtIO-Net device net0 */
+    static virtio_net_device_t default_net0;
+    rc = virtio_net_init(&default_net0, NULL);
+    if (rc == EOK) {
+        kprintf("[NET] VirtIO-Net paravirtualized device (net0) initialized\n");
+    } else {
+        kprintf("[NET] Error initializing VirtIO-Net device: %d\n", rc);
+    }
+
+    /* Initialize Network Protocol Stack (Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS, netd) */
+    net_subsystem_init();
+    kprintf("[NET] Network protocol stack and service daemon initialized\n");
 }
 
 void kernel_main(struct zefite_boot_info *info) {
