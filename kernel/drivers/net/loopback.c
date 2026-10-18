@@ -99,6 +99,7 @@ int loopback_init(net_device_t* dev) {
     }
 
     dev->base.flags |= DEV_FLAG_VIRTUAL;
+    net_device_set_ipv4(dev, 0x0100007F, 0x000000FF, 0); /* 127.0.0.1 / 255.0.0.0 */
 
     /* Register into unified device registry */
     return device_register(&dev->base);

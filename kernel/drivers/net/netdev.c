@@ -187,3 +187,14 @@ int net_mac_format(const net_mac_addr_t* mac, char* buf, size_t max_len) {
     buf[pos] = '\0';
     return EOK;
 }
+
+int net_device_set_ipv4(net_device_t* dev, uint32_t ip, uint32_t subnet, uint32_t gateway) {
+    if (!dev) {
+        return -EINVAL;
+    }
+    dev->ipv4_addr = ip;
+    dev->ipv4_subnet = subnet;
+    dev->ipv4_gateway = gateway;
+    return EOK;
+}
+

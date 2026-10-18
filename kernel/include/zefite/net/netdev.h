@@ -73,6 +73,9 @@ typedef struct net_device_ops {
 typedef struct net_device {
     device_t base;                     /* Base device descriptor */
     net_mac_addr_t mac;                /* Hardware MAC address */
+    uint32_t ipv4_addr;                /* Primary IPv4 address (network byte order) */
+    uint32_t ipv4_subnet;              /* IPv4 subnet mask (network byte order) */
+    uint32_t ipv4_gateway;             /* Default gateway (network byte order) */
     uint32_t mtu;                      /* MTU size */
     uint32_t link_speed_mbps;          /* Nominal link speed in Mbps */
     uint32_t net_flags;                /* Interface operational flags */
@@ -94,10 +97,11 @@ int net_queue_push(net_queue_t* q, const void* frame, size_t len, uint32_t flags
 int net_queue_pop(net_queue_t* q, void* out_buf, size_t max_len, size_t* out_len);
 size_t net_queue_count(net_queue_t* q);
 
-/* Network Device Initialization */
+/* Network Device Initialization & Configuration */
 int net_device_init(net_device_t* dev, const char* name, const net_mac_addr_t* mac,
                     uint32_t mtu, uint32_t speed_mbps, uint32_t flags,
                     const net_device_ops_t* ops);
+int net_device_set_ipv4(net_device_t* dev, uint32_t ip, uint32_t subnet, uint32_t gateway);
 
 /* MAC Address Formatter */
 int net_mac_format(const net_mac_addr_t* mac, char* buf, size_t max_len);

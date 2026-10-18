@@ -122,6 +122,7 @@ set(ZEFITE_FS_SOURCES
 # Network stack subsystem
 set(ZEFITE_NET_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/net/ethernet.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/arp.c
 )
 
 # Composite kernel runtime bundle for process / syscall / integration tests
