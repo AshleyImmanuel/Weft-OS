@@ -591,5 +591,20 @@ target_include_directories(unit_tests_policy_engine PRIVATE ${CMAKE_SOURCE_DIR}/
 target_compile_definitions(unit_tests_policy_engine PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_policy_engine COMMAND unit_tests_policy_engine)
 
+# ------------------------------------------------------------------------------
+# 12. Experimental Subsystem: Pattern-Recognizing Memory (Phase EXP07)
+# ------------------------------------------------------------------------------
+
+add_executable(unit_tests_pattern_memory
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_pattern_memory.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_pattern_memory PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_pattern_memory PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_pattern_memory COMMAND unit_tests_pattern_memory)
+
+
 
 
