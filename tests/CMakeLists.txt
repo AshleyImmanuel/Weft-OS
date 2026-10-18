@@ -59,6 +59,8 @@ add_test(NAME unit_tests_pmm COMMAND unit_tests_pmm)
 add_executable(unit_tests_vmm
     ${CMAKE_SOURCE_DIR}/tests/unit/test_vmm.c
     ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
     ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
@@ -152,6 +154,8 @@ add_executable(integration_tests_kernel_baseline
     ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
     ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
     ${CMAKE_SOURCE_DIR}/kernel/core/heap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
@@ -170,6 +174,8 @@ add_executable(stress_tests_kernel
     ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
     ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
     ${CMAKE_SOURCE_DIR}/kernel/core/heap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
@@ -509,6 +515,8 @@ add_executable(unit_tests_page_fault
     ${CMAKE_SOURCE_DIR}/tests/unit/test_page_fault.c
     ${CMAKE_SOURCE_DIR}/kernel/core/fault.c
     ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
     ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
@@ -525,6 +533,7 @@ add_test(NAME unit_tests_page_fault COMMAND unit_tests_page_fault)
 add_executable(unit_tests_replacement
     ${CMAKE_SOURCE_DIR}/tests/unit/test_replacement.c
     ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
@@ -541,6 +550,7 @@ add_executable(unit_tests_pressure
     ${CMAKE_SOURCE_DIR}/kernel/core/pressure.c
     ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
     ${CMAKE_SOURCE_DIR}/kernel/core/fault.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
     ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
@@ -604,6 +614,26 @@ add_executable(unit_tests_pattern_memory
 target_include_directories(unit_tests_pattern_memory PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_pattern_memory PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_pattern_memory COMMAND unit_tests_pattern_memory)
+
+# ------------------------------------------------------------------------------
+# 13. Experimental Subsystem: Adaptive Demand Paging & PRMS Eviction (Phase EXP08)
+# ------------------------------------------------------------------------------
+
+add_executable(unit_tests_adaptive_demand_paging
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_adaptive_demand_paging.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/fault.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/vmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/mmap.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/replacement.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/pattern.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_adaptive_demand_paging PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_adaptive_demand_paging PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_adaptive_demand_paging COMMAND unit_tests_adaptive_demand_paging)
+
 
 
 

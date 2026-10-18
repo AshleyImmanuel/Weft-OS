@@ -3,6 +3,7 @@
 
 #include "zefite/types.h"
 #include "zefite/sync.h"
+#include "zefite/mm/pattern.h"
 
 #define REPLACEMENT_MAX_CAPACITY 256
 #define REPLACEMENT_INVALID_ADDR (~0ULL)
@@ -54,6 +55,20 @@ typedef struct clock_state {
     spinlock_t lock;
 } clock_state_t;
 
+/* Adaptive Pattern-Aware Replacement State */
+typedef struct adaptive_state {
+    page_frame_desc_t entries[REPLACEMENT_MAX_CAPACITY];
+    size_t capacity;
+    size_t count;
+    pattern_tracker_t tracker;
+    page_replacement_stats_t stats;
+    uint64_t simulated_time;
+    uint64_t mru_defended_evictions;
+    uint64_t scan_bypassed_evictions;
+    uint64_t lir_protected_evictions;
+    spinlock_t lock;
+} adaptive_state_t;
+
 /* Unified Policy Operations Interface */
 typedef struct page_replacement_ops {
     const char *name;
@@ -79,6 +94,12 @@ int clock_policy_init(clock_state_t *state, size_t capacity);
 int clock_policy_reference(clock_state_t *state, uint64_t virt_addr, bool is_write, uint64_t *out_evicted);
 void clock_policy_get_stats(const clock_state_t *state, page_replacement_stats_t *out_stats);
 void clock_policy_reset(clock_state_t *state);
+
+/* Adaptive Pattern-Aware Policy API */
+int adaptive_policy_init(adaptive_state_t *state, size_t capacity);
+int adaptive_policy_reference(adaptive_state_t *state, uint64_t virt_addr, bool is_write, uint64_t *out_evicted);
+void adaptive_policy_get_stats(const adaptive_state_t *state, page_replacement_stats_t *out_stats);
+void adaptive_policy_reset(adaptive_state_t *state);
 
 /* Belady's Optimal (OPT) Offline Evaluator */
 int opt_evaluate_trace(const uint64_t *trace, size_t trace_len, size_t capacity, page_replacement_stats_t *out_stats);

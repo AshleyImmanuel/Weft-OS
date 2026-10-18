@@ -131,4 +131,12 @@ bool vmm_is_page_dirty(const page_table_t *pml4, uint64_t virt_addr);
 int vmm_clear_page_dirty(page_table_t *pml4, uint64_t virt_addr);
 int vmm_set_page_flags_bits(page_table_t *pml4, uint64_t virt_addr, uint64_t set_mask, uint64_t clear_mask);
 
+/* Demand Paging with Adaptive Pattern Replacement */
+struct adaptive_state;
+int vmm_demand_page_adaptive(page_table_t *pml4,
+                            uint64_t fault_addr,
+                            uint64_t flags,
+                            struct adaptive_state *rep_state,
+                            uint64_t *out_evicted_addr);
+
 #endif /* ZEFITE_MM_VMM_H */

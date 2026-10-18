@@ -378,3 +378,161 @@ int opt_evaluate_trace(const uint64_t *trace, size_t trace_len, size_t capacity,
 
     return 0;
 }
+
+/* -------------------------------------------------------------------------- */
+/* 5. Adaptive Pattern-Aware Replacement Policy                               */
+/* -------------------------------------------------------------------------- */
+
+int adaptive_policy_init(adaptive_state_t *state, size_t capacity) {
+    if (!state || capacity == 0 || capacity > REPLACEMENT_MAX_CAPACITY) {
+        return -1;
+    }
+
+    kmemset(state, 0, sizeof(adaptive_state_t));
+    state->capacity = capacity;
+    pattern_tracker_init(&state->tracker);
+    spinlock_init(&state->lock);
+    return 0;
+}
+
+int adaptive_policy_reference(adaptive_state_t *state, uint64_t virt_addr, bool is_write, uint64_t *out_evicted) {
+    if (!state || state->capacity == 0) {
+        return -1;
+    }
+
+    virt_addr &= ~(4095ULL);
+    if (out_evicted) {
+        *out_evicted = REPLACEMENT_INVALID_ADDR;
+    }
+
+    uint64_t flags = spinlock_irqsave(&state->lock);
+    state->stats.total_references++;
+    state->simulated_time += 10;
+
+    /* Feed access to the pattern tracker */
+    pattern_tracker_record(&state->tracker, virt_addr, is_write, state->simulated_time);
+
+    uint64_t prefetch_page = 0;
+    mem_pattern_action_t action = pattern_tracker_get_action(&state->tracker, &prefetch_page);
+
+    /* Check if page already exists in active frames */
+    for (size_t i = 0; i < state->count; i++) {
+        if (state->entries[i].virt_addr == virt_addr) {
+            state->stats.hits++;
+            page_frame_desc_t hit = state->entries[i];
+            hit.accessed = 1;
+            if (is_write) {
+                hit.dirty = 1;
+            }
+
+            /* MRU Promotion: shift down to position 0 */
+            for (size_t j = i; j > 0; j--) {
+                state->entries[j] = state->entries[j - 1];
+            }
+            state->entries[0] = hit;
+
+            spinlock_irqrestore(&state->lock, flags);
+            return 0; /* Cache Hit */
+        }
+    }
+
+    /* Page Fault */
+    state->stats.faults++;
+
+    if (state->count < state->capacity) {
+        /* Cold insertion at MRU (index 0) */
+        for (size_t j = state->count; j > 0; j--) {
+            state->entries[j] = state->entries[j - 1];
+        }
+        state->entries[0].virt_addr = virt_addr;
+        state->entries[0].accessed = 1;
+        state->entries[0].dirty = is_write ? 1 : 0;
+        state->count++;
+
+        spinlock_irqrestore(&state->lock, flags);
+        return 1; /* Fault without eviction */
+    }
+
+    /* Eviction needed: Determine victim based on PRMS recommendation */
+    uint64_t victim_addr = REPLACEMENT_INVALID_ADDR;
+
+    if (action == ACTION_BYPASS_LRU) {
+        /*
+         * Scan detected: Mark transient (HIR).
+         * Evict the newly referenced page directly to prevent polluting resident cache.
+         */
+        victim_addr = virt_addr;
+        state->scan_bypassed_evictions++;
+    } else if (action == ACTION_MRU_DEFENSE) {
+        /*
+         * Cyclical loop scan larger than cache detected (N > C).
+         * Under pure LRU, every reference misses (0% hit rate).
+         * Under MRU defense, evict the Most Recently Used page (index 0),
+         * preserving the older resident (C - 1) pages in cache.
+         */
+        victim_addr = state->entries[0].virt_addr;
+        state->entries[0].virt_addr = virt_addr;
+        state->entries[0].accessed = 1;
+        state->entries[0].dirty = is_write ? 1 : 0;
+        state->mru_defended_evictions++;
+    } else {
+        /*
+         * Default / Localized / Strided:
+         * If ACTION_RETAIN_LIR, try to evict an entry from the older half
+         * whose accessed bit is zero, retaining low inter-reference recency pages.
+         */
+        size_t victim_idx = state->capacity - 1; /* Default LRU tail */
+
+        if (action == ACTION_RETAIN_LIR && state->capacity > 2) {
+            size_t search_start = state->capacity / 2;
+            for (size_t k = state->capacity - 1; k >= search_start; k--) {
+                if (state->entries[k].accessed == 0) {
+                    victim_idx = k;
+                    state->lir_protected_evictions++;
+                    break;
+                }
+            }
+        }
+
+        victim_addr = state->entries[victim_idx].virt_addr;
+
+        /* Shift entries down to victim_idx and insert new page at MRU (index 0) */
+        for (size_t j = victim_idx; j > 0; j--) {
+            state->entries[j] = state->entries[j - 1];
+        }
+        state->entries[0].virt_addr = virt_addr;
+        state->entries[0].accessed = 1;
+        state->entries[0].dirty = is_write ? 1 : 0;
+    }
+
+    state->stats.evictions++;
+    if (out_evicted) {
+        *out_evicted = victim_addr;
+    }
+
+    spinlock_irqrestore(&state->lock, flags);
+    return 2; /* Fault with eviction */
+}
+
+void adaptive_policy_get_stats(const adaptive_state_t *state, page_replacement_stats_t *out_stats) {
+    if (!state || !out_stats) {
+        return;
+    }
+    adaptive_state_t *mut = (adaptive_state_t *)state;
+    uint64_t flags = spinlock_irqsave(&mut->lock);
+    *out_stats = state->stats;
+    spinlock_irqrestore(&mut->lock, flags);
+}
+
+void adaptive_policy_reset(adaptive_state_t *state) {
+    if (!state) {
+        return;
+    }
+    uint64_t flags = spinlock_irqsave(&state->lock);
+    size_t cap = state->capacity;
+    kmemset(state, 0, sizeof(adaptive_state_t));
+    state->capacity = cap;
+    pattern_tracker_init(&state->tracker);
+    spinlock_init(&state->lock);
+    spinlock_irqrestore(&state->lock, flags);
+}

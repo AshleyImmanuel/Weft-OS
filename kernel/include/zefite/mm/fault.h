@@ -24,6 +24,13 @@ struct page_fault_stats {
     uint64_t write_faults;
     uint64_t user_faults;
     uint64_t kernel_faults;
+    /* PRMS Pattern-Directed Telemetry */
+    uint64_t prms_evaluations;
+    uint64_t prms_bypassed_lru;
+    uint64_t prms_mru_defended;
+    uint64_t prms_prefetch_hints;
+    uint64_t prms_working_set_expansions;
+    uint64_t prms_lir_retained;
 };
 
 /* Page Fault Handler Callback Type */
@@ -37,5 +44,8 @@ page_fault_handler_t page_fault_get_handler(void);
 int page_fault_dispatch(uint64_t fault_addr, uint64_t err_code, struct interrupt_frame *frame);
 void page_fault_get_stats(struct page_fault_stats *out_stats);
 void page_fault_reset_stats(void);
+
+void page_fault_enable_prms(bool enable);
+bool page_fault_is_prms_enabled(void);
 
 #endif /* ZEFITE_MM_FAULT_H */
