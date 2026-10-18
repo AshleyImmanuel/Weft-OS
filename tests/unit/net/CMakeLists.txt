@@ -1,0 +1,103 @@
+# Network Protocol Engine Test Targets
+add_executable(unit_tests_netdev
+    test_netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_netdev PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_netdev PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_netdev COMMAND unit_tests_netdev)
+
+add_executable(unit_tests_loopback
+    test_loopback.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_loopback PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_loopback PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_loopback COMMAND unit_tests_loopback)
+
+add_executable(unit_tests_ethernet
+    test_ethernet.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/ethernet.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_ethernet PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_ethernet PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_ethernet COMMAND unit_tests_ethernet)
+
+add_executable(unit_tests_arp
+    test_arp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/arp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/ethernet.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_arp PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_arp PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_arp COMMAND unit_tests_arp)
+
+add_executable(unit_tests_ipv4
+    test_ipv4.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/ipv4.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/arp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/ethernet.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_ipv4 PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_ipv4 PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_ipv4 COMMAND unit_tests_ipv4)
+
+add_executable(unit_tests_icmp
+    test_icmp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/icmp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/ipv4.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/arp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/ethernet.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_icmp PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_icmp PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_icmp COMMAND unit_tests_icmp)
+
+add_executable(unit_tests_udp
+    test_udp.c
+    ${ZEFITE_NET_FULL_STACK}
+)
+target_include_directories(unit_tests_udp PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_udp PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_udp COMMAND unit_tests_udp)
+
+add_executable(unit_tests_tcp
+    test_tcp.c
+    ${ZEFITE_NET_FULL_STACK}
+)
+target_include_directories(unit_tests_tcp PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_tcp PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_tcp COMMAND unit_tests_tcp)

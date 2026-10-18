@@ -57,8 +57,16 @@ set(ZEFITE_LIB_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/lib/sha256.c
 )
 
-# Hardware device drivers
+# Agnostic device model, device manager, and input queue framework
+set(ZEFITE_DEV_SOURCES
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/input.c
+)
+
+# Hardware device drivers and network interface drivers
 set(ZEFITE_DRIVERS_SOURCES
+    ${ZEFITE_DEV_SOURCES}
     ${CMAKE_SOURCE_DIR}/kernel/drivers/serial.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/vblk.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/ata.c
@@ -75,13 +83,13 @@ set(ZEFITE_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
     ${CMAKE_SOURCE_DIR}/kernel/core/panic.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/device.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/devmgr.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/bcache.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/input.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/arbitration.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/invariant.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/policy_engine.c
+)
+
+# Cross-subsystem policy coordination and runtime invariant monitoring
+set(ZEFITE_POLICY_SOURCES
+    ${CMAKE_SOURCE_DIR}/kernel/policy/arbitration.c
+    ${CMAKE_SOURCE_DIR}/kernel/policy/invariant.c
+    ${CMAKE_SOURCE_DIR}/kernel/policy/policy_engine.c
 )
 
 # Memory management subsystem
@@ -117,6 +125,7 @@ set(ZEFITE_SYSCALL_SOURCES
 
 # Filesystem subsystem
 set(ZEFITE_FS_SOURCES
+    ${CMAKE_SOURCE_DIR}/kernel/fs/bcache.c
     ${CMAKE_SOURCE_DIR}/kernel/fs/ext2.c
     ${CMAKE_SOURCE_DIR}/kernel/fs/vfs.c
 )
@@ -140,6 +149,8 @@ set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_SCHED_SOURCES}
     ${ZEFITE_SYSCALL_SOURCES}
     ${ZEFITE_FS_SOURCES}
+    ${ZEFITE_POLICY_SOURCES}
+    ${ZEFITE_DEV_SOURCES}
 )
 
 # Shared full network stack bundle for network tests
@@ -147,8 +158,8 @@ set(ZEFITE_NET_FULL_STACK
     ${ZEFITE_NET_SOURCES}
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/device.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )

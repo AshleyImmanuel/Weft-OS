@@ -10,6 +10,7 @@ set(KERNEL_SOURCES
     ${ZEFITE_KERNEL_FULL_CORE}
     ${CMAKE_SOURCE_DIR}/kernel/kernel_main.c
 )
+list(REMOVE_DUPLICATES KERNEL_SOURCES)
 
 add_executable(zefite_kernel ${KERNEL_SOURCES})
 

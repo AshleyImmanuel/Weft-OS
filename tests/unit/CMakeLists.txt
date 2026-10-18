@@ -1,0 +1,10 @@
+# Unit Tests Modular Subdirectories
+add_subdirectory(core)
+add_subdirectory(arch)
+add_subdirectory(mm)
+add_subdirectory(sched)
+add_subdirectory(syscall)
+add_subdirectory(fs)
+add_subdirectory(drivers)
+add_subdirectory(net)
+add_subdirectory(policy)

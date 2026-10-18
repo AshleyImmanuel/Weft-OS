@@ -10,9 +10,9 @@ add_executable(mkzefite_image
     ${CMAKE_SOURCE_DIR}/kernel/lib/sha256.c
     ${CMAKE_SOURCE_DIR}/kernel/fs/ext2.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/vblk.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/bcache.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/device.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/fs/bcache.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )
