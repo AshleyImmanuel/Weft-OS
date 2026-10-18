@@ -1,0 +1,860 @@
+#include "zefite/net/tcp.h"
+#include "zefite/net/ipv4.h"
+#include "zefite/net/arp.h"
+#include "zefite/kstring.h"
+
+/* Static Global Socket Table and Diagnostic State */
+static tcp_socket_t g_tcp_sockets[TCP_MAX_SOCKETS];
+static spinlock_t   g_tcp_lock = {0};
+static tcp_stats_t  g_tcp_stats = {0};
+static uint16_t     g_next_ephemeral_port = TCP_EPHEMERAL_PORT_MIN;
+static uint32_t     g_iss_counter = 0x12345678U;
+
+/* RFC 793 / RFC 1071 16-Bit One's Complement TCP Checksum */
+uint16_t tcp_checksum(uint32_t src_ip,
+                      uint32_t dest_ip,
+                      const void* tcp_segment,
+                      size_t len) {
+    if (!tcp_segment || len < TCP_HEADER_MIN_LEN) {
+        return 0;
+    }
+
+    tcp_pseudo_header_t ph;
+    kmemset(&ph, 0, sizeof(ph));
+    ph.src_ip = src_ip;
+    ph.dest_ip = dest_ip;
+    ph.zero = 0;
+    ph.protocol = IP_PROTO_TCP;
+    ph.tcp_length = net_htons((uint16_t)len);
+
+    uint32_t sum = 0;
+    const uint16_t* p = (const uint16_t*)&ph;
+    for (size_t i = 0; i < sizeof(ph) / 2; ++i) {
+        sum += net_ntohs(p[i]);
+    }
+
+    /* Sum TCP Header and Payload (treating checksum field at offset 16..17 as 0) */
+    const uint8_t* ptr = (const uint8_t*)tcp_segment;
+    size_t rem = len;
+    size_t offset = 0;
+
+    while (rem > 1) {
+        uint16_t word;
+        if (offset == 16) {
+            word = 0;
+        } else {
+            word = (uint16_t)(((uint16_t)ptr[offset] << 8) | (uint16_t)ptr[offset + 1]);
+        }
+        sum += word;
+        offset += 2;
+        rem -= 2;
+    }
+
+    if (rem == 1) {
+        uint16_t word = (uint16_t)((uint16_t)ptr[offset] << 8);
+        sum += word;
+    }
+
+    while (sum >> 16) {
+        sum = (sum & 0xFFFFU) + (sum >> 16);
+    }
+    uint16_t res = (uint16_t)(~sum);
+    return (res == 0) ? 0xFFFFU : res;
+}
+
+/* Internal Segment Transmission Dispatcher */
+static int tcp_send_segment_raw(uint32_t src_ip,
+                                uint32_t dest_ip,
+                                uint16_t src_port,
+                                uint16_t dest_port,
+                                uint32_t seq,
+                                uint32_t ack,
+                                uint8_t flags,
+                                uint16_t window,
+                                const void* payload,
+                                size_t payload_len) {
+    if (dest_ip == 0 || dest_port == 0) {
+        return -EINVAL;
+    }
+
+    if (src_ip == 0) {
+        ipv4_route_entry_t route;
+        int r_rc = ipv4_route_lookup(ipv4_get_default_routing_table(), dest_ip, &route);
+        if (r_rc == EOK && route.dev) {
+            src_ip = route.dev->ipv4_addr;
+        } else {
+            src_ip = net_ipv4(127, 0, 0, 1);
+        }
+    }
+
+    net_pkt_t pkt;
+    int rc = tcp_build_segment(&pkt, src_ip, dest_ip, src_port, dest_port,
+                               seq, ack, flags, window, payload, payload_len);
+    if (rc != EOK) {
+        return rc;
+    }
+
+    rc = ipv4_send_packet(ipv4_get_default_routing_table(),
+                          arp_get_default_table(),
+                          dest_ip,
+                          IP_PROTO_TCP,
+                          pkt.data,
+                          pkt.length);
+    if (rc == EOK) {
+        spinlock_acquire(&g_tcp_lock);
+        g_tcp_stats.tx_segments++;
+        g_tcp_stats.tx_bytes += payload_len;
+        spinlock_release(&g_tcp_lock);
+    }
+    return rc;
+}
+
+/* Packet Serialization API */
+int tcp_build_segment(net_pkt_t* pkt,
+                      uint32_t src_ip,
+                      uint32_t dest_ip,
+                      uint16_t src_port,
+                      uint16_t dest_port,
+                      uint32_t seq,
+                      uint32_t ack,
+                      uint8_t flags,
+                      uint16_t window,
+                      const void* payload,
+                      size_t payload_len) {
+    if (!pkt || src_port == 0 || dest_port == 0) {
+        return -EINVAL;
+    }
+
+    size_t total_len = TCP_HEADER_MIN_LEN + payload_len;
+    if (total_len > NET_PKT_BUFFER_SIZE) {
+        return -EMSGSIZE;
+    }
+
+    tcp_header_t* hdr = (tcp_header_t*)pkt->data;
+    kmemset(hdr, 0, TCP_HEADER_MIN_LEN);
+
+    hdr->src_port = net_htons(src_port);
+    hdr->dest_port = net_htons(dest_port);
+    hdr->seq_num = net_htonl(seq);
+    hdr->ack_num = net_htonl(ack);
+    tcp_set_header_len(hdr, TCP_HEADER_MIN_LEN);
+    hdr->flags = flags;
+    hdr->window_size = net_htons(window);
+    hdr->checksum = 0;
+    hdr->urgent_ptr = 0;
+
+    if (payload && payload_len > 0) {
+        kmemcpy(pkt->data + TCP_HEADER_MIN_LEN, payload, payload_len);
+    }
+
+    uint16_t csum = tcp_checksum(src_ip, dest_ip, pkt->data, total_len);
+    hdr->checksum = net_htons(csum);
+
+    pkt->length = (uint32_t)total_len;
+    pkt->head = 0;
+    pkt->tail = (uint32_t)total_len;
+    return EOK;
+}
+
+/* Packet Parsing API */
+int tcp_parse_segment(const void* buf,
+                      size_t len,
+                      tcp_header_t* out_hdr,
+                      const void** out_payload,
+                      size_t* out_payload_len) {
+    if (!buf || len < TCP_HEADER_MIN_LEN || !out_hdr) {
+        return -EINVAL;
+    }
+
+    const tcp_header_t* hdr = (const tcp_header_t*)buf;
+    size_t hdr_len = tcp_header_len(hdr);
+
+    if (hdr_len < TCP_HEADER_MIN_LEN || hdr_len > len) {
+        return -EINVAL;
+    }
+
+    out_hdr->src_port = net_ntohs(hdr->src_port);
+    out_hdr->dest_port = net_ntohs(hdr->dest_port);
+    out_hdr->seq_num = net_ntohl(hdr->seq_num);
+    out_hdr->ack_num = net_ntohl(hdr->ack_num);
+    out_hdr->data_offset_res = hdr->data_offset_res;
+    out_hdr->flags = hdr->flags;
+    out_hdr->window_size = net_ntohs(hdr->window_size);
+    out_hdr->checksum = net_ntohs(hdr->checksum);
+    out_hdr->urgent_ptr = net_ntohs(hdr->urgent_ptr);
+
+    if (out_payload) {
+        *out_payload = (const uint8_t*)buf + hdr_len;
+    }
+    if (out_payload_len) {
+        *out_payload_len = len - hdr_len;
+    }
+
+    return EOK;
+}
+
+/* Autonomous RFC 793 Reset Segment Dispatch */
+int tcp_send_rst(uint32_t src_ip,
+                 uint32_t dest_ip,
+                 uint16_t src_port,
+                 uint16_t dest_port,
+                 uint32_t seq,
+                 uint32_t ack,
+                 bool ack_valid) {
+    uint8_t flags = TCP_FLAG_RST;
+    uint32_t rst_seq = seq;
+    uint32_t rst_ack = 0;
+
+    if (ack_valid) {
+        rst_seq = ack;
+    } else {
+        flags |= TCP_FLAG_ACK;
+        rst_ack = seq + 1;
+    }
+
+    int rc = tcp_send_segment_raw(src_ip, dest_ip, src_port, dest_port,
+                                  rst_seq, rst_ack, flags, 0, NULL, 0);
+
+    spinlock_acquire(&g_tcp_lock);
+    g_tcp_stats.rst_sent++;
+    spinlock_release(&g_tcp_lock);
+
+    return rc;
+}
+
+/* Socket Allocation and Management */
+int tcp_socket_create(tcp_socket_t** out_sock) {
+    if (!out_sock) {
+        return -EINVAL;
+    }
+
+    spinlock_acquire(&g_tcp_lock);
+    for (size_t i = 0; i < TCP_MAX_SOCKETS; i++) {
+        if (!g_tcp_sockets[i].active) {
+            tcp_socket_t* sock = &g_tcp_sockets[i];
+            kmemset(sock, 0, sizeof(tcp_socket_t));
+            sock->id = (int)i;
+            sock->active = true;
+            sock->state = TCP_STATE_CLOSED;
+            sock->mss = TCP_DEFAULT_MSS;
+            sock->rcv_wnd = TCP_DEFAULT_WINDOW;
+            sock->snd_wnd = TCP_DEFAULT_WINDOW;
+            spinlock_init(&sock->lock);
+
+            *out_sock = sock;
+            spinlock_release(&g_tcp_lock);
+            return EOK;
+        }
+    }
+
+    spinlock_release(&g_tcp_lock);
+    return -ENOSPC;
+}
+
+int tcp_socket_bind(tcp_socket_t* sock, uint32_t local_ip, uint16_t local_port) {
+    if (!sock || !sock->active) {
+        return -EINVAL;
+    }
+
+    spinlock_acquire(&g_tcp_lock);
+
+    /* Allocate ephemeral port if 0 */
+    if (local_port == 0) {
+        bool found = false;
+        for (uint32_t attempt = 0; attempt < (TCP_EPHEMERAL_PORT_MAX - TCP_EPHEMERAL_PORT_MIN + 1); attempt++) {
+            uint16_t candidate = g_next_ephemeral_port;
+            if (g_next_ephemeral_port == TCP_EPHEMERAL_PORT_MAX) {
+                g_next_ephemeral_port = TCP_EPHEMERAL_PORT_MIN;
+            } else {
+                g_next_ephemeral_port++;
+            }
+
+            bool in_use = false;
+            for (size_t i = 0; i < TCP_MAX_SOCKETS; i++) {
+                if (g_tcp_sockets[i].active && g_tcp_sockets[i].local_port == candidate) {
+                    in_use = true;
+                    break;
+                }
+            }
+            if (!in_use) {
+                local_port = candidate;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            spinlock_release(&g_tcp_lock);
+            return -EADDRINUSE;
+        }
+    } else {
+        /* Verify port is not already bound */
+        for (size_t i = 0; i < TCP_MAX_SOCKETS; i++) {
+            if (g_tcp_sockets[i].active &&
+                &g_tcp_sockets[i] != sock &&
+                g_tcp_sockets[i].local_port == local_port) {
+                if (g_tcp_sockets[i].local_ip == 0 ||
+                    local_ip == 0 ||
+                    g_tcp_sockets[i].local_ip == local_ip) {
+                    spinlock_release(&g_tcp_lock);
+                    return -EADDRINUSE;
+                }
+            }
+        }
+    }
+
+    spinlock_acquire(&sock->lock);
+    sock->local_ip = local_ip;
+    sock->local_port = local_port;
+    spinlock_release(&sock->lock);
+
+    spinlock_release(&g_tcp_lock);
+    return EOK;
+}
+
+int tcp_socket_listen(tcp_socket_t* sock) {
+    if (!sock || !sock->active) {
+        return -EINVAL;
+    }
+
+    if (sock->local_port == 0) {
+        int rc = tcp_socket_bind(sock, sock->local_ip, 0);
+        if (rc != EOK) {
+            return rc;
+        }
+    }
+
+    spinlock_acquire(&sock->lock);
+    sock->state = TCP_STATE_LISTEN;
+    spinlock_release(&sock->lock);
+    return EOK;
+}
+
+int tcp_socket_connect(tcp_socket_t* sock, uint32_t remote_ip, uint16_t remote_port) {
+    if (!sock || !sock->active || remote_ip == 0 || remote_port == 0) {
+        return -EINVAL;
+    }
+
+    if (sock->local_port == 0) {
+        int rc = tcp_socket_bind(sock, sock->local_ip, 0);
+        if (rc != EOK) {
+            return rc;
+        }
+    }
+
+    spinlock_acquire(&sock->lock);
+    sock->remote_ip = remote_ip;
+    sock->remote_port = remote_port;
+
+    if (sock->local_ip == 0) {
+        ipv4_route_entry_t route;
+        int r_rc = ipv4_route_lookup(ipv4_get_default_routing_table(), remote_ip, &route);
+        if (r_rc == EOK && route.dev) {
+            sock->local_ip = route.dev->ipv4_addr;
+        } else {
+            sock->local_ip = net_ipv4(127, 0, 0, 1);
+        }
+    }
+
+    /* Initialize Initial Send Sequence Number (ISS) */
+    sock->iss = ++g_iss_counter;
+    sock->snd_una = sock->iss;
+    sock->snd_nxt = sock->iss + 1;
+    sock->state = TCP_STATE_SYN_SENT;
+
+    uint32_t src_ip = sock->local_ip;
+    uint16_t src_port = sock->local_port;
+    uint32_t iss = sock->iss;
+    uint16_t rcv_wnd = (uint16_t)sock->rcv_wnd;
+    spinlock_release(&sock->lock);
+
+    /* Dispatch initial SYN segment */
+    return tcp_send_segment_raw(src_ip, remote_ip, src_port, remote_port,
+                                iss, 0, TCP_FLAG_SYN, rcv_wnd, NULL, 0);
+}
+
+int tcp_socket_send(tcp_socket_t* sock, const void* data, size_t len) {
+    if (!sock || !sock->active || !data || len == 0) {
+        return -EINVAL;
+    }
+
+    spinlock_acquire(&sock->lock);
+    if (sock->state != TCP_STATE_ESTABLISHED && sock->state != TCP_STATE_CLOSE_WAIT) {
+        spinlock_release(&sock->lock);
+        return -ENOTCONN;
+    }
+
+    uint32_t src_ip = sock->local_ip;
+    uint32_t dest_ip = sock->remote_ip;
+    uint16_t src_port = sock->local_port;
+    uint16_t dest_port = sock->remote_port;
+    uint32_t seq = sock->snd_nxt;
+    uint32_t ack = sock->rcv_nxt;
+    uint16_t rcv_wnd = (uint16_t)sock->rcv_wnd;
+
+    /* Advance next sequence number */
+    sock->snd_nxt += (uint32_t)len;
+    sock->tx_segments++;
+    sock->tx_bytes += len;
+    spinlock_release(&sock->lock);
+
+    /* Send data segment with PSH and ACK flags */
+    return tcp_send_segment_raw(src_ip, dest_ip, src_port, dest_port,
+                                seq, ack, TCP_FLAG_ACK | TCP_FLAG_PSH,
+                                rcv_wnd, data, len);
+}
+
+int tcp_socket_recv(tcp_socket_t* sock, void* buf, size_t max_len, size_t* out_len) {
+    if (!sock || !sock->active || !buf || max_len == 0) {
+        return -EINVAL;
+    }
+
+    spinlock_acquire(&sock->lock);
+    if (sock->rx_count == 0) {
+        if (sock->state == TCP_STATE_CLOSE_WAIT || sock->state == TCP_STATE_CLOSED) {
+            if (out_len) *out_len = 0;
+            spinlock_release(&sock->lock);
+            return EOK; /* EOF */
+        }
+        spinlock_release(&sock->lock);
+        return -EAGAIN;
+    }
+
+    size_t to_read = (max_len < sock->rx_count) ? max_len : sock->rx_count;
+    uint8_t* dest = (uint8_t*)buf;
+
+    for (size_t i = 0; i < to_read; i++) {
+        dest[i] = sock->rx_buf[sock->rx_tail];
+        sock->rx_tail = (sock->rx_tail + 1) % TCP_RX_BUFFER_SIZE;
+    }
+
+    sock->rx_count -= to_read;
+    if (out_len) {
+        *out_len = to_read;
+    }
+
+    spinlock_release(&sock->lock);
+    return EOK;
+}
+
+int tcp_socket_close(tcp_socket_t* sock) {
+    if (!sock || !sock->active) {
+        return -EINVAL;
+    }
+
+    spinlock_acquire(&sock->lock);
+    tcp_state_t prev_state = sock->state;
+
+    if (prev_state == TCP_STATE_CLOSED) {
+        sock->active = false;
+        spinlock_release(&sock->lock);
+        return EOK;
+    }
+
+    if (prev_state == TCP_STATE_LISTEN || prev_state == TCP_STATE_SYN_SENT) {
+        sock->state = TCP_STATE_CLOSED;
+        sock->active = false;
+        spinlock_release(&sock->lock);
+        return EOK;
+    }
+
+    if (prev_state == TCP_STATE_ESTABLISHED) {
+        uint32_t src_ip = sock->local_ip;
+        uint32_t dest_ip = sock->remote_ip;
+        uint16_t src_port = sock->local_port;
+        uint16_t dest_port = sock->remote_port;
+        uint32_t seq = sock->snd_nxt;
+        uint32_t ack = sock->rcv_nxt;
+        uint16_t rcv_wnd = (uint16_t)sock->rcv_wnd;
+
+        sock->snd_nxt += 1;
+        sock->state = TCP_STATE_FIN_WAIT_1;
+        spinlock_release(&sock->lock);
+
+        return tcp_send_segment_raw(src_ip, dest_ip, src_port, dest_port,
+                                    seq, ack, TCP_FLAG_FIN | TCP_FLAG_ACK,
+                                    rcv_wnd, NULL, 0);
+    }
+
+    if (prev_state == TCP_STATE_CLOSE_WAIT) {
+        uint32_t src_ip = sock->local_ip;
+        uint32_t dest_ip = sock->remote_ip;
+        uint16_t src_port = sock->local_port;
+        uint16_t dest_port = sock->remote_port;
+        uint32_t seq = sock->snd_nxt;
+        uint32_t ack = sock->rcv_nxt;
+        uint16_t rcv_wnd = (uint16_t)sock->rcv_wnd;
+
+        sock->snd_nxt += 1;
+        sock->state = TCP_STATE_LAST_ACK;
+        spinlock_release(&sock->lock);
+
+        return tcp_send_segment_raw(src_ip, dest_ip, src_port, dest_port,
+                                    seq, ack, TCP_FLAG_FIN | TCP_FLAG_ACK,
+                                    rcv_wnd, NULL, 0);
+    }
+
+    spinlock_release(&sock->lock);
+    return EOK;
+}
+
+int tcp_socket_set_callback(tcp_socket_t* sock, tcp_data_callback_fn cb, void* arg) {
+    if (!sock || !sock->active) {
+        return -EINVAL;
+    }
+
+    spinlock_acquire(&sock->lock);
+    sock->rx_callback = cb;
+    sock->callback_arg = arg;
+    spinlock_release(&sock->lock);
+    return EOK;
+}
+
+/* RFC 793 State Machine Ingress Logic */
+int tcp_process_segment(tcp_socket_t* sock,
+                        uint32_t src_ip,
+                        const tcp_header_t* hdr,
+                        const void* payload,
+                        size_t payload_len) {
+    if (!sock || !hdr) {
+        return -EINVAL;
+    }
+
+    uint16_t src_port = hdr->src_port;
+    uint32_t seq = hdr->seq_num;
+    uint32_t ack = hdr->ack_num;
+    uint8_t  flags = hdr->flags;
+    uint16_t window = hdr->window_size;
+
+    spinlock_acquire(&sock->lock);
+    sock->rx_segments++;
+
+    /* 1. In State LISTEN */
+    if (sock->state == TCP_STATE_LISTEN) {
+        if (flags & TCP_FLAG_RST) {
+            spinlock_release(&sock->lock);
+            return EOK;
+        }
+        if (flags & TCP_FLAG_ACK) {
+            spinlock_release(&sock->lock);
+            return tcp_send_rst(sock->local_ip, src_ip, sock->local_port, src_port, ack, 0, true);
+        }
+        if (flags & TCP_FLAG_SYN) {
+            sock->remote_ip = src_ip;
+            sock->remote_port = src_port;
+            sock->irs = seq;
+            sock->rcv_nxt = seq + 1;
+            sock->snd_wnd = window;
+
+            sock->iss = ++g_iss_counter;
+            sock->snd_una = sock->iss;
+            sock->snd_nxt = sock->iss + 1;
+            sock->state = TCP_STATE_SYN_RECEIVED;
+
+            uint32_t my_ip = sock->local_ip;
+            uint16_t my_port = sock->local_port;
+            uint32_t my_seq = sock->iss;
+            uint32_t my_ack = sock->rcv_nxt;
+            uint16_t my_wnd = (uint16_t)sock->rcv_wnd;
+            spinlock_release(&sock->lock);
+
+            return tcp_send_segment_raw(my_ip, src_ip, my_port, src_port,
+                                        my_seq, my_ack, TCP_FLAG_SYN | TCP_FLAG_ACK,
+                                        my_wnd, NULL, 0);
+        }
+        spinlock_release(&sock->lock);
+        return EOK;
+    }
+
+    /* 2. In State SYN_SENT */
+    if (sock->state == TCP_STATE_SYN_SENT) {
+        if (flags & TCP_FLAG_ACK) {
+            if (ack != sock->snd_nxt) {
+                if (!(flags & TCP_FLAG_RST)) {
+                    spinlock_release(&sock->lock);
+                    return tcp_send_rst(sock->local_ip, src_ip, sock->local_port, src_port, ack, 0, true);
+                }
+                spinlock_release(&sock->lock);
+                return EOK;
+            }
+        }
+        if (flags & TCP_FLAG_RST) {
+            sock->state = TCP_STATE_CLOSED;
+            spinlock_acquire(&g_tcp_lock);
+            g_tcp_stats.conn_aborted++;
+            spinlock_release(&g_tcp_lock);
+            spinlock_release(&sock->lock);
+            return EOK;
+        }
+        if ((flags & (TCP_FLAG_SYN | TCP_FLAG_ACK)) == (TCP_FLAG_SYN | TCP_FLAG_ACK)) {
+            sock->irs = seq;
+            sock->rcv_nxt = seq + 1;
+            sock->snd_una = ack;
+            sock->snd_wnd = window;
+            sock->state = TCP_STATE_ESTABLISHED;
+
+            spinlock_acquire(&g_tcp_lock);
+            g_tcp_stats.conn_opened++;
+            spinlock_release(&g_tcp_lock);
+
+            uint32_t my_ip = sock->local_ip;
+            uint16_t my_port = sock->local_port;
+            uint32_t my_seq = sock->snd_nxt;
+            uint32_t my_ack = sock->rcv_nxt;
+            uint16_t my_wnd = (uint16_t)sock->rcv_wnd;
+            spinlock_release(&sock->lock);
+
+            /* Reply with final ACK to complete 3-way handshake */
+            return tcp_send_segment_raw(my_ip, src_ip, my_port, src_port,
+                                        my_seq, my_ack, TCP_FLAG_ACK,
+                                        my_wnd, NULL, 0);
+        }
+        spinlock_release(&sock->lock);
+        return EOK;
+    }
+
+    /* 3. In State SYN_RECEIVED */
+    if (sock->state == TCP_STATE_SYN_RECEIVED) {
+        if (flags & TCP_FLAG_RST) {
+            sock->state = TCP_STATE_LISTEN;
+            spinlock_acquire(&g_tcp_lock);
+            g_tcp_stats.conn_aborted++;
+            spinlock_release(&g_tcp_lock);
+            spinlock_release(&sock->lock);
+            return EOK;
+        }
+        if (flags & TCP_FLAG_ACK) {
+            if (TCP_SEQ_LEQ(sock->snd_una, ack) && TCP_SEQ_LEQ(ack, sock->snd_nxt)) {
+                sock->snd_una = ack;
+                sock->snd_wnd = window;
+                sock->state = TCP_STATE_ESTABLISHED;
+
+                spinlock_acquire(&g_tcp_lock);
+                g_tcp_stats.conn_opened++;
+                spinlock_release(&g_tcp_lock);
+            }
+        }
+    }
+
+    /* 4. In State ESTABLISHED, FIN_WAIT_1, FIN_WAIT_2, CLOSE_WAIT, CLOSING, LAST_ACK, TIME_WAIT */
+    if (sock->state >= TCP_STATE_ESTABLISHED) {
+        if (flags & TCP_FLAG_RST) {
+            sock->state = TCP_STATE_CLOSED;
+            sock->active = false;
+            spinlock_acquire(&g_tcp_lock);
+            g_tcp_stats.conn_aborted++;
+            spinlock_release(&g_tcp_lock);
+            spinlock_release(&sock->lock);
+            return EOK;
+        }
+
+        /* Update acknowledgment */
+        if (flags & TCP_FLAG_ACK) {
+            if (TCP_SEQ_GT(ack, sock->snd_una) && TCP_SEQ_LEQ(ack, sock->snd_nxt)) {
+                sock->snd_una = ack;
+            }
+            sock->snd_wnd = window;
+        }
+
+        /* Stream payload reception */
+        if (payload_len > 0 && (sock->state == TCP_STATE_ESTABLISHED || sock->state == TCP_STATE_FIN_WAIT_1 || sock->state == TCP_STATE_FIN_WAIT_2)) {
+            if (seq == sock->rcv_nxt) {
+                const uint8_t* p = (const uint8_t*)payload;
+                size_t space = TCP_RX_BUFFER_SIZE - sock->rx_count;
+                size_t copy_bytes = (payload_len < space) ? payload_len : space;
+
+                for (size_t i = 0; i < copy_bytes; i++) {
+                    sock->rx_buf[sock->rx_head] = p[i];
+                    sock->rx_head = (sock->rx_head + 1) % TCP_RX_BUFFER_SIZE;
+                }
+                sock->rx_count += copy_bytes;
+                sock->rx_bytes += copy_bytes;
+                sock->rcv_nxt += (uint32_t)payload_len;
+
+                /* Trigger stream delivery callback if registered */
+                if (sock->rx_callback && copy_bytes > 0) {
+                    tcp_data_callback_fn cb = sock->rx_callback;
+                    void* cb_arg = sock->callback_arg;
+                    spinlock_release(&sock->lock);
+                    cb(sock, p, copy_bytes, cb_arg);
+                    spinlock_acquire(&sock->lock);
+                }
+
+                /* Acknowledge received payload octets */
+                uint32_t my_ip = sock->local_ip;
+                uint16_t my_port = sock->local_port;
+                uint32_t my_seq = sock->snd_nxt;
+                uint32_t my_ack = sock->rcv_nxt;
+                uint16_t my_wnd = (uint16_t)sock->rcv_wnd;
+                spinlock_release(&sock->lock);
+
+                tcp_send_segment_raw(my_ip, src_ip, my_port, src_port,
+                                     my_seq, my_ack, TCP_FLAG_ACK,
+                                     my_wnd, NULL, 0);
+                return EOK;
+            }
+        }
+
+        /* FIN processing */
+        if (flags & TCP_FLAG_FIN) {
+            sock->rcv_nxt += 1;
+
+            uint32_t my_ip = sock->local_ip;
+            uint16_t my_port = sock->local_port;
+            uint32_t my_seq = sock->snd_nxt;
+            uint32_t my_ack = sock->rcv_nxt;
+            uint16_t my_wnd = (uint16_t)sock->rcv_wnd;
+
+            if (sock->state == TCP_STATE_ESTABLISHED) {
+                sock->state = TCP_STATE_CLOSE_WAIT;
+            } else if (sock->state == TCP_STATE_FIN_WAIT_1) {
+                if (flags & TCP_FLAG_ACK && ack == sock->snd_nxt) {
+                    sock->state = TCP_STATE_TIME_WAIT;
+                } else {
+                    sock->state = TCP_STATE_CLOSING;
+                }
+            } else if (sock->state == TCP_STATE_FIN_WAIT_2) {
+                sock->state = TCP_STATE_TIME_WAIT;
+            }
+
+            spinlock_release(&sock->lock);
+
+            /* Acknowledge peer FIN */
+            tcp_send_segment_raw(my_ip, src_ip, my_port, src_port,
+                                 my_seq, my_ack, TCP_FLAG_ACK,
+                                 my_wnd, NULL, 0);
+            return EOK;
+        }
+
+        /* Check for ACK in closing states */
+        if (sock->state == TCP_STATE_FIN_WAIT_1 && (flags & TCP_FLAG_ACK)) {
+            if (ack == sock->snd_nxt) {
+                sock->state = TCP_STATE_FIN_WAIT_2;
+            }
+        } else if (sock->state == TCP_STATE_CLOSING && (flags & TCP_FLAG_ACK)) {
+            if (ack == sock->snd_nxt) {
+                sock->state = TCP_STATE_TIME_WAIT;
+            }
+        } else if (sock->state == TCP_STATE_LAST_ACK && (flags & TCP_FLAG_ACK)) {
+            if (ack == sock->snd_nxt) {
+                sock->state = TCP_STATE_CLOSED;
+                sock->active = false;
+                spinlock_acquire(&g_tcp_lock);
+                g_tcp_stats.conn_closed++;
+                spinlock_release(&g_tcp_lock);
+            }
+        }
+    }
+
+    spinlock_release(&sock->lock);
+    return EOK;
+}
+
+/* Layer 4 Ingress Demultiplexer */
+int tcp_rx_handler(net_device_t* dev,
+                   const ipv4_header_t* ip_hdr,
+                   const void* payload,
+                   size_t len) {
+    (void)dev;
+    if (!ip_hdr || !payload || len < TCP_HEADER_MIN_LEN) {
+        spinlock_acquire(&g_tcp_lock);
+        g_tcp_stats.dropped_malformed++;
+        spinlock_release(&g_tcp_lock);
+        return -EINVAL;
+    }
+
+    /* Verify RFC 793 TCP Checksum */
+    const tcp_header_t* raw_hdr = (const tcp_header_t*)payload;
+    uint16_t calc_csum = tcp_checksum(ip_hdr->src_ip, ip_hdr->dest_ip, payload, len);
+    if (net_ntohs(raw_hdr->checksum) != calc_csum) {
+        spinlock_acquire(&g_tcp_lock);
+        g_tcp_stats.bad_checksum++;
+        spinlock_release(&g_tcp_lock);
+        return -EINVAL;
+    }
+
+    tcp_header_t hdr;
+    const void* tcp_payload = NULL;
+    size_t tcp_payload_len = 0;
+
+    int rc = tcp_parse_segment(payload, len, &hdr, &tcp_payload, &tcp_payload_len);
+    if (rc != EOK) {
+        spinlock_acquire(&g_tcp_lock);
+        g_tcp_stats.dropped_malformed++;
+        spinlock_release(&g_tcp_lock);
+        return rc;
+    }
+
+    spinlock_acquire(&g_tcp_lock);
+    g_tcp_stats.rx_segments++;
+    g_tcp_stats.rx_bytes += tcp_payload_len;
+
+    tcp_socket_t* matched = NULL;
+
+    /* 1. Exact 4-tuple match */
+    for (size_t i = 0; i < TCP_MAX_SOCKETS; i++) {
+        tcp_socket_t* s = &g_tcp_sockets[i];
+        if (s->active &&
+            s->local_port == hdr.dest_port &&
+            s->remote_port == hdr.src_port &&
+            s->remote_ip == ip_hdr->src_ip &&
+            (s->local_ip == 0 || s->local_ip == ip_hdr->dest_ip)) {
+            matched = s;
+            break;
+        }
+    }
+
+    /* 2. Listener 2-tuple match */
+    if (!matched) {
+        for (size_t i = 0; i < TCP_MAX_SOCKETS; i++) {
+            tcp_socket_t* s = &g_tcp_sockets[i];
+            if (s->active &&
+                s->state == TCP_STATE_LISTEN &&
+                s->local_port == hdr.dest_port &&
+                (s->local_ip == 0 || s->local_ip == ip_hdr->dest_ip)) {
+                matched = s;
+                break;
+            }
+        }
+    }
+
+    spinlock_release(&g_tcp_lock);
+
+    /* 3. Non-existent port: dispatch RFC 793 RST */
+    if (!matched) {
+        if (!(hdr.flags & TCP_FLAG_RST)) {
+            tcp_send_rst(ip_hdr->dest_ip, ip_hdr->src_ip, hdr.dest_port, hdr.src_port,
+                         hdr.seq_num, hdr.ack_num, (hdr.flags & TCP_FLAG_ACK) != 0);
+        }
+        return EOK;
+    }
+
+    return tcp_process_segment(matched, ip_hdr->src_ip, &hdr, tcp_payload, tcp_payload_len);
+}
+
+/* Subsystem Lifecycle */
+void tcp_init(void) {
+    spinlock_acquire(&g_tcp_lock);
+    kmemset(g_tcp_sockets, 0, sizeof(g_tcp_sockets));
+    kmemset(&g_tcp_stats, 0, sizeof(g_tcp_stats));
+    g_next_ephemeral_port = TCP_EPHEMERAL_PORT_MIN;
+    g_iss_counter = 0x12345678U;
+    spinlock_release(&g_tcp_lock);
+
+    /* Register Layer 4 Protocol Handler with IPv4 Subsystem */
+    ipv4_register_handler(ipv4_get_default_registry(), IP_PROTO_TCP, tcp_rx_handler);
+}
+
+void tcp_get_stats(tcp_stats_t* out_stats) {
+    if (!out_stats) {
+        return;
+    }
+    spinlock_acquire(&g_tcp_lock);
+    kmemcpy(out_stats, &g_tcp_stats, sizeof(tcp_stats_t));
+    spinlock_release(&g_tcp_lock);
+}
+
+void tcp_reset_stats(void) {
+    spinlock_acquire(&g_tcp_lock);
+    kmemset(&g_tcp_stats, 0, sizeof(tcp_stats_t));
+    spinlock_release(&g_tcp_lock);
+}

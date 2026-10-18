@@ -525,6 +525,14 @@ target_include_directories(unit_tests_udp PRIVATE ${CMAKE_SOURCE_DIR}/kernel/inc
 target_compile_definitions(unit_tests_udp PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_udp COMMAND unit_tests_udp)
 
+add_executable(unit_tests_tcp
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_tcp.c
+    ${ZEFITE_NET_FULL_STACK}
+)
+target_include_directories(unit_tests_tcp PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_tcp PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_tcp COMMAND unit_tests_tcp)
+
 # ------------------------------------------------------------------------------
 # 6. Experimental Subsystem: Hardware Telemetry and Page Faults (Phase EXP01)
 # ------------------------------------------------------------------------------

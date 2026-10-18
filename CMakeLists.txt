@@ -128,6 +128,7 @@ set(ZEFITE_NET_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/net/ipv4.c
     ${CMAKE_SOURCE_DIR}/kernel/net/icmp.c
     ${CMAKE_SOURCE_DIR}/kernel/net/udp.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/tcp.c
     ${CMAKE_SOURCE_DIR}/kernel/net/net.c
 )
 

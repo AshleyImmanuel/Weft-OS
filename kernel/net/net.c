@@ -17,5 +17,8 @@ int net_subsystem_init(void) {
     /* 5. Initialize User Datagram Protocol Engine and Socket Table */
     udp_init();
 
+    /* 6. Initialize Transmission Control Protocol Engine and TCB Table */
+    tcp_init();
+
     return EOK;
 }
