@@ -521,5 +521,19 @@ target_include_directories(unit_tests_arbitration PRIVATE ${CMAKE_SOURCE_DIR}/ke
 target_compile_definitions(unit_tests_arbitration PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_arbitration COMMAND unit_tests_arbitration)
 
+# ------------------------------------------------------------------------------
+# 10. Experimental Subsystem: Runtime Invariant Monitoring (Phase EXP05)
+# ------------------------------------------------------------------------------
+
+add_executable(unit_tests_invariant
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_invariant.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/invariant.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_invariant PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_invariant PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_invariant COMMAND unit_tests_invariant)
+
 
 
