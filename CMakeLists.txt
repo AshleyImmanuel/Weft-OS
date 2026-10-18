@@ -80,6 +80,7 @@ set(ZEFITE_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/core/input.c
     ${CMAKE_SOURCE_DIR}/kernel/core/arbitration.c
     ${CMAKE_SOURCE_DIR}/kernel/core/invariant.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/policy_engine.c
 )
 
 # Memory management subsystem

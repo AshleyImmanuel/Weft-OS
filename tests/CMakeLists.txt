@@ -535,5 +535,19 @@ target_include_directories(unit_tests_invariant PRIVATE ${CMAKE_SOURCE_DIR}/kern
 target_compile_definitions(unit_tests_invariant PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_invariant COMMAND unit_tests_invariant)
 
+# ------------------------------------------------------------------------------
+# 11. Experimental Subsystem: Policy Engine and Cost Gates (Phase EXP06)
+# ------------------------------------------------------------------------------
+
+add_executable(unit_tests_policy_engine
+    ${CMAKE_SOURCE_DIR}/tests/unit/test_policy_engine.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/policy_engine.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_policy_engine PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_policy_engine PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_policy_engine COMMAND unit_tests_policy_engine)
+
 
 
