@@ -162,6 +162,8 @@ set(ZEFITE_VIDEO_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/video/compositor.c
     ${CMAKE_SOURCE_DIR}/kernel/video/compositor_service.c
     ${CMAKE_SOURCE_DIR}/kernel/video/winclient.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/app_manifest.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/app_launch.c
 )
 
 # Composite kernel runtime bundle for process / syscall / integration tests

@@ -56,5 +56,7 @@
 #include "zefite/video/winproto.h"
 #include "zefite/video/compositor_service.h"
 #include "zefite/video/winclient.h"
+#include "zefite/video/app_manifest.h"
+#include "zefite/video/app_launch.h"
 
 #endif /* ZEFITE_KERNEL_H */
