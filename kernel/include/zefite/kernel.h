@@ -53,5 +53,8 @@
 #include "zefite/video/font.h"
 #include "zefite/video/input_pipeline.h"
 #include "zefite/video/compositor.h"
+#include "zefite/video/winproto.h"
+#include "zefite/video/compositor_service.h"
+#include "zefite/video/winclient.h"
 
 #endif /* ZEFITE_KERNEL_H */

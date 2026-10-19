@@ -89,3 +89,11 @@ target_include_directories(unit_tests_compositor PRIVATE ${CMAKE_SOURCE_DIR}/ker
 target_compile_definitions(unit_tests_compositor PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_compositor COMMAND unit_tests_compositor)
 
+add_executable(unit_tests_winproto
+    test_winproto.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+)
+target_include_directories(unit_tests_winproto PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_winproto PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_winproto COMMAND unit_tests_winproto)
+
