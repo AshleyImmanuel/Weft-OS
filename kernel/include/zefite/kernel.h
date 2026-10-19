@@ -58,5 +58,6 @@
 #include "zefite/video/winclient.h"
 #include "zefite/video/app_manifest.h"
 #include "zefite/video/app_launch.h"
+#include "zefite/video/shell.h"
 
 #endif /* ZEFITE_KERNEL_H */

@@ -105,3 +105,12 @@ target_include_directories(unit_tests_app_launch PRIVATE ${CMAKE_SOURCE_DIR}/ker
 target_compile_definitions(unit_tests_app_launch PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_app_launch COMMAND unit_tests_app_launch)
 
+add_executable(unit_tests_shell
+    test_shell.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+)
+target_include_directories(unit_tests_shell PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_shell PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_shell COMMAND unit_tests_shell)
+
+
