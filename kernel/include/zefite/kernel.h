@@ -60,5 +60,6 @@
 #include "zefite/video/app_launch.h"
 #include "zefite/video/shell.h"
 #include "zefite/video/accessories.h"
+#include "zefite/video/settings.h"
 
 #endif /* ZEFITE_KERNEL_H */
