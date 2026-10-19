@@ -65,5 +65,6 @@
 #include "zefite/video/lockscreen.h"
 #include "zefite/video/clipboard.h"
 #include "zefite/video/workspace.h"
+#include "zefite/video/multimon.h"
 
 #endif /* ZEFITE_KERNEL_H */
