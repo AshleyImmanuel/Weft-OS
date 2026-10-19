@@ -129,4 +129,13 @@ target_include_directories(unit_tests_settings PRIVATE ${CMAKE_SOURCE_DIR}/kerne
 target_compile_definitions(unit_tests_settings PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_settings COMMAND unit_tests_settings)
 
+add_executable(unit_tests_notification
+    test_notification.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+)
+target_include_directories(unit_tests_notification PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_notification PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_notification COMMAND unit_tests_notification)
+
+
 

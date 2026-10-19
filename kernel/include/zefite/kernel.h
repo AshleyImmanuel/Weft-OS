@@ -61,5 +61,6 @@
 #include "zefite/video/shell.h"
 #include "zefite/video/accessories.h"
 #include "zefite/video/settings.h"
+#include "zefite/video/notification.h"
 
 #endif /* ZEFITE_KERNEL_H */
