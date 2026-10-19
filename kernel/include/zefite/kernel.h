@@ -67,4 +67,7 @@
 #include "zefite/video/workspace.h"
 #include "zefite/video/multimon.h"
 
+/* Applications & Packaging Subsystem */
+#include "zefite/apps/app_contract.h"
+
 #endif /* ZEFITE_KERNEL_H */

@@ -174,6 +174,11 @@ set(ZEFITE_VIDEO_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/video/multimon.c
 )
 
+# Applications & packaging subsystem
+set(ZEFITE_APPS_SOURCES
+    ${CMAKE_SOURCE_DIR}/kernel/apps/app_contract.c
+)
+
 # Composite kernel runtime bundle for process / syscall / integration tests
 set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_LIB_SOURCES}
@@ -186,6 +191,7 @@ set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_DEV_SOURCES}
     ${ZEFITE_NET_SOURCES}
     ${ZEFITE_VIDEO_SOURCES}
+    ${ZEFITE_APPS_SOURCES}
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/virtio_net.c

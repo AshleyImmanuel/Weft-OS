@@ -143,6 +143,9 @@
 #ifndef ENODATA
 #define ENODATA         61   /* No data available */
 #endif
+#ifndef EBADMSG
+#define EBADMSG         74   /* Not a data message / Bad message */
+#endif
 #ifndef EOVERFLOW
 #define EOVERFLOW       75   /* Value too large for defined data type */
 #endif
