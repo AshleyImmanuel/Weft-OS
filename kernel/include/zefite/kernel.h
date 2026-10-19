@@ -52,5 +52,6 @@
 #include "zefite/video/damage.h"
 #include "zefite/video/font.h"
 #include "zefite/video/input_pipeline.h"
+#include "zefite/video/compositor.h"
 
 #endif /* ZEFITE_KERNEL_H */

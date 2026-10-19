@@ -67,3 +67,25 @@ add_executable(unit_tests_input_pipeline
 target_include_directories(unit_tests_input_pipeline PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_input_pipeline PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_input_pipeline COMMAND unit_tests_input_pipeline)
+
+add_executable(unit_tests_compositor
+    test_compositor.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/compositor.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/input_pipeline.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/surface.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/framebuffer.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/damage.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/font.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/input.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/vinput.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/bootinfo.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/heap.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_compositor PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_compositor PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_compositor COMMAND unit_tests_compositor)
+
