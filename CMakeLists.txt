@@ -165,6 +165,7 @@ set(ZEFITE_VIDEO_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/video/app_manifest.c
     ${CMAKE_SOURCE_DIR}/kernel/video/app_launch.c
     ${CMAKE_SOURCE_DIR}/kernel/video/shell.c
+    ${CMAKE_SOURCE_DIR}/kernel/video/accessories.c
 )
 
 # Composite kernel runtime bundle for process / syscall / integration tests
