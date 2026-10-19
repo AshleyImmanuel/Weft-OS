@@ -152,8 +152,12 @@ add_executable(unit_tests_clipboard
 target_include_directories(unit_tests_clipboard PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_clipboard PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_clipboard COMMAND unit_tests_clipboard)
-
-
-
+add_executable(unit_tests_workspace
+    test_workspace.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+)
+target_include_directories(unit_tests_workspace PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_workspace PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_workspace COMMAND unit_tests_workspace)
 
 
