@@ -145,6 +145,15 @@ target_include_directories(unit_tests_lockscreen PRIVATE ${CMAKE_SOURCE_DIR}/ker
 target_compile_definitions(unit_tests_lockscreen PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_lockscreen COMMAND unit_tests_lockscreen)
 
+add_executable(unit_tests_clipboard
+    test_clipboard.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+)
+target_include_directories(unit_tests_clipboard PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_clipboard PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_clipboard COMMAND unit_tests_clipboard)
+
+
 
 
 
