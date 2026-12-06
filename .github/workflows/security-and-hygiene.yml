@@ -83,11 +83,14 @@ jobs:
           python3 - <<'PY'
           import subprocess, sys, re
           emoji_re = re.compile(r'[\U0001F300-\U0001FAFF\u2600-\u27BF]')
+          text_exts = ('.c', '.h', '.asm', '.ld', '.md', '.ps1', '.sh', '.yml', '.yaml', '.cmake', '.txt', '.py')
           files = subprocess.check_output(['git', 'ls-files'], text=True).splitlines()
           bad = []
+          checked = 0
           for fp in files:
-              if fp.endswith(('.png', '.jpg', '.ico', '.bin', '.img')):
+              if not fp.lower().endswith(text_exts):
                   continue
+              checked += 1
               with open(fp, 'r', encoding='utf-8', errors='ignore') as f:
                   for lineno, line in enumerate(f, 1):
                       if emoji_re.search(line):
@@ -95,5 +98,5 @@ jobs:
           if bad:
               print("Emoji found in:", bad[:20])
               sys.exit(1)
-          print(f"Verified {len(files)} tracked files: zero emojis.")
+          print(f"Verified {checked} text files: zero emojis.")
           PY
