@@ -55,6 +55,8 @@ set(ZEFITE_LIB_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/mbr.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/sha256.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/sha512.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/ed25519.c
 )
 
 # Agnostic device model, device manager, and input queue framework
@@ -177,11 +179,96 @@ set(ZEFITE_VIDEO_SOURCES
 # Applications & packaging subsystem
 set(ZEFITE_APPS_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/apps/app_contract.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/cap_manifest.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/cap_manifest_digest.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/cap_manifest_parser.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/pkg_signature.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/pkg_repo_index.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/pkg_repo_cache.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/pkg_resolver.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/pkg_resolver_plan.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/pkg_preview.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/pkg_txn.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/pkg_txn_remove.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/pkg_update.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/app_sandbox.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/cap_ui.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/ai_broker.c
+    ${CMAKE_SOURCE_DIR}/kernel/apps/pkg_accounting.c
+)
+
+# General Purpose mode UI & workflow subsystem
+set(ZEFITE_GP_SOURCES
+    ${CMAKE_SOURCE_DIR}/kernel/gp/gp_mode.c
+    ${CMAKE_SOURCE_DIR}/kernel/gp/gp_account_ui.c
+    ${CMAKE_SOURCE_DIR}/kernel/gp/gp_net_ui.c
+    ${CMAKE_SOURCE_DIR}/kernel/gp/gp_display_ui.c
+    ${CMAKE_SOURCE_DIR}/kernel/gp/gp_audio.c
+    ${CMAKE_SOURCE_DIR}/kernel/gp/gp_updater_ui.c
+    ${CMAKE_SOURCE_DIR}/kernel/gp/gp_files_ui.c
+    ${CMAKE_SOURCE_DIR}/kernel/gp/gp_launcher_ui.c
+    ${CMAKE_SOURCE_DIR}/kernel/gp/gp_storage_ui.c
+    ${CMAKE_SOURCE_DIR}/kernel/gp/gp_recovery_ui.c
+)
+
+# AI Platform subsystem (Stage I)
+set(ZEFITE_AI_SOURCES
+    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_policy.c
+    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_tool_registry.c
+    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_perm_engine.c
+    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_audit.c
+    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_provider.c
+    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_cloud_adapter.c
+    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_local_adapter.c
+    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_model_select.c
+    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_secret_store.c
+    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_gui_controls.c
+    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_usability.c
+    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_milestone.c
+)
+
+# Live USB boot, media guard, and recovery subsystem (Phases H01-H04, H11-H12)
+set(ZEFITE_LIVE_SOURCES
+    ${CMAKE_SOURCE_DIR}/kernel/live/usb_gpt.c
+    ${CMAKE_SOURCE_DIR}/kernel/live/usb_esp.c
+    ${CMAKE_SOURCE_DIR}/kernel/live/live_manifest.c
+    ${CMAKE_SOURCE_DIR}/kernel/live/usb_guard.c
+    ${CMAKE_SOURCE_DIR}/kernel/live/live_policy.c
+    ${CMAKE_SOURCE_DIR}/kernel/live/live_boot.c
+)
+
+# Hardware matrix, probes, power, and redacted diagnostics (Phases H05-H10)
+set(ZEFITE_HW_SOURCES
+    ${CMAKE_SOURCE_DIR}/kernel/hw/hw_matrix.c
+    ${CMAKE_SOURCE_DIR}/kernel/hw/hw_display_input.c
+    ${CMAKE_SOURCE_DIR}/kernel/hw/hw_net_path.c
+    ${CMAKE_SOURCE_DIR}/kernel/hw/hw_storage_guard.c
+    ${CMAKE_SOURCE_DIR}/kernel/hw/hw_power.c
+    ${CMAKE_SOURCE_DIR}/kernel/hw/hw_diag_log.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/hw_probe.c
+)
+
+# Installer inventory, preview, backup gate, simulator, and txn (Phases R01-R06)
+set(ZEFITE_INSTALLER_SOURCES
+    ${CMAKE_SOURCE_DIR}/kernel/installer/disk_inventory.c
+    ${CMAKE_SOURCE_DIR}/kernel/installer/install_preview.c
+    ${CMAKE_SOURCE_DIR}/kernel/installer/backup_gate.c
+    ${CMAKE_SOURCE_DIR}/kernel/installer/part_simulator.c
+    ${CMAKE_SOURCE_DIR}/kernel/installer/installer_txn.c
+)
+
+# Boot-entry manager, dual-boot matrix, uninstall, and update (Phases R07-R10)
+set(ZEFITE_BOOTMGR_SOURCES
+    ${CMAKE_SOURCE_DIR}/kernel/bootmgr/bootmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/bootmgr/bootmgr_uninstall.c
+    ${CMAKE_SOURCE_DIR}/kernel/bootmgr/bootmgr_update.c
+    ${CMAKE_SOURCE_DIR}/kernel/bootmgr/dualboot_matrix.c
 )
 
 # Composite kernel runtime bundle for process / syscall / integration tests
 set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_LIB_SOURCES}
+    ${CMAKE_SOURCE_DIR}/kernel/lib/image_builder.c
     ${ZEFITE_CORE_SOURCES}
     ${ZEFITE_MM_SOURCES}
     ${ZEFITE_SCHED_SOURCES}
@@ -189,13 +276,23 @@ set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_FS_SOURCES}
     ${ZEFITE_POLICY_SOURCES}
     ${ZEFITE_DEV_SOURCES}
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/vblk.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/part.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/vinput.c
     ${ZEFITE_NET_SOURCES}
     ${ZEFITE_VIDEO_SOURCES}
     ${ZEFITE_APPS_SOURCES}
+    ${ZEFITE_GP_SOURCES}
+    ${ZEFITE_AI_SOURCES}
+    ${ZEFITE_LIVE_SOURCES}
+    ${ZEFITE_HW_SOURCES}
+    ${ZEFITE_INSTALLER_SOURCES}
+    ${ZEFITE_BOOTMGR_SOURCES}
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/virtio_net.c
 )
+list(REMOVE_DUPLICATES ZEFITE_KERNEL_FULL_CORE)
 
 # Shared full network stack bundle for network protocol tests
 set(ZEFITE_NET_FULL_STACK
@@ -223,3 +320,4 @@ set(ZEFITE_MM_CORE_BUNDLE
 add_subdirectory(kernel)
 add_subdirectory(tools)
 add_subdirectory(tests)
+add_subdirectory(tests/e2e)
