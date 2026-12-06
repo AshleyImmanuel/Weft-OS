@@ -1,0 +1,66 @@
+name: Live USB Reproducibility & E2E
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - "kernel/live/**"
+      - "kernel/hw/**"
+      - "kernel/installer/**"
+      - "kernel/bootmgr/**"
+      - "kernel/arch/x86_64/**"
+      - "tools/mkusb/**"
+      - "scripts/**"
+      - "tests/e2e/**"
+      - ".github/workflows/live-usb-and-e2e.yml"
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+concurrency:
+  group: live-usb-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live-usb-reproducibility-and-boot:
+    name: Deterministic Live USB + OVMF Boot + E2E Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install cross-compiler, QEMU, OVMF & build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nasm ninja-build cmake qemu-system-x86 ovmf
+
+      - name: Build native tools and E2E suites
+        run: |
+          cmake -B build-host -G Ninja -DZEFITE_BUILD_KERNEL=OFF
+          cmake --build build-host --target mkzefite_usb e2e_tests_u14_foundation e2e_tests_stage_kl -j"$(nproc)"
+
+      - name: Run Stage H/K/L E2E suites
+        run: ctest --test-dir build-host --output-on-failure -R "^e2e_tests_"
+
+      - name: Cross-compile kernel and BOOTX64.EFI
+        run: |
+          cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF
+          cmake --build build --target zefite_kernel zefite_efi -j"$(nproc)"
+
+      - name: Build deterministic 64 MiB Live USB image and verify SHA-256 parity
+        shell: pwsh
+        run: |
+          ./scripts/build_usb_image.ps1 `
+            -MkUsbPath build-host/mkzefite_usb `
+            -KernelPath build/zefite_kernel.bin `
+            -EfiPath build/BOOTX64.EFI `
+            -SkipBuild
+
+      - name: Verify Live USB manifest and GPT/ESP integrity
+        run: ./build-host/mkzefite_usb --verify build/zefite_live_usb.img
+
+      - name: Run QEMU OVMF UEFI boot verification (Serial & VGA)
+        shell: pwsh
+        run: |
+          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 30 -MkUsbPath build-host/mkzefite_usb -SkipBuild
+          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 30 -Graphics -MkUsbPath build-host/mkzefite_usb -SkipBuild
