@@ -10,12 +10,14 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 # Enforce consistent binary output directory across all subdirectories
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
+option(ZEFITE_BUILD_KERNEL "Build bare-metal PE64 kernel and UEFI BOOTX64.EFI (requires MinGW x86_64)" ON)
+option(ZEFITE_BUILD_TESTS "Build unit, integration, and e2e test targets" ON)
+
 # Global freestanding bare-metal compilation flags
 set(KERNEL_C_FLAGS
     -ffreestanding
     -mno-red-zone
     -fno-stack-protector
-    -mno-stack-arg-probe
     -fno-pie
     -m64
     -O2
@@ -25,8 +27,12 @@ set(KERNEL_C_FLAGS
     -Wextra
 )
 
-# NASM 64-bit flags
-set(CMAKE_ASM_NASM_FLAGS "-f win64")
+if(MINGW OR WIN32)
+    list(APPEND KERNEL_C_FLAGS -mno-stack-arg-probe)
+    set(CMAKE_ASM_NASM_FLAGS "-f win64")
+else()
+    set(CMAKE_ASM_NASM_FLAGS "-f elf64")
+endif()
 
 # ==============================================================================
 # Subsystem Source Module Definitions
@@ -317,7 +323,13 @@ set(ZEFITE_MM_CORE_BUNDLE
 # Modular Subdirectories
 # ==============================================================================
 
-add_subdirectory(kernel)
+if(ZEFITE_BUILD_KERNEL AND (MINGW OR WIN32))
+    add_subdirectory(kernel)
+else()
+    message(STATUS "[zefite] Skipping bare-metal PE64/UEFI kernel targets (requires MinGW x86_64 and ZEFITE_BUILD_KERNEL=ON)")
+endif()
 add_subdirectory(tools)
-add_subdirectory(tests)
-add_subdirectory(tests/e2e)
+if(ZEFITE_BUILD_TESTS)
+    add_subdirectory(tests)
+    add_subdirectory(tests/e2e)
+endif()
