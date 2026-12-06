@@ -1,0 +1,84 @@
+name: Reproducibility, Docs & Policy Gates
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+concurrency:
+  group: repro-docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reproducible-cross-build:
+    name: Bit-for-Bit Reproducibility Check (Independent Build Dirs)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install cross-compiler & build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nasm ninja-build cmake
+
+      - name: Build native mkzefite_usb
+        run: |
+          cmake -B build-host -G Ninja -DZEFITE_BUILD_KERNEL=OFF -DZEFITE_BUILD_TESTS=OFF
+          cmake --build build-host --target mkzefite_usb -j"$(nproc)"
+
+      - name: Cross-build kernel and EFI in two independent directories
+        run: |
+          cmake -B build-a -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF
+          cmake --build build-a --target zefite_kernel zefite_efi -j"$(nproc)"
+          cmake -B build-b -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF
+          cmake --build build-b --target zefite_kernel zefite_efi -j"$(nproc)"
+
+      - name: Compare kernel and USB image SHA-256 digests
+        run: |
+          sha256sum build-a/zefite_kernel.bin build-b/zefite_kernel.bin
+          cmp -s build-a/zefite_kernel.bin build-b/zefite_kernel.bin
+          ./build-host/mkzefite_usb --kernel build-a/zefite_kernel.bin --efi build-a/BOOTX64.EFI --output build-a/live.img --manifest build-a/live.man --size-mb 64 --revision repro-check --deterministic --confirm-target CONFIRM_DISPOSABLE_TARGET
+          ./build-host/mkzefite_usb --kernel build-b/zefite_kernel.bin --efi build-b/BOOTX64.EFI --output build-b/live.img --manifest build-b/live.man --size-mb 64 --revision repro-check --deterministic --confirm-target CONFIRM_DISPOSABLE_TARGET
+          sha256sum build-a/live.img build-b/live.img
+          cmp -s build-a/live.img build-b/live.img
+
+  docs-and-phase-integrity:
+    name: ADR, Phase Report & Script Integrity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate ADR and phase report structure
+        run: |
+          python3 - <<'PY'
+          import glob, os, sys
+          adrs = sorted(glob.glob("docs/adr/ADR-*.md"))
+          reports = sorted(glob.glob("docs/phase-reports/PHASE_REPORT_*.md"))
+          assert len(adrs) >= 80, f"Expected >= 80 ADRs, got {len(adrs)}"
+          assert len(reports) >= 100, f"Expected >= 100 phase reports, got {len(reports)}"
+          empty = [p for p in adrs + reports if os.path.getsize(p) == 0]
+          assert not empty, f"Empty docs found: {empty}"
+          print(f"Verified {len(adrs)} ADRs and {len(reports)} phase reports.")
+          PY
+
+      - name: Validate PowerShell scripts parse cleanly
+        shell: pwsh
+        run: |
+          $errors = @()
+          Get-ChildItem -Path scripts, tests/e2e -Filter *.ps1 -Recurse | ForEach-Object {
+              $tokens = $null
+              $parseErrors = $null
+              [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+              if ($parseErrors.Count -gt 0) {
+                  $errors += "$($_.FullName): $($parseErrors[0].Message)"
+              }
+          }
+          if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_ }
+              exit 1
+          }
+          Write-Host "All PowerShell scripts parsed cleanly."
