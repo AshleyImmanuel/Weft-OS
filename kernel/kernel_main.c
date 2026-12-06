@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include "zefite/bootinfo.h"
 #include "zefite/serial.h"
+#include "zefite/kstring.h"
 #include "zefite/arch/x86_64/gdt.h"
 #include "zefite/arch/x86_64/idt.h"
 #include "zefite/arch/x86_64/boundary.h"
@@ -30,6 +31,8 @@
 #include "zefite/drivers/virtio_net.h"
 #include "zefite/video/surface.h"
 #include "zefite/video/framebuffer.h"
+#include "zefite/video/app_manifest.h"
+#include "zefite/video/desktop_session.h"
 #include "zefite/live/live_policy.h"
 #include "zefite/live/root_snapshot.h"
 #include "zefite/hw/hw_matrix.h"
@@ -176,6 +179,8 @@ static int init_tasks(void) {
     return sched_rc;
 }
 
+static char g_boot_root_status[64] = "Memory-only baseline";
+
 static void mount_legacy_root(void) {
     /* Enforce RO internal-disk policy before probing/mounting when live USB media is present */
     live_policy_state_t *live_pol = live_policy_global();
@@ -215,6 +220,7 @@ static void mount_legacy_root(void) {
     live_policy_validate_mount_flags(live_pol, "hda1", &root_mount_flags);
     int mount_rc = vfs_mount("hda1", "/", "ext2", root_mount_flags);
     if (mount_rc == EOK) {
+        kstrlcpy(g_boot_root_status, "Root / mounted (hda1 ext2, ro)", sizeof(g_boot_root_status));
         kprintf("[VFS] Mounted root filesystem / from hda1 (ext2, ro)\n");
     } else {
         /* Fallback attempt to mount unpartitioned hda */
@@ -222,8 +228,10 @@ static void mount_legacy_root(void) {
         live_policy_validate_mount_flags(live_pol, "hda", &root_mount_flags);
         mount_rc = vfs_mount("hda", "/", "ext2", root_mount_flags);
         if (mount_rc == EOK) {
+            kstrlcpy(g_boot_root_status, "Root / mounted (hda ext2, ro)", sizeof(g_boot_root_status));
             kprintf("[VFS] Mounted root filesystem / from hda (ext2, ro)\n");
         } else {
+            kstrlcpy(g_boot_root_status, "Memory-only baseline", sizeof(g_boot_root_status));
             kprintf("[VFS] No boot filesystem mounted; running in memory-only baseline\n");
         }
     }
@@ -250,6 +258,7 @@ static void init_storage_and_devices(void) {
         char version[64];
         int err = live_root_mount(version, sizeof(version));
         if (err == EOK) {
+            ksnprintf(g_boot_root_status, sizeof(g_boot_root_status), "Live root / (%s)", version);
             kprintf("[VFS] Mounted live root read-only\n");
             kprintf("[VFS] /etc/version: %s\n", version);
         } else {
@@ -302,6 +311,16 @@ static void init_display(struct zefite_boot_info *info) {
                 (unsigned int)default_fb0.frontbuffer.width,
                 (unsigned int)default_fb0.frontbuffer.height,
                 (unsigned int)default_fb0.frontbuffer.bpp);
+
+        app_registry_init();
+        static desktop_session_t default_desktop;
+        int drc = desktop_session_init(&default_desktop, &default_fb0, g_boot_root_status);
+        if (drc == EOK) {
+            kprintf("[DESKTOP] Live desktop session rendered (%llu frame(s))\n",
+                    (unsigned long long)default_desktop.frames_rendered);
+        } else {
+            kprintf("[DESKTOP] Session initialization skipped/failed: %d\n", drc);
+        }
     } else {
         kprintf("[FB] No framebuffer provided by bootloader or initialization failed: %d\n", rc);
     }

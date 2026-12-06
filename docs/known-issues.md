@@ -6,7 +6,7 @@ Last Updated: `2026-12-06` (Release Candidate `0.1.0-rc1` Audit)
 1. **RC1 live USB lacks an executable kernel loader**
    - RC1 contains the 512-byte built-in EFI fixture at `/EFI/BOOT/BOOTX64.EFI`. The image passes integrity verification, but the fixture has no executable section to load the kernel. The firmware boot preflight exits 1. See the [R14 report](phase-reports/PHASE_REPORT_R14.md).
    - `scripts/test_qemu.ps1` exits with status `2` (`BLOCKED`) when `qemu-system-x86_64` is not installed on the host.
-   - The working-tree USB image boots under QEMU/OVMF and registers a 1280 × 800, 32-bpp framebuffer on emulated VGA. The guest continues in memory-only mode because it cannot mount a boot filesystem. Installer transactions and dual-boot recovery have host-harness evidence only.
+   - The working-tree USB image boots under QEMU/OVMF, mounts the read-only live root (`/etc/version: 0.1.0-live`), initializes a 1280 x 800, 32-bpp framebuffer on emulated VGA, and renders the initial `desktop_session` welcome window and shell panel onto `fb0`. Interactive hardware PS/2 sign-in, installer transactions, and dual-boot recovery have host-harness evidence only.
 2. **Physical Hardware & Real USB Media Unverified**:
    - No physical bare-metal laptop/desktop (`baremetal-laptop-x64`) or physical USB flash media has been booted or written.
    - Physical target writes remain blocked by policy (`usb_guard` and `dualboot_matrix`) until explicit owner authorization and Tier 3 QEMU gates pass.

@@ -167,3 +167,11 @@ add_executable(unit_tests_multimon
 target_include_directories(unit_tests_multimon PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_multimon PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_multimon COMMAND unit_tests_multimon)
+
+add_executable(unit_tests_desktop_session
+    test_desktop_session.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+)
+target_include_directories(unit_tests_desktop_session PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_desktop_session PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_desktop_session COMMAND unit_tests_desktop_session)
