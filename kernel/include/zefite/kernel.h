@@ -68,6 +68,45 @@
 #include "zefite/video/multimon.h"
 
 /* Applications & Packaging Subsystem */
+#include "zefite/lib/sha512.h"
+#include "zefite/lib/ed25519.h"
 #include "zefite/apps/app_contract.h"
+#include "zefite/apps/cap_manifest.h"
+#include "zefite/apps/pkg_signature.h"
+#include "zefite/apps/pkg_repo.h"
+#include "zefite/apps/pkg_resolver.h"
+#include "zefite/apps/pkg_preview.h"
+#include "zefite/apps/pkg_txn.h"
+#include "zefite/apps/pkg_update.h"
+#include "zefite/apps/app_sandbox.h"
+#include "zefite/apps/cap_ui.h"
+#include "zefite/apps/ai_broker.h"
+#include "zefite/apps/pkg_accounting.h"
+
+/* General Purpose Mode & UI Subsystem */
+#include "zefite/gp/gp_mode.h"
+#include "zefite/gp/gp_account_ui.h"
+#include "zefite/gp/gp_net_ui.h"
+#include "zefite/gp/gp_display_ui.h"
+#include "zefite/gp/gp_audio.h"
+#include "zefite/gp/gp_updater_ui.h"
+#include "zefite/gp/gp_files_ui.h"
+#include "zefite/gp/gp_launcher_ui.h"
+#include "zefite/gp/gp_storage_ui.h"
+#include "zefite/gp/gp_recovery_ui.h"
+
+/* AI Platform Subsystem (Stage I) */
+#include "zefite/ai/ai_policy.h"
+#include "zefite/ai/ai_tool_registry.h"
+#include "zefite/ai/ai_perm_engine.h"
+#include "zefite/ai/ai_audit.h"
+#include "zefite/ai/ai_provider.h"
+#include "zefite/ai/ai_cloud_adapter.h"
+#include "zefite/ai/ai_local_adapter.h"
+#include "zefite/ai/ai_model_select.h"
+#include "zefite/ai/ai_secret_store.h"
+#include "zefite/ai/ai_gui_controls.h"
+#include "zefite/ai/ai_usability.h"
+#include "zefite/ai/ai_milestone.h"
 
 #endif /* ZEFITE_KERNEL_H */
