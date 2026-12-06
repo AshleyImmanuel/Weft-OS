@@ -6,7 +6,7 @@
 - Relevant phase: Architecture & Release Packaging
 
 ## Context and Problem Statement
-Weft OS is the complete operating system featuring a graphical desktop environment, compositor, settings manager, and optional capability packs (Cybersecurity, AI Platform). The core engine powering Weft OS is the freestanding microkernel named **Zefite**. Developers, academic researchers, and system appliance builders require the ability to consume, boot, and develop on the freestanding Zefite kernel independently, without installing or distributing the full Weft desktop operating system.
+Weft OS is the complete operating system featuring a graphical desktop environment, compositor, settings manager, and optional capability packs (AI Platform). The core engine powering Weft OS is the freestanding microkernel named **Zefite**. Developers, academic researchers, and system appliance builders require the ability to consume, boot, and develop on the freestanding Zefite kernel independently, without installing or distributing the full Weft desktop operating system.
 
 ## Decision Drivers
 - **Microkernel / Modular Architecture**: Kernel core remains strictly freestanding with zero coupling to higher-level desktop packages.

@@ -34,7 +34,7 @@ Moving any user-space service into kernel space requires an approved Architectur
 | **Kernel Implementation** | DECIDED | Original clean-room kernel | Core invariant. Linux, BSD, or other existing kernels may be researched for concepts but no code copied. |
 | **Initial Platform Target** | DECIDED | x86-64 PC in QEMU | Universal developer availability; ARM64 evaluated only after x86-64 stabilization. |
 | **Clean Install Ceiling** | DECIDED | <= 30 GB standard install | Strict size budgeting to maintain portable, lean, and deterministic footprint. |
-| **Product Mode Strategy** | DECIDED | General Purpose default + optional Cybersecurity pack | Single shared base OS; no dual-kernel or divergent installations. |
+| **Product Mode Strategy** | DECIDED | General Purpose default + optional capability packs | Single shared base OS; no dual-kernel or divergent installations. |
 | **Kernel Languages** | DECIDED | C (C17) + NASM 64-bit Assembly | Industry standard (Windows NT, Linux, macOS/XNU). Zero runtime overhead, predictable ABI, deterministic freestanding execution. |
 | **Userland & Drivers** | DECIDED | Polyglot (C, C++, Rust, Zig, Go) | Industry standards used by top tech companies: C/Rust for drivers & security; C++ for compositor & graphics; Go/Zig/Rust for services & daemons. |
 | **Boot Protocol** | PROPOSED | Multiboot2 / UEFI handoff | Validated via research in Phase Z04 and frozen via ADR in Z05. Custom bootloader is an out-of-scope non-goal. |

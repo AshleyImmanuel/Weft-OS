@@ -33,7 +33,6 @@ The figures below are **budget ceilings/targets for planning**. They must be val
 | A01–A15: package/app/update infrastructure | <= 5 GiB | <= 1 GiB additional | Package infrastructure, recovery/update support and test app |
 | U01–U14: General Purpose prototype | Target <= 10 GiB; hard ceiling <= 30 GB | <= 5 GiB additional target | Clean default GP experience and included essentials |
 | I01–I12: optional AI platform | GP base remains <= 30 GB; AI pack target <= 2 GiB excluding model weights | Separately accounted optional pack | Broker, adapters and required runtime only; model weights/cache excluded and separately measured |
-| C01–C12: optional Cybersecurity pack | GP base unchanged; Cybersecurity pack target <= 5 GiB initially | Separately accounted optional pack | Selected tools only; lab images and downloaded datasets excluded and separately measured |
 | H01–H12: USB/hardware testing | USB image should fit the measured GP image budget | No unexplained growth | Boot image, drivers/components actually required for target matrix |
 | R01–R14: dual boot/release | Standard GP install <= 30 GB | No unexplained growth | Release image and installer components; optional packs separately listed |
 
@@ -41,7 +40,7 @@ The figures below are **budget ceilings/targets for planning**. They must be val
 - The early targets are deliberately small because they should not contain a full desktop, broad driver collection, large test data or optional capability packs.
 - If a phase exceeds its budget, the agent must report the measured delta and largest contributors, explain why they are required, and propose a smaller alternative. It must not silently delete functionality or tests to hit the number.
 - An owner-approved ADR may revise a provisional stage target when evidence justifies it. The **30 GB clean standard General Purpose installed-footprint maximum is not automatically relaxed** by a stage-target exception.
-- The optional AI and Cybersecurity targets are planning goals, not binding product promises. Report model weights, lab images, datasets and caches separately.
+- The optional AI target is a planning goal, not a binding product promise. Report model weights, datasets and caches separately.
 
 ## 3. Workspace disk budget (host development environment)
 

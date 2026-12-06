@@ -3,14 +3,14 @@
 Version 1.0 | 15 October 2026
 
 ## 1. Architectural Model
-Weft OS provides modular capabilities and dual operational modes (General Purpose and Cybersecurity) without requiring separate OS installations, dual kernels, or complex repartitioning.
+Weft OS provides modular capabilities and optional capability packs on top of the General Purpose baseline without requiring separate OS installations, dual kernels, or complex repartitioning.
 
 ```text
 +-------------------------------------------------------------------+
 |                     Optional Capability Packs                     |
 |  +---------------------------+   +-----------------------------+  |
-|  |    Cybersecurity Pack     |   |    AI Platform Services     |  |
-|  | (Forensics, Labs, Tools)  |   | (Broker, Adapters, Engine)  |  |
+|  |  Optional / Driver Packs  |   |    AI Platform Services     |  |
+|  | (Apps, Drivers, Utilities)|   | (Broker, Adapters, Engine)  |  |
 |  +---------------------------+   +-----------------------------+  |
 +-------------------------------------------------------------------+
 |                     General Purpose Desktop Base                  |
@@ -31,7 +31,7 @@ Every capability package must include a signed manifest adhering to the followin
 
 | Field | Type | Description |
 |---|---|---|
-| `id` | String | Unique, reverse-domain capability identifier (e.g., `org.zefite.cybersecurity`). |
+| `id` | String | Unique, reverse-domain capability identifier (e.g., `org.zefite.ai.platform`). |
 | `version` | SemVer | Version string conforming to Semantic Versioning. |
 | `display_name` | String | Plain-language name displayed in Settings. |
 | `description` | String | Human-readable explanation of capability features and purpose. |
@@ -55,23 +55,8 @@ Every capability package must include a signed manifest adhering to the followin
 - Provides standard office, productivity, web, settings, and file management workflows.
 - Standard footprint remains bounded within the <= 30 GB maximum install target.
 
-### 3.2 Cybersecurity Mode (Optional Pack)
-- Installed from **Settings -> Modes & Capabilities -> Cybersecurity**.
-- Settings displays:
-  - Download size and estimated disk footprint.
-  - Included toolsets (defensive monitoring, penetration testing tools, forensics workspace).
-  - Explicit list of requested permissions.
-- **Transactional Installation**:
-  1. Dependencies resolved against repository metadata.
-  2. Cryptographic signature and checksums verified.
-  3. Files unpacked into designated capability roots; configuration written transactionally.
-  4. Health checks executed.
-  5. State transitioned to `INSTALLED`.
-- **Removal**:
-  - Entire capability pack can be removed cleanly through Settings without breaking core OS services or leave orphaned background daemons.
-
-### 3.3 AI Capability Platform
-- Independent from both General Purpose and Cybersecurity modes.
+### 3.2 AI Capability Platform
+- Independent from General Purpose baseline services.
 - Can be added, disabled, or removed at any time.
 - Operates under strict user consent:
   - Local model execution or configured cloud provider.

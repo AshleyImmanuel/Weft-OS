@@ -27,7 +27,7 @@ The master plan describes intended work. It is not evidence that code exists, bu
 ## Product constraints carried into this pack
 - Original kernel is mandatory; do not replace it with Linux/BSD or another existing OS kernel.
 - Initial target is x86-64 with QEMU first.
-- General Purpose mode is the default; Cybersecurity is an optional capability pack.
+- General Purpose mode is the default; optional features are delivered as removable capability packs.
 - AI is optional, removable and provider-independent, with permission-checked actions and no silent cloud fallback in local-only mode.
 - Clean standard installation target: at most 30 GB, measured using a documented reference installation. Optional packs, models, games and user data are outside that base measurement.
 - Progression: VM → bootable USB → dual boot. Real-disk writes and firmware/destructive actions require explicit owner approval and disposable-target testing first.

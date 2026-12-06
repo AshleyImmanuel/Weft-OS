@@ -6,7 +6,7 @@
 - Relevant phase: Architecture, Security, and Release Distribution
 
 ## Context and Problem Statement
-Weft OS and the Zefite Microkernel represent original, clean-room systems engineering assets. To safeguard commercial viability, proprietary innovations, and security architectures, the project owner has decided to maintain the operating system, kernel source, and internal documentation as private intellectual property. Furthermore, compiled binaries distributed to end users, appliance builders, and developers must be resilient against static and dynamic reverse engineering (decompilation, disassembly, instrumentation, and tampering).
+Weft OS and the Zefite Microkernel represent original, clean-room systems engineering assets. To safeguard commercial viability, proprietary innovations, nad security architectures, the project owner has decided to maintain the operating system, kernel source, and internal documentation as private intellectual property. Furthermore, compiled binaries distributed to end users, appliance builders, and developers must be resilient against static and dynamic reverse engineering (decompilation, disassembly, instrumentation, and tampering).
 
 ## Decision Drivers
 - **Intellectual Property Protection**: Prevent unauthorized duplication, commercial extraction, and code cloning by third parties or competitors.

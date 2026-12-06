@@ -20,7 +20,7 @@ To satisfy the core usability and product requirements defined in `PRODUCT_REQUI
    - *Ubuntu/GNOME-Inspired*: Top status panel bar, left edge taskbar.
 2. **Cohesive Color Themes**: The system must offer curated color palettes (Dark Slate, Midnight Navy, Clean Light, and High Contrast Accessibility) and propagate theme tokens across both `desktop_shell_t` and `compositor_t` in real time without restarting sessions or closing active windows.
 3. **Accessibility (a11y)**: Built-in high-contrast contrast ratios, text scaling indicators, reduced-motion controls, and focus highlight borders.
-4. **Modes & Capabilities Inspection**: Graphical switches and storage footprint inspection for optional capability packs (Cybersecurity Mode, AI Platform).
+4. **Modes & Capabilities Inspection**: Graphical switches and storage footprint inspection for optional capability packs (AI Platform).
 
 ## Decision
 
@@ -60,7 +60,6 @@ typedef struct a11y_settings {
 ```c
 typedef struct capability_settings {
     bool     general_purpose_enabled;
-    bool     cybersecurity_mode_enabled;
     bool     ai_platform_enabled;
 } capability_settings_t;
 ```
