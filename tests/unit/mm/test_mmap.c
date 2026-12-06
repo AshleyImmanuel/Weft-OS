@@ -187,6 +187,73 @@ static void test_mmap_extreme_64bit_ranges(void) {
     printf("[PASS] test_mmap_extreme_64bit_ranges\n");
 }
 
+static void test_firmware_ranges_and_relocated_kernel(void) {
+    struct zefite_boot_info info = {0};
+    const struct zefite_memory_region raw[] = {
+        {0x8000000, 0x8000000, ZEFITE_MEM_USABLE, 0},
+        {0, 0xa0000, ZEFITE_MEM_USABLE, 0},
+        {0x100000, 0x7f00000, ZEFITE_MEM_USABLE, 0},
+        {0x200000, 0x200000, ZEFITE_MEM_USABLE, 0},
+        {0x700000, 0x20000, ZEFITE_MEM_RESERVED, 0},
+        {0x710000, 0x20000, ZEFITE_MEM_RESERVED, 0},
+        {0x700000, 0x20000, ZEFITE_MEM_RESERVED, 0},
+        {0xd300000, 0xb00000, ZEFITE_MEM_RESERVED, 0},
+    };
+    memcpy(info.memory_map, raw, sizeof(raw));
+    info.memory_map_count = sizeof(raw) / sizeof(raw[0]);
+    info.fb.base_address = 0xe0000000;
+    info.fb.pitch = 4096;
+    info.fb.height = 256;
+    assert(mmap_parse(&info, 0xd380000, 0xdd80000) == MMAP_OK);
+    const struct zefite_memory_region expected[] = {
+        {0, PAGE_SIZE, ZEFITE_MEM_RESERVED, 0},
+        {PAGE_SIZE, 0x9f000, ZEFITE_MEM_USABLE, 0},
+        {0x100000, 0x600000, ZEFITE_MEM_USABLE, 0},
+        {0x700000, 0x30000, ZEFITE_MEM_RESERVED, 0},
+        {0x730000, 0xd300000 - 0x730000, ZEFITE_MEM_USABLE, 0},
+        {0xd300000, 0xb00000, ZEFITE_MEM_RESERVED, 0},
+        {0xde00000, 0x2200000, ZEFITE_MEM_USABLE, 0},
+        {0xe0000000, 0x100000, ZEFITE_MEM_RESERVED, 0},
+    };
+    uint32_t count;
+    const struct zefite_memory_region *regions = mmap_get_regions(&count);
+    assert(count == sizeof(expected) / sizeof(expected[0]));
+    assert(memcmp(regions, expected, sizeof(expected)) == 0);
+    const mmap_summary_t *summary = mmap_get_summary();
+    assert(summary->usable_memory_bytes == 0x9f000 + 0xff00000 - 0xb00000 - 0x30000);
+    assert(summary->reserved_memory_bytes == PAGE_SIZE + 0x30000 + 0xb00000 + 0x100000);
+    assert(summary->kernel_image_bytes == 0xa00000);
+}
+
+static void test_mmap_capacity_and_alignment_boundaries(void) {
+    struct zefite_boot_info info = {0};
+    info.memory_map_count = ZEFITE_MAX_MMAP_ENTRIES;
+    info.memory_map[0] = (struct zefite_memory_region){0, 512 * PAGE_SIZE, ZEFITE_MEM_USABLE, 0};
+    for (unsigned i = 1; i < ZEFITE_MAX_MMAP_ENTRIES; i++) {
+        info.memory_map[i] = (struct zefite_memory_region){2 * i * PAGE_SIZE, PAGE_SIZE, ZEFITE_MEM_NVS, 0};
+    }
+    assert(mmap_parse(&info, 200 * PAGE_SIZE, 201 * PAGE_SIZE) == MMAP_ERR_CAPACITY);
+    uint32_t count;
+    mmap_get_regions(&count);
+    assert(count == 0 && mmap_get_summary()->usable_memory_bytes == 0);
+    assert(mmap_parse(&info, 0, 0) == MMAP_OK);
+    mmap_get_regions(&count);
+    assert(count == MMAP_MAX_NORMALIZED_REGIONS);
+    info.memory_map_count++;
+    assert(mmap_parse(&info, 0, 0) == MMAP_ERR_CAPACITY);
+
+    info.memory_map_count = 1;
+    info.memory_map[0] = (struct zefite_memory_region){UINT64_MAX - 64, 64, ZEFITE_MEM_USABLE, 0};
+    assert(mmap_parse(&info, 0, 0) == MMAP_OK);
+    assert(mmap_get_summary()->usable_memory_bytes == 0);
+    info.fb.pitch = 128;
+    info.fb.height = 2;
+    info.fb.base_address = UINT64_MAX - 500;
+    assert(mmap_parse(&info, 0, 0) == MMAP_ERR_OVERFLOW);
+    info.fb.base_address = UINT64_MAX - 100;
+    assert(mmap_parse(&info, 0, 0) == MMAP_ERR_OVERFLOW);
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Physical Memory Map Parser\n");
     test_mmap_null_and_empty();
@@ -195,6 +262,8 @@ int main(void) {
     test_mmap_overlap_and_carving();
     test_mmap_page_alignment();
     test_mmap_extreme_64bit_ranges();
+    test_firmware_ranges_and_relocated_kernel();
+    test_mmap_capacity_and_alignment_boundaries();
     printf("All memory map parser unit tests passed successfully!\n");
     return 0;
 }
