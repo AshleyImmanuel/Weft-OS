@@ -13,8 +13,12 @@ concurrency:
 
 jobs:
   host-tests-linux:
-    name: Host Unit, Integration & E2E Tests (Linux GCC)
+    name: Host Unit, Integration & E2E Tests (Linux ${{ matrix.cc }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [ gcc, clang ]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -22,10 +26,10 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc nasm ninja-build cmake
+          sudo apt-get install -y ${{ matrix.cc }} nasm ninja-build cmake
 
       - name: Configure host tests
-        run: cmake -B build -G Ninja -DZEFITE_BUILD_KERNEL=OFF
+        run: cmake -B build -G Ninja -DCMAKE_C_COMPILER=${{ matrix.cc }} -DZEFITE_BUILD_KERNEL=OFF
 
       - name: Build host tests and tools
         run: cmake --build build -j"$(nproc)"
