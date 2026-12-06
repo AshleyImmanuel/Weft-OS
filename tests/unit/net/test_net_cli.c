@@ -325,7 +325,7 @@ static void test_netcli_dhcpclient_lifecycle(void) {
     assert(strstr(buf, "permission denied") != NULL);
 
     /* 3. Authorized release attempt by root */
-    rc = netcli_dhcpclient(3, argv_rel, buf, sizeof(buf), UID_ROOT);
+rc = netcli_dhcpclient(3, argv_rel, buf, sizeof(buf), UID_ROOT);
     assert(strstr(buf, "RELEASE dispatched") != NULL);
 
     printf("[PASS] test_netcli_dhcpclient_lifecycle\n");
