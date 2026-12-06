@@ -7,7 +7,10 @@ param (
     [int]$SizeMb = 64,
     [string]$Revision = "zefite-0.1.0-live",
     [switch]$VerifyDeterministic = $true,
-    [string]$EfiPath
+    [string]$EfiPath,
+    [string]$KernelPath,
+    [string]$MkUsbPath,
+    [switch]$SkipBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -18,27 +21,47 @@ $ImageFile = Join-Path $BuildDir "zefite_live_usb.img"
 $ImageFile2 = Join-Path $BuildDir "zefite_live_usb_recheck.img"
 $ManifestFile = Join-Path $BuildDir "live_usb_manifest.json"
 $ManifestFile2 = Join-Path $BuildDir "live_usb_recheck_manifest.json"
-$KernelBin = Join-Path $BuildDir "zefite_kernel.bin"
-$MkUsbExe = Join-Path $BuildDir "mkzefite_usb.exe"
+$KernelBin = if ($KernelPath) { (Get-Item -LiteralPath $KernelPath -ErrorAction Stop).FullName } else { Join-Path $BuildDir "zefite_kernel.bin" }
+if ($MkUsbPath) {
+    $MkUsbExe = (Get-Item -LiteralPath $MkUsbPath -ErrorAction Stop).FullName
+} else {
+    $MkUsbExe = Join-Path $BuildDir "mkzefite_usb.exe"
+    if (-not (Test-Path $MkUsbExe)) {
+        $MkUsbUnix = Join-Path $BuildDir "mkzefite_usb"
+        if (Test-Path $MkUsbUnix) {
+            $MkUsbExe = $MkUsbUnix
+        }
+    }
+}
 if ($EfiPath) {
     $EfiPayload = (Get-Item -LiteralPath $EfiPath -ErrorAction Stop).FullName
 } else {
     $EfiPayload = Join-Path $BuildDir "BOOTX64.EFI"
 }
 
-Write-Host "Configuring and compiling Zefite live USB builder..."
-cmake -S $RootDir -B $BuildDir -G Ninja
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "CMake configuration failed."
-    exit $LASTEXITCODE
-}
+if (-not $SkipBuild) {
+    Write-Host "Configuring and compiling Zefite live USB builder..."
+    cmake -S $RootDir -B $BuildDir -G Ninja
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "CMake configuration failed."
+        exit $LASTEXITCODE
+    }
 
-$Targets = @("mkzefite_usb", "zefite_kernel")
-if (!$EfiPath) { $Targets += "zefite_efi" }
-cmake --build $BuildDir --target @Targets
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "Failed to build the requested live USB targets."
-    exit $LASTEXITCODE
+    $Targets = @("mkzefite_usb")
+    if (!$KernelPath) { $Targets += "zefite_kernel" }
+    if (!$EfiPath) { $Targets += "zefite_efi" }
+    cmake --build $BuildDir --target @Targets
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Failed to build the requested live USB targets."
+        exit $LASTEXITCODE
+    }
+
+    if (-not $MkUsbPath -and -not (Test-Path $MkUsbExe)) {
+        $MkUsbUnix = Join-Path $BuildDir "mkzefite_usb"
+        if (Test-Path $MkUsbUnix) {
+            $MkUsbExe = $MkUsbUnix
+        }
+    }
 }
 
 if (-not (Test-Path $MkUsbExe)) {

@@ -2,7 +2,9 @@ param (
     [ValidateRange(1, 600)][int]$TimeoutSeconds = 15,
     [string]$OvmfCode,
     [string]$OvmfVars,
-    [switch]$Graphics
+    [switch]$Graphics,
+    [string]$MkUsbPath,
+    [switch]$SkipBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,24 +12,56 @@ $root = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $root "build"
 $image = Join-Path $build "zefite_live_usb.img"
 if (!(Test-Path -LiteralPath $image -PathType Leaf)) {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "build_usb_image.ps1")
+    $psExe = if ($PSVersionTable.PSVersion.Major -lt 6) { "powershell" } else { "pwsh" }
+    & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "build_usb_image.ps1")
     if ($LASTEXITCODE -ne 0) { exit 1 }
 }
 
-& cmake --build $build --target mkzefite_usb
-if ($LASTEXITCODE -ne 0) { exit 1 }
-& (Join-Path $build "mkzefite_usb.exe") --check-boot-inputs $image
+if ($MkUsbPath) {
+    $mkusb = (Get-Item -LiteralPath $MkUsbPath -ErrorAction Stop).FullName
+} else {
+    $mkusb = Join-Path $build "mkzefite_usb.exe"
+    if (!(Test-Path -LiteralPath $mkusb -PathType Leaf)) {
+        $mkusb = Join-Path $build "mkzefite_usb"
+    }
+    if (!$SkipBuild) {
+        & cmake --build $build --target mkzefite_usb
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+    }
+}
+& $mkusb --check-boot-inputs $image
 if ($LASTEXITCODE -ne 0) { exit 1 }
 
 $qemu = Get-Command qemu-system-x86_64.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (!$qemu) {
+    $qemu = Get-Command qemu-system-x86_64 -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+}
 $qemuPath = if ($qemu) { $qemu.Source } else { Join-Path $env:ProgramFiles "qemu\qemu-system-x86_64.exe" }
 if (!(Test-Path -LiteralPath $qemuPath -PathType Leaf)) {
-    Write-Host "[STATUS: BLOCKED] qemu-system-x86_64.exe is missing."
+    Write-Host "[STATUS: BLOCKED] qemu-system-x86_64 is missing."
     exit 2
 }
 $share = Join-Path (Split-Path -Parent $qemuPath) "share"
-if (!$OvmfCode) { $OvmfCode = Join-Path $share "edk2-x86_64-code.fd" }
-if (!$OvmfVars) { $OvmfVars = Join-Path $share "edk2-i386-vars.fd" }
+if (!$OvmfCode) {
+    foreach ($candidate in @(
+        (Join-Path $share "edk2-x86_64-code.fd"),
+        "/usr/share/OVMF/OVMF_CODE_4M.fd",
+        "/usr/share/OVMF/OVMF_CODE.fd",
+        "/usr/share/edk2/ovmf/OVMF_CODE.fd"
+    )) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $OvmfCode = $candidate; break }
+    }
+}
+if (!$OvmfVars) {
+    foreach ($candidate in @(
+        (Join-Path $share "edk2-i386-vars.fd"),
+        "/usr/share/OVMF/OVMF_VARS_4M.fd",
+        "/usr/share/OVMF/OVMF_VARS.fd",
+        "/usr/share/edk2/ovmf/OVMF_VARS.fd"
+    )) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $OvmfVars = $candidate; break }
+    }
+}
 if (!(Test-Path -LiteralPath $OvmfCode -PathType Leaf) -or !(Test-Path -LiteralPath $OvmfVars -PathType Leaf)) {
     Write-Host "[STATUS: BLOCKED] Supply a matching OVMF firmware pair with -OvmfCode and -OvmfVars."
     exit 2
@@ -45,9 +79,10 @@ try {
     try { $stream.SetLength(4MB) } finally { $stream.Dispose() }
     $before = (Get-FileHash -LiteralPath $dummy).Hash
     $codePath = (Resolve-Path -LiteralPath $OvmfCode).Path.Replace(',', ',,')
+    $pflash0 = if ($codePath -match '\s') { '"if=pflash,unit=0,format=raw,readonly=on,file=' + $codePath + '"' } else { "if=pflash,unit=0,format=raw,readonly=on,file=$codePath" }
     $qemuArgs = @(
         "-nodefaults", "-nic", "none", "-no-reboot", "-display", "none", "-m", "256M",
-        "-drive", ('"if=pflash,unit=0,format=raw,readonly=on,file=' + $codePath + '"'),
+        "-drive", $pflash0,
         "-drive", "if=pflash,unit=1,format=raw,file=vars.fd",
         "-device", "qemu-xhci,id=xhci",
         "-drive", "if=none,id=live,format=raw,readonly=on,file=../zefite_live_usb.img",
@@ -58,7 +93,17 @@ try {
     )
     if ($Graphics) { $qemuArgs += @("-device", "VGA") }
     Write-Host "QEMU logs: $($run.FullName)"
-    $proc = Start-Process -FilePath $qemuPath -WorkingDirectory $run.FullName -ArgumentList $qemuArgs -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $run.FullName "qemu.stderr")
+    $startParams = @{
+        FilePath = $qemuPath
+        WorkingDirectory = $run.FullName
+        ArgumentList = $qemuArgs
+        PassThru = $true
+        RedirectStandardError = (Join-Path $run.FullName "qemu.stderr")
+    }
+    if ($PSVersionTable.PSVersion.Major -lt 6 -or $IsWindows) {
+        $startParams.WindowStyle = "Hidden"
+    }
+    $proc = Start-Process @startParams
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         $serial = Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue

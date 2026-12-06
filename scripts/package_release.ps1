@@ -19,7 +19,7 @@ $RootDir = Split-Path -Parent $PSScriptRoot
 $BuildPath = if ([System.IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $RootDir $BuildDir }
 $DistPath = if ([System.IO.Path]::IsPathRooted($DistDir)) { $DistDir } else { Join-Path $RootDir $DistDir }
 $PackageName = "zefite-os-v$Version-$Arch"
-$StagingDir = Join-Path $DistPath "staging\$PackageName"
+$StagingDir = Join-Path $DistPath "staging/$PackageName"
 $ZipFile = Join-Path $DistPath "$PackageName.zip"
 $PinnedUtc = [DateTime]::SpecifyKind([DateTime]"2026-12-06T00:00:00", [DateTimeKind]::Utc)
 
@@ -42,14 +42,15 @@ if (-not $SkipBuild) {
 
 $KernelBin = Join-Path $BuildPath "zefite_kernel.bin"
 $KernelExe = Join-Path $BuildPath "zefite_kernel.exe"
+$BootEfi = Join-Path $BuildPath "BOOTX64.EFI"
 $DiskImg = Join-Path $BuildPath "zefite_disk.img"
 $UsbImg = Join-Path $BuildPath "zefite_live_usb.img"
-$UsbRelDest = "images\zefite_live_usb.img"
+$UsbRelDest = "images/zefite_live_usb.img"
 if (-not (Test-Path $UsbImg)) {
     $FallbackUsb = Join-Path $BuildPath "zefite_usb.img"
     if (Test-Path $FallbackUsb) {
         $UsbImg = $FallbackUsb
-        $UsbRelDest = "images\zefite_usb.img"
+        $UsbRelDest = "images/zefite_usb.img"
     }
 }
 
@@ -64,8 +65,8 @@ New-Item -ItemType Directory -Force -Path $StagingDir | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $StagingDir "bin") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $StagingDir "images") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $StagingDir "include") | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $StagingDir "docs\security") | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $StagingDir "docs\testing") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $StagingDir "docs/security") | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $StagingDir "docs/testing") | Out-Null
 
 $StagedArtifacts = New-Object System.Collections.Generic.List[object]
 
@@ -98,9 +99,10 @@ function Add-StagedFile {
 }
 
 # Stage kernel binaries and linker script
-Add-StagedFile -SourcePath $KernelBin -RelDest "bin\zefite_kernel.bin"
+Add-StagedFile -SourcePath $KernelBin -RelDest "bin/zefite_kernel.bin"
+Add-StagedFile -SourcePath $BootEfi -RelDest "bin/BOOTX64.EFI"
 if (Test-Path $KernelExe) {
-    $StagedElf = Join-Path $StagingDir "bin\zefite_kernel.elf"
+    $StagedElf = Join-Path $StagingDir "bin/zefite_kernel.elf"
     Copy-Item -Path $KernelExe -Destination $StagedElf -Force
     try {
         $stripCmd = Get-Command "strip" -ErrorAction SilentlyContinue
@@ -125,19 +127,19 @@ else {
     }) | Out-Null
 }
 
-Add-StagedFile -SourcePath (Join-Path $RootDir "kernel\arch\x86_64\linker.ld") -RelDest "bin\linker.ld"
-Add-StagedFile -SourcePath $DiskImg -RelDest "images\zefite_disk.img"
+Add-StagedFile -SourcePath (Join-Path $RootDir "kernel/arch/x86_64/linker.ld") -RelDest "bin/linker.ld"
+Add-StagedFile -SourcePath $DiskImg -RelDest "images/zefite_disk.img"
 Add-StagedFile -SourcePath $UsbImg -RelDest $UsbRelDest
 Add-StagedFile -SourcePath (Join-Path $RootDir "LICENSE") -RelDest "LICENSE"
-Add-StagedFile -SourcePath (Join-Path $RootDir "docs\known-issues.md") -RelDest "docs\known-issues.md"
-Add-StagedFile -SourcePath (Join-Path $RootDir "docs\security\SECURITY_AUDIT_R11.md") -RelDest "docs\security\SECURITY_AUDIT_R11.md"
-Add-StagedFile -SourcePath (Join-Path $RootDir "docs\testing\RELEASE_CHECKLIST.md") -RelDest "docs\testing\RELEASE_CHECKLIST.md"
+Add-StagedFile -SourcePath (Join-Path $RootDir "docs/known-issues.md") -RelDest "docs/known-issues.md"
+Add-StagedFile -SourcePath (Join-Path $RootDir "docs/security/SECURITY_AUDIT_R11.md") -RelDest "docs/security/SECURITY_AUDIT_R11.md"
+Add-StagedFile -SourcePath (Join-Path $RootDir "docs/testing/RELEASE_CHECKLIST.md") -RelDest "docs/testing/RELEASE_CHECKLIST.md"
 
 # Stage public KDK headers
-$HeadersSrc = Join-Path $RootDir "kernel\include\zefite"
+$HeadersSrc = Join-Path $RootDir "kernel/include/zefite"
 if (Test-Path $HeadersSrc) {
-    Copy-Item -Recurse -Force $HeadersSrc (Join-Path $StagingDir "include\zefite")
-    Get-ChildItem -Path (Join-Path $StagingDir "include\zefite") -Recurse -File | ForEach-Object {
+    Copy-Item -Recurse -Force $HeadersSrc (Join-Path $StagingDir "include/zefite")
+    Get-ChildItem -Path (Join-Path $StagingDir "include/zefite") -Recurse -File | ForEach-Object {
         $_.LastWriteTimeUtc = $PinnedUtc
     }
 }
@@ -247,7 +249,7 @@ if (Test-Path $ZipFile) {
     Remove-Item -Force $ZipFile
 }
 
-Compress-Archive -Path "$StagingDir\*" -DestinationPath $ZipFile -CompressionLevel Optimal
+Compress-Archive -Path (Join-Path $StagingDir "*") -DestinationPath $ZipFile -CompressionLevel Optimal
 $ZipSize = (Get-Item $ZipFile).Length
 $ZipHash = (Get-FileHash -Path $ZipFile -Algorithm SHA256).Hash.ToLower()
 
