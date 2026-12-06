@@ -1,0 +1,99 @@
+name: Security Boundaries & Hygiene
+
+on:
+  push:
+    branches: [ "main", "experimental/**" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security-boundary-suite:
+    name: Security Boundary Test Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc nasm ninja-build cmake
+
+      - name: Configure host security test targets
+        run: cmake -B build -G Ninja -DZEFITE_BUILD_KERNEL=OFF
+
+      - name: Build security-critical targets
+        run: |
+          cmake --build build --target \
+            unit_tests_pkg_signature \
+            unit_tests_app_sandbox \
+            unit_tests_ai_policy \
+            unit_tests_ai_perm_engine \
+            unit_tests_ai_audit \
+            unit_tests_ai_secret_store \
+            unit_tests_usb_guard \
+            unit_tests_live_policy_and_recovery \
+            unit_tests_hw_storage_guard \
+            unit_tests_hw_diag_log \
+            unit_tests_disk_inventory \
+            unit_tests_backup_gate \
+            unit_tests_installer_txn \
+            e2e_tests_stage_kl \
+            -j"$(nproc)"
+
+      - name: Execute security boundary test suite
+        run: |
+          ctest --test-dir build --output-on-failure -R \
+            "unit_tests_(pkg_signature|app_sandbox|ai_policy|ai_perm_engine|ai_audit|ai_secret_store|usb_guard|live_policy_and_recovery|hw_storage_guard|hw_diag_log|disk_inventory|backup_gate|installer_txn)|e2e_tests_stage_kl"
+
+  repo-hygiene-and-secrets:
+    name: Repository Hygiene, Size Budgets & Secret Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify source tree size budget (<= 500 MiB)
+        run: |
+          src_bytes=$(git ls-files -z | xargs -0 stat -c%s | awk '{s+=$1} END {print s}')
+          echo "Tracked source+docs+tests size: ${src_bytes} bytes"
+          if [ "${src_bytes}" -gt 524288000 ]; then
+            echo "Tracked repository size exceeds 500 MiB budget"
+            exit 1
+          fi
+
+      - name: Scan for accidental private keys or .env files
+        run: |
+          if git ls-files | grep -E '(^\.env$|\.pem$|\.key$|\.p12$|\.pfx$)'; then
+            echo "Forbidden key or .env file tracked in git"
+            exit 1
+          fi
+          if git grep -nE 'BEGIN (RSA|EC|OPENSSH|DSA|PGP) PRIVATE KEY' -- ':!.github/workflows'; then
+            echo "Private key material detected in tracked files"
+            exit 1
+          fi
+
+      - name: Verify no emojis in code, docs, scripts, or workflows
+        run: |
+          python3 - <<'PY'
+          import subprocess, sys, re
+          emoji_re = re.compile(r'[\U0001F300-\U0001FAFF\u2600-\u27BF]')
+          files = subprocess.check_output(['git', 'ls-files'], text=True).splitlines()
+          bad = []
+          for fp in files:
+              if fp.endswith(('.png', '.jpg', '.ico', '.bin', '.img')):
+                  continue
+              with open(fp, 'r', encoding='utf-8', errors='ignore') as f:
+                  for lineno, line in enumerate(f, 1):
+                      if emoji_re.search(line):
+                          bad.append(f"{fp}:{lineno}")
+          if bad:
+              print("Emoji found in:", bad[:20])
+              sys.exit(1)
+          print(f"Verified {len(files)} tracked files: zero emojis.")
+          PY
