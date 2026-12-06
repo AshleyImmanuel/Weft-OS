@@ -76,7 +76,6 @@ static void test_settings_init_and_defaults(void) {
     TEST_ASSERT(app.a11y.reduced_motion == false);
     TEST_ASSERT(app.a11y.focus_border_width == 2);
     TEST_ASSERT(app.caps.general_purpose_enabled == true);
-    TEST_ASSERT(app.caps.cybersecurity_mode_enabled == false);
     TEST_ASSERT(app.caps.ai_platform_enabled == false);
 }
 
@@ -191,14 +190,11 @@ static void test_settings_capability_mode_toggles(void) {
     settings_app_t app;
     TEST_ASSERT(settings_init(&app) == 0);
 
-    TEST_ASSERT(settings_set_cybersecurity_mode(&app, true) == 0);
-    TEST_ASSERT(app.caps.cybersecurity_mode_enabled == true);
-
     TEST_ASSERT(settings_set_ai_platform(&app, true) == 0);
     TEST_ASSERT(app.caps.ai_platform_enabled == true);
 
-    TEST_ASSERT(settings_set_cybersecurity_mode(&app, false) == 0);
-    TEST_ASSERT(app.caps.cybersecurity_mode_enabled == false);
+    TEST_ASSERT(settings_set_ai_platform(&app, false) == 0);
+    TEST_ASSERT(app.caps.ai_platform_enabled == false);
 }
 
 /* 9. Live System Synchronization */

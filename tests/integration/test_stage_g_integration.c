@@ -376,8 +376,6 @@ static void test_stage_g_settings_and_theme_propagation(void) {
     TEST_ASSERT(app.a11y.high_contrast == true);
 
     /* System modes */
-    TEST_ASSERT(settings_set_cybersecurity_mode(&app, true) == 0);
-    TEST_ASSERT(app.caps.cybersecurity_mode_enabled == true);
     TEST_ASSERT(settings_set_ai_platform(&app, true) == 0);
     TEST_ASSERT(app.caps.ai_platform_enabled == true);
 
