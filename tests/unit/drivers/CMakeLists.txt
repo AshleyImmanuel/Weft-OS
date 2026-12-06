@@ -95,3 +95,13 @@ add_executable(unit_tests_ps2
 target_include_directories(unit_tests_ps2 PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_ps2 PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_ps2 COMMAND unit_tests_ps2)
+
+add_executable(unit_tests_pci
+    test_pci.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/pci.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_pci PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_pci PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_pci COMMAND unit_tests_pci)

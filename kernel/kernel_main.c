@@ -27,6 +27,7 @@
 #include "zefite/drivers/part.h"
 #include "zefite/drivers/vinput.h"
 #include "zefite/drivers/ps2.h"
+#include "zefite/drivers/pci.h"
 #include "zefite/net/net.h"
 #include "zefite/drivers/loopback.h"
 #include "zefite/drivers/virtio_net.h"
@@ -253,6 +254,22 @@ static void init_storage_and_devices(void) {
     /* Initialize Unified Block Cache */
     bcache_init();
     kprintf("[BCACHE] Unified block buffer cache initialized\n");
+
+    /* Enumerate PCI configuration space */
+    if (pci_init() == EOK) {
+        size_t pci_cnt = pci_get_device_count();
+        kprintf("[PCI] Enumerated %u PCI function(s)\n", (unsigned int)pci_cnt);
+        for (size_t i = 0; i < pci_cnt && i < 8U; i++) {
+            const pci_device_t *pd = pci_get_device(i);
+            if (pd) {
+                kprintf("[PCI]   %x:%x.%u vendor=0x%x device=0x%x class=%x.%x.%x irq=%u\n",
+                        (unsigned int)pd->bus, (unsigned int)pd->dev, (unsigned int)pd->func,
+                        (unsigned int)pd->vendor_id, (unsigned int)pd->device_id,
+                        (unsigned int)pd->class_code, (unsigned int)pd->subclass,
+                        (unsigned int)pd->prog_if, (unsigned int)pd->irq_line);
+            }
+        }
+    }
 
     /* Probe and register hardware ATA storage controllers */
     ata_subsystem_init();
