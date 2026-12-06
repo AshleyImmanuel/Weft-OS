@@ -1,0 +1,90 @@
+param (
+    [ValidateRange(1, 600)][int]$TimeoutSeconds = 15,
+    [string]$OvmfCode,
+    [string]$OvmfVars,
+    [switch]$Graphics
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$build = Join-Path $root "build"
+$image = Join-Path $build "zefite_live_usb.img"
+if (!(Test-Path -LiteralPath $image -PathType Leaf)) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "build_usb_image.ps1")
+    if ($LASTEXITCODE -ne 0) { exit 1 }
+}
+
+& cmake --build $build --target mkzefite_usb
+if ($LASTEXITCODE -ne 0) { exit 1 }
+& (Join-Path $build "mkzefite_usb.exe") --check-boot-inputs $image
+if ($LASTEXITCODE -ne 0) { exit 1 }
+
+$qemu = Get-Command qemu-system-x86_64.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+$qemuPath = if ($qemu) { $qemu.Source } else { Join-Path $env:ProgramFiles "qemu\qemu-system-x86_64.exe" }
+if (!(Test-Path -LiteralPath $qemuPath -PathType Leaf)) {
+    Write-Host "[STATUS: BLOCKED] qemu-system-x86_64.exe is missing."
+    exit 2
+}
+$share = Join-Path (Split-Path -Parent $qemuPath) "share"
+if (!$OvmfCode) { $OvmfCode = Join-Path $share "edk2-x86_64-code.fd" }
+if (!$OvmfVars) { $OvmfVars = Join-Path $share "edk2-i386-vars.fd" }
+if (!(Test-Path -LiteralPath $OvmfCode -PathType Leaf) -or !(Test-Path -LiteralPath $OvmfVars -PathType Leaf)) {
+    Write-Host "[STATUS: BLOCKED] Supply a matching OVMF firmware pair with -OvmfCode and -OvmfVars."
+    exit 2
+}
+
+$run = New-Item -ItemType Directory -Path (Join-Path $build ("qemu-usb-" + [Guid]::NewGuid()))
+$log = Join-Path $run.FullName "serial.log"
+$dummy = Join-Path $run.FullName "internal.img"
+$vars = Join-Path $run.FullName "vars.fd"
+$proc = $null
+try {
+    Copy-Item -LiteralPath $OvmfVars -Destination $vars
+    (Get-Item -LiteralPath $vars).IsReadOnly = $false
+    $stream = [IO.File]::Open($dummy, [IO.FileMode]::CreateNew)
+    try { $stream.SetLength(4MB) } finally { $stream.Dispose() }
+    $before = (Get-FileHash -LiteralPath $dummy).Hash
+    $codePath = (Resolve-Path -LiteralPath $OvmfCode).Path.Replace(',', ',,')
+    $qemuArgs = @(
+        "-nodefaults", "-nic", "none", "-no-reboot", "-display", "none", "-m", "256M",
+        "-drive", ('"if=pflash,unit=0,format=raw,readonly=on,file=' + $codePath + '"'),
+        "-drive", "if=pflash,unit=1,format=raw,file=vars.fd",
+        "-device", "qemu-xhci,id=xhci",
+        "-drive", "if=none,id=live,format=raw,readonly=on,file=../zefite_live_usb.img",
+        "-device", "usb-storage,bus=xhci.0,drive=live,bootindex=1",
+        "-drive", "if=none,id=internal,format=raw,readonly=on,file=internal.img",
+        "-device", "virtio-blk-pci,drive=internal",
+        "-serial", "file:serial.log"
+    )
+    if ($Graphics) { $qemuArgs += @("-device", "VGA") }
+    Write-Host "QEMU logs: $($run.FullName)"
+    $proc = Start-Process -FilePath $qemuPath -WorkingDirectory $run.FullName -ArgumentList $qemuArgs -PassThru -WindowStyle Hidden -RedirectStandardError (Join-Path $run.FullName "qemu.stderr")
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $serial = Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue
+        $booted = $serial -and $serial.Contains("[ZEFITE_KERNEL_BOOT_OK]") -and
+            $serial.Contains("Boot Info Validated.")
+        $rootReady = $serial -cmatch '(?m)^\[VFS\] Mounted live root read-only\r?\n\[VFS\] /etc/version: 0\.1\.0-live\r?$'
+        $framebufferReady = $serial -cmatch '\[FB\] Framebuffer device fb0 initialized \([1-9][0-9]*x[1-9][0-9]*, 32 bpp\)'
+        if (($booted -and $rootReady -and (!$Graphics -or $framebufferReady)) -or $proc.HasExited) { break }
+        Start-Sleep -Milliseconds 200
+    } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+} finally {
+    if ($proc) {
+        if (!$proc.HasExited) { $proc.Kill() }
+        $proc.WaitForExit()
+        $proc.Dispose()
+    }
+    if (Test-Path -LiteralPath $vars) { Remove-Item -LiteralPath $vars -Force }
+    if (Test-Path -LiteralPath $dummy) {
+        try { $after = (Get-FileHash -LiteralPath $dummy).Hash }
+        finally { Remove-Item -LiteralPath $dummy }
+    }
+}
+if ($before -ne $after) { throw "Disposable internal disk digest changed." }
+if (!$booted) { throw "Kernel entry or boot-info validation missing from $log." }
+if (!$rootReady) { throw "Guest read of /etc/version from the read-only live root missing from $log." }
+if ($Graphics -and !$framebufferReady) { throw "The kernel did not initialize a 32-bpp framebuffer. See $log." }
+if ($Graphics) { Write-Host "[PASS] The kernel initialized the 32-bpp framebuffer on emulated VGA." }
+Write-Host "[PASS] The live USB kernel accepted the firmware handoff and read /etc/version from the read-only live root. The disposable read-only disk digest matched."
+exit 0
