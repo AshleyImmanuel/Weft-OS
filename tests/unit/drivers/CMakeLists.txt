@@ -79,3 +79,19 @@ add_executable(unit_tests_part
 target_include_directories(unit_tests_part PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_part PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_part COMMAND unit_tests_part)
+
+add_executable(unit_tests_ps2
+    test_ps2.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/ps2.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/vinput.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/input.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/irq.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_ps2 PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_ps2 PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_ps2 COMMAND unit_tests_ps2)

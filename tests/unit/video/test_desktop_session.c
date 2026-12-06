@@ -108,6 +108,25 @@ static void test_desktop_session_boot_render_and_lock(void) {
     TEST_ASSERT(front[(h / 2) * w + (w / 2)] == center_unlocked);
     TEST_ASSERT(front[10 * w + 10] == corner_unlocked);
 
+    /* Inject mouse motion + key press through vinput and pump into desktop session */
+    vinput_device_t kbd, mouse;
+    TEST_ASSERT(vinput_device_create(&kbd, "ds_kbd", VINPUT_TYPE_KEYBOARD, DEV_FLAG_NONE) == EOK);
+    TEST_ASSERT(vinput_device_create(&mouse, "ds_mouse", VINPUT_TYPE_MOUSE, DEV_FLAG_NONE) == EOK);
+
+    int32_t old_x = sess.comp.cursor_pos.x;
+    int32_t old_y = sess.comp.cursor_pos.y;
+    TEST_ASSERT(vinput_inject_mouse_motion(&mouse, 24, -12, 0) == EOK);
+    TEST_ASSERT(vinput_inject_key(&kbd, KEY_A, KEY_STATE_PRESS) == EOK);
+
+    int pumped = desktop_session_poll_input(&sess, &kbd, &mouse);
+    TEST_ASSERT(pumped >= 2);
+    TEST_ASSERT(sess.frames_rendered == 4);
+    TEST_ASSERT(sess.comp.cursor_pos.x == old_x + 24);
+    TEST_ASSERT(sess.comp.cursor_pos.y == old_y - 12);
+
+    vinput_device_destroy(&mouse);
+    vinput_device_destroy(&kbd);
+
     desktop_session_destroy(&sess);
     TEST_ASSERT(!sess.initialized);
     free(front);

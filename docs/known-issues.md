@@ -27,7 +27,7 @@ Last Updated: `2026-12-06` (Release Candidate `0.1.0-rc1` Audit)
 8. **Audio Codecs**:
    - Virtual PCM sink (`gp_audio` `VIRT_PCM_SINK`) is tested; AC97, Intel HDA, and `virtio-snd` hardware codecs remain deferred (`PARTIAL`).
 9. **Display & Input**:
-   - Double-buffered 32-bpp BGRA8888 GOP/VGA framebuffer and virtual PS/2 keyboard/mouse (`vinput`) are tested in host harness; HDR, VRR, multi-GPU, 16-bpp modes, USB HID boot protocol, and multitouch are unsupported.
+   - Double-buffered 32-bpp BGRA8888 GOP/VGA framebuffer, virtual input (`vinput`), and i8042 PS/2 keyboard/mouse (`ps2`, IRQ1/IRQ12) initialization are tested; HDR, VRR, multi-GPU, 16-bpp modes, USB HID boot protocol, and multitouch remain unsupported.
 
 ## 4. Security & Release Packaging
 10. **No Autonomous Production Signing Keys**:

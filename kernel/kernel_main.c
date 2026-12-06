@@ -26,6 +26,7 @@
 #include "zefite/drivers/ata.h"
 #include "zefite/drivers/part.h"
 #include "zefite/drivers/vinput.h"
+#include "zefite/drivers/ps2.h"
 #include "zefite/net/net.h"
 #include "zefite/drivers/loopback.h"
 #include "zefite/drivers/virtio_net.h"
@@ -180,6 +181,9 @@ static int init_tasks(void) {
 }
 
 static char g_boot_root_status[64] = "Memory-only baseline";
+static vinput_device_t g_kbd0;
+static vinput_device_t g_mouse0;
+static desktop_session_t g_desktop_session;
 
 static void mount_legacy_root(void) {
     /* Enforce RO internal-disk policy before probing/mounting when live USB media is present */
@@ -268,12 +272,17 @@ static void init_storage_and_devices(void) {
         mount_legacy_root();
     }
 
-    /* Initialize Virtual Input Subsystem */
-    static vinput_device_t default_kbd;
-    static vinput_device_t default_mouse;
-    vinput_device_create(&default_kbd, "kbd0", VINPUT_TYPE_KEYBOARD, DEV_FLAG_NONE);
-    vinput_device_create(&default_mouse, "mouse0", VINPUT_TYPE_MOUSE, DEV_FLAG_NONE);
+    /* Initialize Virtual Input Subsystem and PS/2 i8042 hardware driver */
+    vinput_device_create(&g_kbd0, "kbd0", VINPUT_TYPE_KEYBOARD, DEV_FLAG_NONE);
+    vinput_device_create(&g_mouse0, "mouse0", VINPUT_TYPE_MOUSE, DEV_FLAG_NONE);
     kprintf("[INPUT] Virtual keyboard and mouse devices registered\n");
+
+    int ps2_rc = ps2_init(&g_kbd0, &g_mouse0);
+    if (ps2_rc == EOK) {
+        kprintf("[PS2] i8042 keyboard (IRQ1) and mouse (IRQ12) initialized\n");
+    } else {
+        kprintf("[PS2] i8042 controller unavailable (%d); continuing with virtual input\n", ps2_rc);
+    }
 }
 
 static void init_network(void) {
@@ -313,11 +322,10 @@ static void init_display(struct zefite_boot_info *info) {
                 (unsigned int)default_fb0.frontbuffer.bpp);
 
         app_registry_init();
-        static desktop_session_t default_desktop;
-        int drc = desktop_session_init(&default_desktop, &default_fb0, g_boot_root_status);
+        int drc = desktop_session_init(&g_desktop_session, &default_fb0, g_boot_root_status);
         if (drc == EOK) {
             kprintf("[DESKTOP] Live desktop session rendered (%llu frame(s))\n",
-                    (unsigned long long)default_desktop.frames_rendered);
+                    (unsigned long long)g_desktop_session.frames_rendered);
         } else {
             kprintf("[DESKTOP] Session initialization skipped/failed: %d\n", drc);
         }
@@ -373,8 +381,12 @@ void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t
         }
     }
 
-    /* Production halt loop */
+    /* Production event pump + halt loop */
     while (1) {
+        ps2_poll();
+        if (g_desktop_session.initialized) {
+            (void)desktop_session_poll_input(&g_desktop_session, &g_kbd0, &g_mouse0);
+        }
         hlt();
     }
 }

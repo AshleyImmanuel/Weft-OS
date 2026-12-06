@@ -4,6 +4,7 @@
 #include "zefite/types.h"
 #include "zefite/errno.h"
 #include "zefite/video/framebuffer.h"
+#include "zefite/drivers/vinput.h"
 #include "zefite/video/input_pipeline.h"
 #include "zefite/video/compositor.h"
 #include "zefite/video/compositor_service.h"
@@ -33,6 +34,7 @@ typedef struct desktop_session {
 /* Lifecycle & Presentation */
 int  desktop_session_init(desktop_session_t *session, fb_device_t *fb, const char *status_line);
 int  desktop_session_render_frame(desktop_session_t *session);
+int  desktop_session_poll_input(desktop_session_t *session, vinput_device_t *kbd, vinput_device_t *mouse);
 int  desktop_session_lock(desktop_session_t *session);
 int  desktop_session_unlock(desktop_session_t *session);
 void desktop_session_destroy(desktop_session_t *session);

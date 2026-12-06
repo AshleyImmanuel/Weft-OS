@@ -174,6 +174,67 @@ int desktop_session_render_frame(desktop_session_t *session) {
     return EOK;
 }
 
+static void desktop_drain_vinput(input_pipeline_t *pipe, vinput_device_t *dev) {
+    if (!pipe || !dev) {
+        return;
+    }
+    input_event_t raw;
+    for (int i = 0; i < 64; i++) {
+        if (vinput_poll_event(dev, &raw) != EOK) {
+            break;
+        }
+        (void)input_pipeline_process_raw_event(pipe, &raw);
+    }
+}
+
+int desktop_session_poll_input(desktop_session_t *session, vinput_device_t *kbd, vinput_device_t *mouse) {
+    if (!session || !session->initialized) {
+        return -EINVAL;
+    }
+
+    desktop_drain_vinput(&session->input_pipe, kbd);
+    desktop_drain_vinput(&session->input_pipe, mouse);
+
+    int processed = 0;
+    ui_event_t ev;
+    while (processed < 64 && input_pipeline_poll_event(&session->input_pipe, &ev) == 0) {
+        if (session->lockscreen.state != LOCKSCREEN_STATE_UNLOCKED) {
+            if (ev.type == UI_EV_KEY_DOWN) {
+                (void)lockscreen_handle_key(&session->lockscreen,
+                                            (uint8_t)ev.key.keycode,
+                                            (char)ev.key.codepoint);
+            } else if (ev.type == UI_EV_MOUSE_MOVE ||
+                       ev.type == UI_EV_MOUSE_DOWN ||
+                       ev.type == UI_EV_MOUSE_UP) {
+                (void)lockscreen_handle_pointer(&session->lockscreen,
+                                                ev.mouse.x,
+                                                ev.mouse.y,
+                                                ev.mouse.buttons,
+                                                ev.type == UI_EV_MOUSE_DOWN);
+            }
+        } else {
+            (void)compositor_handle_ui_event(&session->comp, &ev);
+            if (ev.type == UI_EV_MOUSE_MOVE || ev.type == UI_EV_MOUSE_DOWN) {
+                (void)shell_handle_pointer_event(&session->shell,
+                                                 ev.mouse.x,
+                                                 ev.mouse.y,
+                                                 ev.mouse.buttons,
+                                                 ev.type == UI_EV_MOUSE_DOWN);
+            }
+        }
+        processed++;
+    }
+
+    if (processed > 0) {
+        int rc = desktop_session_render_frame(session);
+        if (rc != EOK) {
+            return rc;
+        }
+    }
+
+    return processed;
+}
+
 int desktop_session_lock(desktop_session_t *session) {
     if (!session || !session->initialized) {
         return -EINVAL;
