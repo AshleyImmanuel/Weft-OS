@@ -1,0 +1,74 @@
+name: Sanitizers & Static Analysis
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: analysis-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  asan-ubsan-host-tests:
+    name: ASan + UBSan Host Test Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc nasm ninja-build cmake
+
+      - name: Configure with AddressSanitizer and UBSan
+        run: |
+          cmake -B build-san -G Ninja \
+            -DZEFITE_BUILD_KERNEL=OFF \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1"
+
+      - name: Build sanitizer test targets
+        run: cmake --build build-san -j"$(nproc)"
+
+      - name: Run CTest under ASan + UBSan
+        env:
+          ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1:abort_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: ctest --test-dir build-san --output-on-failure -j"$(nproc)"
+
+  freestanding-c17-and-cppcheck:
+    name: Freestanding C17 Audit & Cppcheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 and Cppcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 cppcheck
+
+      - name: Freestanding C17 syntax & warning check across kernel sources
+        run: |
+          fail=0
+          for src in $(find kernel -name '*.c' | sort); do
+            if ! x86_64-w64-mingw32-gcc -ffreestanding -std=c17 -mno-red-zone -fno-stack-protector -Wall -Wextra -Ikernel/include -Ikernel/arch/x86_64 -fsyntax-only "$src"; then
+              echo "FAILED freestanding check: $src"
+              fail=1
+            fi
+          done
+          exit "$fail"
+
+      - name: Run cppcheck static analysis report
+        run: |
+          cppcheck --enable=warning,performance,portability \
+            --std=c17 \
+            --inline-suppr \
+            -I kernel/include \
+            --quiet \
+            kernel/ || true
