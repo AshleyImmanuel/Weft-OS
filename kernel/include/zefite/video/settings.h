@@ -9,6 +9,8 @@
 #include "zefite/video/shell.h"
 #include "zefite/video/app_manifest.h"
 
+struct cap_ui_state;
+
 /* --------------------------------------------------------------------------
  * 1. Desktop Presets and Visual Themes
  * -------------------------------------------------------------------------- */
@@ -43,7 +45,6 @@ typedef struct a11y_settings {
 
 typedef struct capability_settings {
     bool     general_purpose_enabled;
-    bool     cybersecurity_mode_enabled;
     bool     ai_platform_enabled;
 } capability_settings_t;
 
@@ -73,6 +74,7 @@ typedef struct settings_app {
     color_t               text_color;
     color_t               text_muted;
     uint32_t              window_id;
+    const struct cap_ui_state *cap_ui_view;
 } settings_app_t;
 
 /* --------------------------------------------------------------------------
@@ -84,8 +86,8 @@ int  settings_select_tab(settings_app_t *app, settings_tab_t tab);
 int  settings_set_preset(settings_app_t *app, desktop_preset_t preset);
 int  settings_set_theme(settings_app_t *app, theme_preset_t theme);
 int  settings_set_a11y(settings_app_t *app, bool high_contrast, bool large_text, bool reduced_motion);
-int  settings_set_cybersecurity_mode(settings_app_t *app, bool enabled);
 int  settings_set_ai_platform(settings_app_t *app, bool enabled);
+int  settings_attach_cap_ui(settings_app_t *app, const struct cap_ui_state *view);
 
 int  settings_get_shell_theme(theme_preset_t theme, shell_theme_t *out_theme);
 int  settings_get_window_theme(theme_preset_t theme, window_theme_t *out_theme);

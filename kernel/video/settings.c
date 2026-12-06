@@ -1,4 +1,5 @@
 #include "zefite/video/settings.h"
+#include "zefite/apps/cap_ui.h"
 #include "zefite/kstring.h"
 
 /* --------------------------------------------------------------------------
@@ -20,7 +21,6 @@ int settings_init(settings_app_t *app) {
     app->a11y.focus_border_width = 2;
 
     app->caps.general_purpose_enabled = true;
-    app->caps.cybersecurity_mode_enabled = false;
     app->caps.ai_platform_enabled = false;
 
     app->current_tab = SETTINGS_TAB_PRESETS;
@@ -121,21 +121,20 @@ int settings_set_a11y(settings_app_t *app, bool high_contrast, bool large_text, 
     return 0;
 }
 
-int settings_set_cybersecurity_mode(settings_app_t *app, bool enabled) {
-    if (!app) {
-        return -EINVAL;
-    }
-
-    app->caps.cybersecurity_mode_enabled = enabled;
-    return 0;
-}
-
 int settings_set_ai_platform(settings_app_t *app, bool enabled) {
     if (!app) {
         return -EINVAL;
     }
 
     app->caps.ai_platform_enabled = enabled;
+    return 0;
+}
+
+int settings_attach_cap_ui(settings_app_t *app, const struct cap_ui_state *view) {
+    if (!app) {
+        return -EINVAL;
+    }
+    app->cap_ui_view = view;
     return 0;
 }
 
@@ -403,12 +402,27 @@ int settings_render(settings_app_t *app, surface_t *target) {
             content_y += 24;
 
             char buf[64];
-            ksnprintf(buf, sizeof(buf), "[%c] Cybersecurity Mode (Optional Pack)", app->caps.cybersecurity_mode_enabled ? 'X' : ' ');
-            surface_draw_string(target, content_x + 4, content_y, buf, font, app->text_color, 0, true, NULL);
-            content_y += 24;
-
             ksnprintf(buf, sizeof(buf), "[%c] AI Assistance Platform (Optional Pack)", app->caps.ai_platform_enabled ? 'X' : ' ');
             surface_draw_string(target, content_x + 4, content_y, buf, font, app->text_color, 0, true, NULL);
+            content_y += 28;
+
+            if (app->cap_ui_view && app->cap_ui_view->item_count > 0) {
+                char row[160];
+                for (uint32_t i = 0; i < app->cap_ui_view->item_count && i < 4; i++) {
+                    const cap_ui_item_t *it = &app->cap_ui_view->items[i];
+                    ksnprintf(row, sizeof(row),
+                              "%s [%s] deps=%u perm=%s conf=%u%s",
+                              it->cap_id,
+                              it->installed ? "INST" : "AVAIL",
+                              it->dependency_count,
+                              it->permission_summary,
+                              it->conflict_count,
+                              it->requires_reboot ? " [REBOOT]" : "");
+                    surface_draw_string(target, content_x + 4, content_y, row, font,
+                                        it->installed ? app->text_color : app->text_muted, 0, true, NULL);
+                    content_y += 20;
+                }
+            }
             break;
         }
         case SETTINGS_TAB_ABOUT: {
