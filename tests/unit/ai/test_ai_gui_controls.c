@@ -39,6 +39,12 @@ static void test_gui_enable_disable(void) {
     printf("[test_ai_gui] PASS\n");
 }
 
+static int mock_q(void *c, const ai_provider_request_t *r, ai_provider_response_t *o)
+{ (void)c; (void)r; (void)o; return 0; }
+static int mock_h(void *c) { (void)c; return 0; }
+static int mock_i(void *c) { (void)c; return 0; }
+static int mock_s(void *c) { (void)c; return 0; }
+
 static void test_gui_provider_views(void) {
     printf("[test_ai_gui] Running test_gui_provider_views...\n");
     ai_gui_state_t state;
@@ -48,11 +54,6 @@ static void test_gui_provider_views(void) {
     ai_provider_registry_t preg;
     ai_provider_registry_init(&preg);
 
-    int mock_q(void *c, const ai_provider_request_t *r, ai_provider_response_t *o)
-    { (void)c;(void)r;(void)o; return 0; }
-    int mock_h(void *c) { (void)c; return 0; }
-    int mock_i(void *c) { (void)c; return 0; }
-    int mock_s(void *c) { (void)c; return 0; }
     ai_provider_ops_t ops = { mock_i, mock_q, mock_h, mock_s };
     int d = 0;
     ai_provider_register(&preg, "p1", "Provider One", AI_PROVIDER_KIND_CLOUD, &ops, &d);
