@@ -2,35 +2,133 @@ name: Zefite OS CI
 
 on:
   push:
-    branches: [ "main", "phase-*/**" ]
+    branches: [ "main", "experimental/**", "phase-*/**" ]
   pull_request:
     branches: [ "main" ]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build-and-test:
+  host-tests-linux:
+    name: Host Unit, Integration & E2E Tests (Linux GCC)
     runs-on: ubuntu-latest
-
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-    - name: Install build tools and QEMU
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y gcc nasm ninja-build cmake qemu-system-x86
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc nasm ninja-build cmake
 
-    - name: Configure CMake
-      run: cmake -B build -G Ninja
+      - name: Configure host tests
+        run: cmake -B build -G Ninja -DZEFITE_BUILD_KERNEL=OFF
 
-    - name: Build Zefite Kernel
-      run: cmake --build build
+      - name: Build host tests and tools
+        run: cmake --build build -j"$(nproc)"
 
-    - name: Run QEMU Headless Smoke Test
-      run: |
-        timeout 10s qemu-system-x86_64 \
-          -kernel build/zefite_kernel.bin \
-          -serial stdio \
-          -display none \
-          -no-reboot \
-          -m 128M | tee qemu_output.log || true
-        grep -q "\[ZEFITE_KERNEL_BOOT_OK\]" qemu_output.log && echo "Smoke test passed!" || (echo "Smoke test failed" && exit 1)
+      - name: Run full CTest suite
+        run: ctest --test-dir build --output-on-failure -j"$(nproc)"
+
+  kernel-uefi-mingw-cross:
+    name: Kernel & UEFI BOOTX64.EFI Cross-Build + QEMU OVMF Boot
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64, NASM, QEMU & OVMF
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nasm ninja-build cmake qemu-system-x86 ovmf
+
+      - name: Build native host mkzefite_usb tool
+        run: |
+          cmake -B build-tools -G Ninja -DZEFITE_BUILD_KERNEL=OFF -DZEFITE_BUILD_TESTS=OFF
+          cmake --build build-tools --target mkzefite_usb -j"$(nproc)"
+
+      - name: Cross-compile Zefite Kernel and UEFI BOOTX64.EFI
+        run: |
+          cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF
+          cmake --build build --target zefite_kernel zefite_efi -j"$(nproc)"
+
+      - name: Verify kernel and EFI binary budgets
+        run: |
+          test -f build/zefite_kernel.bin
+          test -f build/BOOTX64.EFI
+          ksize=$(stat -c%s build/zefite_kernel.bin)
+          esize=$(stat -c%s build/BOOTX64.EFI)
+          echo "zefite_kernel.bin: ${ksize} bytes"
+          echo "BOOTX64.EFI: ${esize} bytes"
+          if [ "${ksize}" -gt 33554432 ]; then
+            echo "Kernel binary exceeds 32 MiB budget"
+            exit 1
+          fi
+
+      - name: Build deterministic Live USB image
+        shell: pwsh
+        run: |
+          ./scripts/build_usb_image.ps1 `
+            -MkUsbPath build-tools/mkzefite_usb `
+            -KernelPath build/zefite_kernel.bin `
+            -EfiPath build/BOOTX64.EFI `
+            -SkipBuild
+
+      - name: Boot Live USB in QEMU with OVMF UEFI (Headless Serial)
+        shell: pwsh
+        run: |
+          ./scripts/test_qemu_usb.ps1 `
+            -TimeoutSeconds 30 `
+            -MkUsbPath build-tools/mkzefite_usb `
+            -SkipBuild
+
+      - name: Boot Live USB in QEMU with OVMF UEFI (VGA Framebuffer)
+        shell: pwsh
+        run: |
+          ./scripts/test_qemu_usb.ps1 `
+            -TimeoutSeconds 30 `
+            -Graphics `
+            -MkUsbPath build-tools/mkzefite_usb `
+            -SkipBuild
+
+      - name: Upload Kernel and UEFI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zefite-kernel-uefi-x86_64
+          path: |
+            build/zefite_kernel.bin
+            build/BOOTX64.EFI
+            build/live_usb_manifest.json
+
+  windows-mingw-native:
+    name: Native Windows MinGW-w64 Full Build & CTest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2 MinGW64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-nasm
+
+      - name: Configure CMake
+        run: cmake -B build -G Ninja
+
+      - name: Build kernel, UEFI EFI, tools, and tests
+        run: cmake --build build -j4
+
+      - name: Run full CTest suite
+        run: ctest --test-dir build --output-on-failure -j4
