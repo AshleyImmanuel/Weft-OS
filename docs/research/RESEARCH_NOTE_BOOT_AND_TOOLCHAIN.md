@@ -44,3 +44,9 @@ Adopt **UEFI / PE32+ handoff** as the primary architectural boot path for Zefite
 
 ## Independence Statement
 No source code copied or adapted into Zefite.
+
+## Implemented x86-64 firmware handoff, 6 December 2026
+
+The freestanding kernel and its firmware entry share compiled objects. The PE loader supplies relocation and zero-initialization. The entry uses the x64 calling convention and the published boot-services table slots. It preserves runtime and loader-owned pages, respects the firmware's descriptor stride, and retries a stale map key before transferring control. The project owns the type declarations and translation code. The UEFI Forum specifications provide the interface contract under their published documentation terms. [System table](https://uefi.org/specs/UEFI/2.10/04_EFI_System_Table.html) · [Boot services](https://uefi.org/specs/UEFI/2.11/07_Services_Boot_Services.html)
+
+The display handoff reads the current GOP mode while boot services are available. It uses the firmware's pixels-per-scanline value for stride and checks the accessible framebuffer extent before exposing the existing BGR-format boot ABI. The implementation uses the UEFI Forum's published mode and pixel-format definitions. [UEFI 2.10, Graphics Output Protocol](https://uefi.org/specs/UEFI/2.10/12_Protocols_Console_Support.html)

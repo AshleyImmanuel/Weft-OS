@@ -17,8 +17,9 @@ int bootinfo_validate(const struct zefite_boot_info *info) {
         if (info->fb.bpp != 16 && info->fb.bpp != 24 && info->fb.bpp != 32) {
             return BOOTINFO_ERR_INVALID_FB;
         }
-        uint32_t min_pitch = info->fb.width * (info->fb.bpp / 8);
-        if (info->fb.pitch < min_pitch) {
+        uint64_t min_pitch = (uint64_t)info->fb.width * (info->fb.bpp / 8);
+        uint64_t scanout_bytes = (uint64_t)info->fb.pitch * info->fb.height;
+        if (info->fb.pitch < min_pitch || scanout_bytes > UINT64_MAX - info->fb.base_address) {
             return BOOTINFO_ERR_INVALID_FB;
         }
     }

@@ -4,9 +4,12 @@ default rel
 
 global _start
 extern kernel_main
+extern __kernel_start
+extern __kernel_end
 
 section .text.boot
 _start:
+    cli
     ; Clear Direction Flag (standard x86-64 ABI invariant)
     cld
 
@@ -14,16 +17,18 @@ _start:
     mov rsp, stack_top
     and rsp, -16
 
-    ; Pass boot info pointer (RCX in Microsoft x64, RDI in System V)
-    mov rdi, rcx
+    ; RIP-relative bounds follow the loaded PE, including when its preferred base is occupied.
+    ; RCX retains the boot info pointer for the Microsoft x64 kernel entry.
+    lea rdx, [rel __kernel_start]
+    lea r8, [rel __kernel_end]
 
-    ; Allocate 32-byte shadow space + 8-byte alignment for Microsoft x64 ABI
-    sub rsp, 40
+    ; Microsoft x64 requires shadow space and a 16-byte aligned pre-call RSP.
+    sub rsp, 32
 
     ; Call kernel main entry point
     call kernel_main
 
-    add rsp, 40
+    add rsp, 32
 
 .hang:
     cli

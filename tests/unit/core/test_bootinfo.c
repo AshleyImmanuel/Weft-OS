@@ -67,6 +67,15 @@ static void test_invalid_framebuffer(void) {
     info.fb.pitch = 100; /* Much smaller than width * 4 */
     assert(bootinfo_validate(&info) == BOOTINFO_ERR_INVALID_FB);
 
+    info.fb.width = UINT32_MAX / 4 + 1;
+    assert(bootinfo_validate(&info) == BOOTINFO_ERR_INVALID_FB);
+
+    info.fb.width = 25;
+    info.fb.base_address = UINT64_MAX - (uint64_t)info.fb.height * info.fb.pitch;
+    assert(bootinfo_validate(&info) == BOOTINFO_OK);
+    ++info.fb.base_address;
+    assert(bootinfo_validate(&info) == BOOTINFO_ERR_INVALID_FB);
+
     printf("[PASS] test_invalid_framebuffer\n");
 }
 
