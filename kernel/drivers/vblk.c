@@ -115,6 +115,9 @@ static int vblk_ioctl(device_t* dev, uint32_t cmd, void* arg) {
 
     switch (cmd) {
         case VBLK_IOCTL_GET_BUFFER_PTR:
+            if (dev->flags & DEV_FLAG_READONLY) {
+                return -EROFS;
+            }
             if (arg) {
                 *(void**)arg = vdev->backing_buffer;
                 return EOK;
