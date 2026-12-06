@@ -106,6 +106,9 @@ add_executable(unit_tests_memory_deadlock_and_concurrency
 )
 target_include_directories(unit_tests_memory_deadlock_and_concurrency PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_memory_deadlock_and_concurrency PRIVATE ZEFITE_HOST_TEST=1)
+if(UNIX)
+    target_link_libraries(unit_tests_memory_deadlock_and_concurrency PRIVATE pthread)
+endif()
 add_test(NAME unit_tests_memory_deadlock_and_concurrency COMMAND unit_tests_memory_deadlock_and_concurrency)
 
 add_executable(unit_tests_opt_package

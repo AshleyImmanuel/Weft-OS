@@ -5,10 +5,22 @@
 #include <stdbool.h>
 #include <assert.h>
 #include <string.h>
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define handle_t win_rpc_handle_t
 #include <windows.h>
 #undef handle_t
+typedef HANDLE test_thread_t;
+typedef DWORD test_thread_ret_t;
+#define TEST_THREAD_CALL WINAPI
+#define TEST_THREAD_ARG LPVOID
+#else
+#include <pthread.h>
+typedef pthread_t test_thread_t;
+typedef void *test_thread_ret_t;
+#define TEST_THREAD_CALL
+#define TEST_THREAD_ARG void *
+#endif
 
 #include "zefite/mm/fault.h"
 #include "zefite/mm/vmm.h"
@@ -49,7 +61,7 @@ typedef struct thread_context {
     uint32_t operations_completed;
 } thread_context_t;
 
-static DWORD WINAPI demand_paging_worker(LPVOID param) {
+static test_thread_ret_t TEST_THREAD_CALL demand_paging_worker(TEST_THREAD_ARG param) {
     thread_context_t *ctx = (thread_context_t *)param;
 
     for (uint32_t i = 0; i < REFS_PER_THREAD; i++) {
@@ -87,7 +99,7 @@ static void test_concurrent_demand_paging_deadlock_freedom(void) {
     adaptive_state_t rep_state;
     assert(adaptive_policy_init(&rep_state, 16) == 0);
 
-    HANDLE threads[NUM_THREADS];
+    test_thread_t threads[NUM_THREADS];
     thread_context_t contexts[NUM_THREADS];
 
     for (int t = 0; t < NUM_THREADS; t++) {
@@ -97,10 +109,15 @@ static void test_concurrent_demand_paging_deadlock_freedom(void) {
         contexts[t].base_page = 0x1000 + (t * 0x100);
         contexts[t].operations_completed = 0;
 
+#ifdef _WIN32
         threads[t] = CreateThread(NULL, 0, demand_paging_worker, &contexts[t], 0, NULL);
         assert(threads[t] != NULL);
+#else
+        assert(pthread_create(&threads[t], NULL, demand_paging_worker, &contexts[t]) == 0);
+#endif
     }
 
+#ifdef _WIN32
     /*
      * Deadlock Detection Gate:
      * All 4 threads must complete their 250 references (1,000 total operations)
@@ -108,9 +125,14 @@ static void test_concurrent_demand_paging_deadlock_freedom(void) {
      */
     DWORD wait_result = WaitForMultipleObjects(NUM_THREADS, threads, TRUE, 10000);
     assert(wait_result == WAIT_OBJECT_0);
+#endif
 
     for (int t = 0; t < NUM_THREADS; t++) {
+#ifdef _WIN32
         CloseHandle(threads[t]);
+#else
+        assert(pthread_join(threads[t], NULL) == 0);
+#endif
         assert(contexts[t].operations_completed == REFS_PER_THREAD);
     }
 
@@ -142,7 +164,7 @@ typedef struct competing_context {
     uint32_t operations_completed;
 } competing_context_t;
 
-static DWORD WINAPI competing_workload_worker(LPVOID param) {
+static test_thread_ret_t TEST_THREAD_CALL competing_workload_worker(TEST_THREAD_ARG param) {
     competing_context_t *ctx = (competing_context_t *)param;
 
     if (ctx->is_cyclic_worker) {
@@ -170,26 +192,33 @@ static void test_competing_adversarial_workloads(void) {
     adaptive_state_t rep_state;
     assert(adaptive_policy_init(&rep_state, 4) == 0);
 
-    HANDLE threads[2];
+    test_thread_t threads[2];
     competing_context_t contexts[2];
 
     /* Thread 0: Cyclic loop thrash generator */
     contexts[0].rep_state = &rep_state;
     contexts[0].is_cyclic_worker = true;
     contexts[0].operations_completed = 0;
-    threads[0] = CreateThread(NULL, 0, competing_workload_worker, &contexts[0], 0, NULL);
 
     /* Thread 1: Sequential scan pollution generator */
     contexts[1].rep_state = &rep_state;
     contexts[1].is_cyclic_worker = false;
     contexts[1].operations_completed = 0;
-    threads[1] = CreateThread(NULL, 0, competing_workload_worker, &contexts[1], 0, NULL);
 
+#ifdef _WIN32
+    threads[0] = CreateThread(NULL, 0, competing_workload_worker, &contexts[0], 0, NULL);
+    threads[1] = CreateThread(NULL, 0, competing_workload_worker, &contexts[1], 0, NULL);
+    assert(threads[0] != NULL && threads[1] != NULL);
     DWORD wait_result = WaitForMultipleObjects(2, threads, TRUE, 5000);
     assert(wait_result == WAIT_OBJECT_0);
-
     CloseHandle(threads[0]);
     CloseHandle(threads[1]);
+#else
+    assert(pthread_create(&threads[0], NULL, competing_workload_worker, &contexts[0]) == 0);
+    assert(pthread_create(&threads[1], NULL, competing_workload_worker, &contexts[1]) == 0);
+    assert(pthread_join(threads[0], NULL) == 0);
+    assert(pthread_join(threads[1], NULL) == 0);
+#endif
 
     assert(contexts[0].operations_completed == 300);
     assert(contexts[1].operations_completed == 300);
@@ -210,7 +239,7 @@ static void test_competing_adversarial_workloads(void) {
 /* --------------------------------------------------------------------------
  * Test 3: Concurrent Dispatcher & PRMS Telemetry Contention
  * -------------------------------------------------------------------------- */
-static DWORD WINAPI dispatcher_stress_worker(LPVOID param) {
+static test_thread_ret_t TEST_THREAD_CALL dispatcher_stress_worker(TEST_THREAD_ARG param) {
     int worker_id = (int)(intptr_t)param;
 
     struct interrupt_frame frame;
@@ -230,18 +259,28 @@ static void test_concurrent_dispatcher_prms_telemetry(void) {
     page_fault_reset_stats();
     page_fault_enable_prms(true);
 
-    HANDLE threads[4];
+    test_thread_t threads[4];
     for (int t = 0; t < 4; t++) {
+#ifdef _WIN32
         threads[t] = CreateThread(NULL, 0, dispatcher_stress_worker, (LPVOID)(intptr_t)t, 0, NULL);
         assert(threads[t] != NULL);
+#else
+        assert(pthread_create(&threads[t], NULL, dispatcher_stress_worker, (void *)(intptr_t)t) == 0);
+#endif
     }
 
+#ifdef _WIN32
     DWORD wait_result = WaitForMultipleObjects(4, threads, TRUE, 5000);
     assert(wait_result == WAIT_OBJECT_0);
 
     for (int t = 0; t < 4; t++) {
         CloseHandle(threads[t]);
     }
+#else
+    for (int t = 0; t < 4; t++) {
+        assert(pthread_join(threads[t], NULL) == 0);
+    }
+#endif
 
     struct page_fault_stats stats;
     page_fault_get_stats(&stats);
