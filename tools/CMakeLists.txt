@@ -18,3 +18,5 @@ add_executable(mkzefite_image
 )
 target_include_directories(mkzefite_image PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(mkzefite_image PRIVATE ZEFITE_HOST_TEST=1)
+
+add_subdirectory(mkusb)
