@@ -122,7 +122,7 @@ static void test_ext2_corrupt_superblock_detection(void) {
     /* Corrupt block size */
     sb->s_magic = EXT2_SUPER_MAGIC;
     sb->s_log_block_size = 99; /* Outrageous block size */
-    assert((1024ULL << sb->s_log_block_size) > (64ULL * 1024 * 1024));
+    assert(sb->s_log_block_size > 16U || (1024ULL << sb->s_log_block_size) > (64ULL * 1024 * 1024));
 
     printf("[PASS] test_ext2_corrupt_superblock_detection\n");
 }

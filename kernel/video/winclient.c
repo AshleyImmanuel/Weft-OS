@@ -448,10 +448,15 @@ int winclient_wait_event(winclient_t *wc, winclient_event_t *out_ev, uint64_t ti
     }
 
     if (msg.opcode == WINPROTO_EVENT_UI) {
-        const winproto_event_ui_t *p_ui = (const winproto_event_ui_t *)msg.payload;
+        if (msg.payload_size < sizeof(winproto_event_ui_t)) {
+            spinlock_release(&wc->lock);
+            return -EPROTO;
+        }
+        winproto_event_ui_t ui_msg;
+        kmemcpy(&ui_msg, msg.payload, sizeof(ui_msg));
         out_ev->type = WINCLIENT_EVENT_UI;
-        out_ev->window_id = p_ui->hdr.window_id;
-        out_ev->ui = p_ui->event;
+        out_ev->window_id = ui_msg.hdr.window_id;
+        out_ev->ui = ui_msg.event;
         spinlock_release(&wc->lock);
         return 0;
     } else if (msg.opcode == WINPROTO_EVENT_CONFIGURE) {

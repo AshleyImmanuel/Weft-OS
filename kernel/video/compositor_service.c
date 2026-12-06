@@ -368,11 +368,13 @@ int compositor_service_dispatch_ui_event(compositor_service_t *svc, const ui_eve
             msg.opcode = WINPROTO_EVENT_UI;
             msg.payload_size = sizeof(winproto_event_ui_t);
 
-            winproto_event_ui_t *p_ev = (winproto_event_ui_t *)msg.payload;
-            p_ev->hdr.opcode = WINPROTO_EVENT_UI;
-            p_ev->hdr.window_id = wid;
-            p_ev->hdr.status = 0;
-            p_ev->event = *ev;
+            winproto_event_ui_t p_ev;
+            kmemset(&p_ev, 0, sizeof(p_ev));
+            p_ev.hdr.opcode = WINPROTO_EVENT_UI;
+            p_ev.hdr.window_id = wid;
+            p_ev.hdr.status = 0;
+            p_ev.event = *ev;
+            kmemcpy(msg.payload, &p_ev, sizeof(p_ev));
 
             channel_send(svc->clients[i].ep, &msg, 0, NULL);
             break;

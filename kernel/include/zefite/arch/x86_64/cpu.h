@@ -190,9 +190,8 @@ static inline bool apic_supported(void) {
 }
 
 static inline bool cpu_is_canonical_address(uint64_t addr) {
-    int64_t saddr = (int64_t)addr;
-    int64_t sign_extended = (saddr << 16) >> 16;
-    return saddr == sign_extended;
+    uint64_t top = addr >> 47;
+    return top == 0 || top == 0x1FFFFULL;
 }
 
 #endif /* ZEFITE_ARCH_X86_64_CPU_H */
