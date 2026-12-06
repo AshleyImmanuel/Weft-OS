@@ -30,6 +30,14 @@
 #include "zefite/drivers/virtio_net.h"
 #include "zefite/video/surface.h"
 #include "zefite/video/framebuffer.h"
+#include "zefite/live/live_policy.h"
+#include "zefite/live/root_snapshot.h"
+#include "zefite/hw/hw_matrix.h"
+#include "zefite/hw/hw_display_input.h"
+#include "zefite/hw/hw_storage_guard.h"
+#include "zefite/hw/hw_power.h"
+#include "zefite/hw/hw_diag_log.h"
+#include "zefite/hw/hw_probe.h"
 
 /* Modular Initialization Stages */
 
@@ -71,7 +79,7 @@ static void init_arch(void) {
     }
 }
 
-static int init_memory(struct zefite_boot_info *info) {
+static int init_memory(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t image_end) {
     if (info == 0) {
         kprintf("Boot Info: None provided (standalone direct boot)\n");
         return -1;
@@ -88,9 +96,7 @@ static int init_memory(struct zefite_boot_info *info) {
     uint64_t usable = bootinfo_get_usable_memory(info);
     kprintf("Boot Info Validated. Raw usable bytes: 0x%llx\n", (unsigned long long)usable);
 
-    extern char __kernel_start[];
-    extern char __kernel_end[];
-    int mmap_rc = mmap_parse(info, (uint64_t)&__kernel_start, (uint64_t)&__kernel_end);
+    int mmap_rc = mmap_parse(info, image_start, image_end);
     if (mmap_rc != MMAP_OK) {
         kprintf("[MMAP] Error parsing memory map: %d\n", mmap_rc);
         return -1;
@@ -170,6 +176,59 @@ static int init_tasks(void) {
     return sched_rc;
 }
 
+static void mount_legacy_root(void) {
+    /* Enforce RO internal-disk policy before probing/mounting when live USB media is present */
+    live_policy_state_t *live_pol = live_policy_global();
+    device_t *live_usb_dev = device_acquire_by_name("usb0");
+    if (live_usb_dev == NULL) {
+        live_usb_dev = device_acquire_by_name("live0");
+    }
+    if (live_usb_dev != NULL) {
+        live_policy_activate(live_pol, true);
+        live_policy_register_device(live_pol, live_usb_dev, LIVE_MEDIA_BOOT_USB);
+        device_t *int_hda = device_acquire_by_name("hda");
+        if (int_hda != NULL) {
+            live_policy_register_device(live_pol, int_hda, LIVE_MEDIA_INTERNAL_FIXED);
+            device_release(int_hda);
+        }
+        device_t *int_hdb = device_acquire_by_name("hdb");
+        if (int_hdb != NULL) {
+            live_policy_register_device(live_pol, int_hdb, LIVE_MEDIA_INTERNAL_FIXED);
+            device_release(int_hdb);
+        }
+        kprintf("[LIVE] Live media detected (%s); internal fixed disks locked read-only\n",
+                live_usb_dev->name);
+        device_release(live_usb_dev);
+    }
+
+    /* Probe MBR partitions on primary storage */
+    device_t* hda_dev = device_acquire_by_name("hda");
+    if (hda_dev != NULL) {
+        size_t parts_found = 0;
+        mbr_probe_partitions(hda_dev, &parts_found);
+        kprintf("[MBR] Partition scan on hda: %u partition(s) detected\n", (unsigned int)parts_found);
+        device_release(hda_dev);
+    }
+
+    /* Mount Root Filesystem if storage is present */
+    uint32_t root_mount_flags = VFS_MNT_RDONLY;
+    live_policy_validate_mount_flags(live_pol, "hda1", &root_mount_flags);
+    int mount_rc = vfs_mount("hda1", "/", "ext2", root_mount_flags);
+    if (mount_rc == EOK) {
+        kprintf("[VFS] Mounted root filesystem / from hda1 (ext2, ro)\n");
+    } else {
+        /* Fallback attempt to mount unpartitioned hda */
+        root_mount_flags = VFS_MNT_RDONLY;
+        live_policy_validate_mount_flags(live_pol, "hda", &root_mount_flags);
+        mount_rc = vfs_mount("hda", "/", "ext2", root_mount_flags);
+        if (mount_rc == EOK) {
+            kprintf("[VFS] Mounted root filesystem / from hda (ext2, ro)\n");
+        } else {
+            kprintf("[VFS] No boot filesystem mounted; running in memory-only baseline\n");
+        }
+    }
+}
+
 static void init_storage_and_devices(void) {
     /* Initialize Virtual Filesystem Subsystem */
     vfs_init();
@@ -187,27 +246,17 @@ static void init_storage_and_devices(void) {
     ata_subsystem_init();
     kprintf("[ATA] IDE/ATA storage controllers probed\n");
 
-    /* Probe MBR partitions on primary storage */
-    device_t* hda_dev = device_acquire_by_name("hda");
-    if (hda_dev != NULL) {
-        size_t parts_found = 0;
-        mbr_probe_partitions(hda_dev, &parts_found);
-        kprintf("[MBR] Partition scan on hda: %u partition(s) detected\n", (unsigned int)parts_found);
-        device_release(hda_dev);
-    }
-
-    /* Mount Root Filesystem if storage is present */
-    int mount_rc = vfs_mount("hda1", "/", "ext2", VFS_MNT_RDONLY);
-    if (mount_rc == EOK) {
-        kprintf("[VFS] Mounted root filesystem / from hda1 (ext2, ro)\n");
-    } else {
-        /* Fallback attempt to mount unpartitioned hda */
-        mount_rc = vfs_mount("hda", "/", "ext2", VFS_MNT_RDONLY);
-        if (mount_rc == EOK) {
-            kprintf("[VFS] Mounted root filesystem / from hda (ext2, ro)\n");
+    if (live_root_snapshot.data || live_root_snapshot.bytes) {
+        char version[64];
+        int err = live_root_mount(version, sizeof(version));
+        if (err == EOK) {
+            kprintf("[VFS] Mounted live root read-only\n");
+            kprintf("[VFS] /etc/version: %s\n", version);
         } else {
-            kprintf("[VFS] No boot filesystem mounted; running in memory-only baseline\n");
+            kprintf("[VFS] Live root mount failed (%d)\n", err);
         }
+    } else {
+        mount_legacy_root();
     }
 
     /* Initialize Virtual Input Subsystem */
@@ -258,14 +307,50 @@ static void init_display(struct zefite_boot_info *info) {
     }
 }
 
-void kernel_main(struct zefite_boot_info *info) {
+static void init_hardware_platform(void) {
+    static hw_display_input_report_t di_report;
+    static hw_storage_guard_t storage_guard;
+    static hw_power_ctx_t power_ctx;
+
+    hw_diag_log_t *diag = hw_diag_log_global();
+    hw_diag_log_init(diag);
+
+    hw_matrix_t *matrix = hw_matrix_global();
+    hw_matrix_init(matrix);
+    hw_matrix_load_defaults(matrix);
+
+    hw_storage_guard_init(&storage_guard, diag);
+    hw_power_init(&power_ctx, NULL, hw_power_default_backend(), diag);
+
+    uint64_t now_ms = timer_get_uptime_ms();
+    bool unclean_recovery = false;
+    hw_power_boot_check(&power_ctx, now_ms, &unclean_recovery);
+
+    hw_probe_summary_t probe_summary;
+    int probe_rc = hw_probe_run_all(matrix, &di_report, &storage_guard, diag,
+                                    now_ms, &probe_summary);
+
+    hw_matrix_counts_t counts;
+    if (hw_matrix_get_counts(matrix, &counts) == EOK) {
+        kprintf("[HW] Matrix initialized (%u entries: %u tested, %u partial, %u unsupported); probe rc=%d (scanned=%u)\n",
+                (unsigned int)counts.total,
+                (unsigned int)counts.tested,
+                (unsigned int)counts.partial,
+                (unsigned int)counts.unsupported,
+                probe_rc,
+                (unsigned int)probe_summary.devices_scanned);
+    }
+}
+
+void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t image_end) {
     init_arch();
 
-    if (init_memory(info) == 0) {
+    if (init_memory(info, image_start, image_end) == 0) {
         if (init_tasks() == 0) {
             init_storage_and_devices();
             init_display(info);
             init_network();
+            init_hardware_platform();
         }
     }
 
