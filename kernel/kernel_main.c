@@ -28,6 +28,7 @@
 #include "zefite/drivers/vinput.h"
 #include "zefite/drivers/ps2.h"
 #include "zefite/drivers/pci.h"
+#include "zefite/drivers/ahci.h"
 #include "zefite/net/net.h"
 #include "zefite/drivers/loopback.h"
 #include "zefite/drivers/virtio_net.h"
@@ -274,6 +275,15 @@ static void init_storage_and_devices(void) {
     /* Probe and register hardware ATA storage controllers */
     ata_subsystem_init();
     kprintf("[ATA] IDE/ATA storage controllers probed\n");
+
+    /* Probe and register AHCI SATA controllers discovered via PCI */
+    int ahci_rc = ahci_init();
+    if (ahci_rc == EOK) {
+        kprintf("[AHCI] SATA controller initialized (%u drive(s))\n",
+                (unsigned int)ahci_get_drive_count());
+    } else {
+        kprintf("[AHCI] No AHCI SATA controller present (%d)\n", ahci_rc);
+    }
 
     if (live_root_snapshot.data || live_root_snapshot.bytes) {
         char version[64];
