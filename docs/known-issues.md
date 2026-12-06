@@ -1,0 +1,36 @@
+# Zefite OS Known Issues and Limitations
+
+Last Updated: `2026-12-06` (Release Candidate `0.1.0-rc1` Audit)
+
+## 1. Execution & Environment Gaps
+1. **RC1 live USB lacks an executable kernel loader**
+   - RC1 contains the 512-byte built-in EFI fixture at `/EFI/BOOT/BOOTX64.EFI`. The image passes integrity verification, but the fixture has no executable section to load the kernel. The firmware boot preflight exits 1. See the [R14 report](phase-reports/PHASE_REPORT_R14.md).
+   - `scripts/test_qemu.ps1` exits with status `2` (`BLOCKED`) when `qemu-system-x86_64` is not installed on the host.
+   - The working-tree USB image boots under QEMU/OVMF and registers a 1280 × 800, 32-bpp framebuffer on emulated VGA. The guest continues in memory-only mode because it cannot mount a boot filesystem. Installer transactions and dual-boot recovery have host-harness evidence only.
+2. **Physical Hardware & Real USB Media Unverified**:
+   - No physical bare-metal laptop/desktop (`baremetal-laptop-x64`) or physical USB flash media has been booted or written.
+   - Physical target writes remain blocked by policy (`usb_guard` and `dualboot_matrix`) until explicit owner authorization and Tier 3 QEMU gates pass.
+
+## 2. Storage, Dual-Boot, and Installer Limitations
+3. **Encrypted Volumes & Complex Layouts Explicitly Refused**:
+   - BitLocker, LUKS, FileVault, Linux LVM, Linux RAID, hybrid MBR, multiple ESPs, and unknown partition tables are refused (`-EOPNOTSUPP` / `-EACCES`) with zero disk writes.
+4. **No In-Place Filesystem Resizing**:
+   - The dual-boot installer (`R03`/`R05`) does not shrink existing NTFS, ext4, or APFS partitions. Dual-booting requires pre-existing unallocated contiguous space (2048-sector aligned).
+5. **In-Memory Boot-Entry Catalog Prototype (`bootmgr`)**:
+   - `kernel/bootmgr/` implements and verifies the full transactional EFI boot-entry catalog (`ZBMR`/`ZBMJ` SHA-256 sealing, external OS preservation, recovery route preservation, update compatibility, and uninstall rollback) against virtual ESP store structures; direct UEFI Runtime Services `SetVariable` (`Boot####`/`BootOrder`) hardware calls require QEMU OVMF / bare-metal integration.
+
+## 3. Hardware Drivers & Media Support
+6. **Storage Controllers**:
+   - Virtual block (`vblk`) and IDE/ATA PIO (`ata.c`) paths exist; PCIe NVMe (`0x1B36:0x0010`) and AHCI DMA drivers are `UNSUPPORTED` (`-ENOTSUP`).
+7. **Networking**:
+   - Single active Ethernet path (`virtio_net` / `hw_net_path`) is supported in host/virtual tests; 802.11 Wi-Fi adapters (`wifi-generic`) are `UNSUPPORTED` (`-ENOTSUP`) due to absent firmware loader and 802.11 stack.
+8. **Audio Codecs**:
+   - Virtual PCM sink (`gp_audio` `VIRT_PCM_SINK`) is tested; AC97, Intel HDA, and `virtio-snd` hardware codecs remain deferred (`PARTIAL`).
+9. **Display & Input**:
+   - Double-buffered 32-bpp BGRA8888 GOP/VGA framebuffer and virtual PS/2 keyboard/mouse (`vinput`) are tested in host harness; HDR, VRR, multi-GPU, 16-bpp modes, USB HID boot protocol, and multitouch are unsupported.
+
+## 4. Security & Release Packaging
+10. **No Autonomous Production Signing Keys**:
+    - `scripts/package_release.ps1` generates deterministic SHA-256 manifests (`SHA256SUMS.txt`) and `RELEASE_METADATA.json` without any embedded or automated production signing keys. Official distribution requires out-of-band owner signing.
+11. **No Hardware TPM/HSM Root of Trust in Host Prototype**:
+    - Host tests do not exercise hardware TPM sealing.
