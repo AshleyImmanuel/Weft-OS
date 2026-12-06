@@ -99,7 +99,7 @@ jobs:
             -SkipBuild
 
       - name: Upload Kernel and UEFI artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: zefite-kernel-uefi-x86_64
           path: |
