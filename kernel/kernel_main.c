@@ -29,6 +29,7 @@
 #include "zefite/drivers/ps2.h"
 #include "zefite/drivers/pci.h"
 #include "zefite/drivers/ahci.h"
+#include "zefite/drivers/nvme.h"
 #include "zefite/net/net.h"
 #include "zefite/drivers/loopback.h"
 #include "zefite/drivers/virtio_net.h"
@@ -285,6 +286,15 @@ static void init_storage_and_devices(void) {
         kprintf("[AHCI] No AHCI SATA controller present (%d)\n", ahci_rc);
     }
 
+    /* Probe and register PCIe NVMe controllers discovered via PCI */
+    int nvme_rc = nvme_init();
+    if (nvme_rc == EOK) {
+        kprintf("[NVME] Controller initialized (%u namespace(s))\n",
+                (unsigned int)nvme_get_namespace_count());
+    } else {
+        kprintf("[NVME] No NVMe controller present (%d)\n", nvme_rc);
+    }
+
     if (live_root_snapshot.data || live_root_snapshot.bytes) {
         char version[64];
         int err = live_root_mount(version, sizeof(version));
@@ -379,6 +389,12 @@ static void init_hardware_platform(void) {
     uint64_t now_ms = timer_get_uptime_ms();
     bool unclean_recovery = false;
     hw_power_boot_check(&power_ctx, now_ms, &unclean_recovery);
+
+    if (nvme_get_namespace_count() > 0U) {
+        (void)hw_matrix_update_state(matrix, "nvme-pcie", HW_SUPPORT_PARTIAL,
+                                     EOK, "Polled NVMe queue driver probed namespace(s)",
+                                     "Single I/O queue polling; MSI-X deferred", now_ms);
+    }
 
     hw_probe_summary_t probe_summary;
     int probe_rc = hw_probe_run_all(matrix, &di_report, &storage_guard, diag,

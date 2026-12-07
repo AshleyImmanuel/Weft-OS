@@ -22,7 +22,7 @@ The evidence column identifies the test environment for each device. The working
 | `qemu-vblk-ram` | Virtual Block Device (`vblk`) | Storage | `vblk`, `hw_storage_guard` | `TESTED` | `unit_tests_hw_storage_guard` RO MBR/GPT probe (0 bytes mutated) + destructive write block + plan gate | In-memory image only |
 | `acpi-pm-fadt` | QEMU / PC ACPI S5 & 8042 Reset | Power | `hw_power` | `PARTIAL` | `unit_tests_hw_power` clean shutdown/reboot, flush failure abort, crash marker recovery | Bare-metal `outw(0x604)`/`outb(0x64)` ports compiled freestanding, QEMU execution pending |
 | `virt-pcm-audio` | Virtual PCM Audio Sink | Audio | `gp_audio` | `PARTIAL` | Stage H `unit_tests_gp_audio` virtual PCM ring verified | AC97 / Intel HDA / virtio-snd deferred |
-| `nvme-pcie` | NVMe PCIe Storage Controller (`0x1B36:0x0010`) | Storage | None | `UNSUPPORTED` | `hw_matrix_check_supported` returns `-ENOTSUP` | No NVMe queue/MSI-X driver |
+| `nvme-pcie` | NVMe PCIe Storage Controller (`0x1B36:0x0010`) | Storage | `nvme` (`nvme.c`) | `PARTIAL` | `unit_tests_nvme` host suite + QEMU q35 `-device nvme` (1 namespace probed, sector 0 RO read, digest invariant); static H05 defaults retain `UNSUPPORTED` until runtime probe | Polled single I/O queue; MSI-X deferred; DMA write/flush host-mock only |
 | `wifi-generic` | Generic 802.11 Wi-Fi Adapter (`0x8086:0x2723`) | Network | None | `UNSUPPORTED` | `hw_net_path_connect` refuses with `-ENOTSUP` | No firmware loader or 802.11 stack |
 | `baremetal-laptop-x64` | Physical x86_64 UEFI Reference Laptop | Platform | None | `UNVERIFIED` | Not run | Pending H02/H03/H12 live-USB & physical hardware gate |
 

@@ -121,3 +121,19 @@ add_executable(unit_tests_ahci
 target_include_directories(unit_tests_ahci PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_ahci PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_ahci COMMAND unit_tests_ahci)
+
+add_executable(unit_tests_nvme
+    test_nvme.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/nvme.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/pci.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/live/live_policy.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/sha256.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/heap.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_nvme PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_nvme PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_nvme COMMAND unit_tests_nvme)
