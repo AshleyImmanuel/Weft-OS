@@ -30,6 +30,7 @@
 #include "zefite/drivers/pci.h"
 #include "zefite/drivers/ahci.h"
 #include "zefite/drivers/nvme.h"
+#include "zefite/drivers/virtio_blk.h"
 #include "zefite/net/net.h"
 #include "zefite/drivers/loopback.h"
 #include "zefite/drivers/virtio_net.h"
@@ -293,6 +294,15 @@ static void init_storage_and_devices(void) {
                 (unsigned int)nvme_get_namespace_count());
     } else {
         kprintf("[NVME] No NVMe controller present (%d)\n", nvme_rc);
+    }
+
+    /* Probe and register Legacy/Transitional VirtIO-Blk PCI controllers */
+    int vblk_rc = virtio_blk_init();
+    if (vblk_rc == EOK) {
+        kprintf("[VIRTIO-BLK] Initialized (%u drive(s))\n",
+                (unsigned int)virtio_blk_get_drive_count());
+    } else {
+        kprintf("[VIRTIO-BLK] No VirtIO-Blk controller present (%d)\n", vblk_rc);
     }
 
     if (live_root_snapshot.data || live_root_snapshot.bytes) {

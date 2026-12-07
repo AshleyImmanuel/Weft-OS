@@ -33,6 +33,8 @@ static bool is_internal_disk_name(const char *name) {
             kstrncmp(name, "hdb", 3) == 0 ||
             kstrncmp(name, "sda", 3) == 0 ||
             kstrncmp(name, "sdb", 3) == 0 ||
+            kstrncmp(name, "vda", 3) == 0 ||
+            kstrncmp(name, "vdb", 3) == 0 ||
             kstrncmp(name, "nvme", 4) == 0);
 }
 

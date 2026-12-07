@@ -21,9 +21,10 @@ Last Updated: `2026-12-06` (Release Candidate `0.1.0-rc1` Audit)
 
 ## 3. Hardware Drivers & Media Support
 6. **Storage Controllers**:
-   - Virtual block (`vblk`), IDE/ATA PIO (`ata.c`), AHCI SATA DMA (`ahci.c`), and PCIe NVMe (`nvme.c`, discovered via `pci.c`) paths exist.
+   - Virtual block (`vblk`), IDE/ATA PIO (`ata.c`), AHCI SATA DMA (`ahci.c`), PCIe NVMe (`nvme.c`), and Legacy/Transitional VirtIO-Blk PCI (`virtio_blk.c`, discovered via `pci.c`) paths exist.
    - AHCI is polled, single command slot, 48-bit LBA ATA disks only (ATAPI and non-LBA48 devices are skipped). IDENTIFY and DMA read are verified on QEMU q35 (ICH9 AHCI); DMA write and flush have host-mock evidence only. See the [H15 report](phase-reports/PHASE_REPORT_H15_AHCI_SATA.md).
    - NVMe is polled, single Admin SQ/CQ and single I/O SQ/CQ #1 with a 4 KiB DMA bounce page (512-4096 B sectors; no MSI-X or multi-queue). Identify and sector-0 read are verified on QEMU q35 (`0x1B36:0x0010`); DMA write and flush have host-mock evidence only. Static H05 defaults keep `nvme-pcie` as `UNSUPPORTED` and promote it to `PARTIAL` at runtime when a namespace is probed. See the [H16 report](phase-reports/PHASE_REPORT_H16_NVME.md).
+   - VirtIO-Blk PCI (`0x1AF4:0x1001`) uses the Legacy BAR0 I/O transport with a polled single split virtqueue and 4 KiB bounce page (modern-only `0x1042` capability transport and MSI-X are deferred). Probe and sector-0 read are verified on QEMU i440FX (`test_qemu_usb.ps1`); write and flush have host-mock evidence only. See the [H17 report](phase-reports/PHASE_REPORT_H17_VIRTIO_BLK.md).
 7. **Networking**:
    - Single active Ethernet path (`virtio_net` / `hw_net_path`) is supported in host/virtual tests; 802.11 Wi-Fi adapters (`wifi-generic`) are `UNSUPPORTED` (`-ENOTSUP`) due to absent firmware loader and 802.11 stack.
 8. **Audio Codecs**:

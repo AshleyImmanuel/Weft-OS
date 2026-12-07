@@ -85,6 +85,7 @@ set(ZEFITE_DRIVERS_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/drivers/pci.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/ahci.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/nvme.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/virtio_blk.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/virtio_net.c
@@ -295,6 +296,7 @@ set(ZEFITE_KERNEL_FULL_CORE
     ${CMAKE_SOURCE_DIR}/kernel/drivers/pci.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/ahci.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/nvme.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/virtio_blk.c
     ${ZEFITE_NET_SOURCES}
     ${ZEFITE_VIDEO_SOURCES}
     ${ZEFITE_APPS_SOURCES}
