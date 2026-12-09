@@ -153,3 +153,19 @@ add_executable(unit_tests_virtio_blk
 target_include_directories(unit_tests_virtio_blk PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_virtio_blk PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_virtio_blk COMMAND unit_tests_virtio_blk)
+
+add_executable(unit_tests_virtio_net_pci
+    test_virtio_net_pci.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/virtio_net_pci.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/pci.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/heap.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_virtio_net_pci PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_virtio_net_pci PRIVATE ZEFITE_HOST_TEST=1)
+target_compile_options(unit_tests_virtio_net_pci PRIVATE -Wall -Wextra)
+add_test(NAME unit_tests_virtio_net_pci COMMAND unit_tests_virtio_net_pci)

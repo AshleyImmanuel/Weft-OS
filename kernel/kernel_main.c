@@ -34,6 +34,7 @@
 #include "zefite/net/net.h"
 #include "zefite/drivers/loopback.h"
 #include "zefite/drivers/virtio_net.h"
+#include "zefite/drivers/virtio_net_pci.h"
 #include "zefite/video/surface.h"
 #include "zefite/video/framebuffer.h"
 #include "zefite/video/app_manifest.h"
@@ -342,13 +343,29 @@ static void init_network(void) {
         kprintf("[NET] Error initializing loopback: %d\n", rc);
     }
 
-    /* Register and initialize paravirtualized VirtIO-Net device net0 */
-    static virtio_net_device_t default_net0;
-    rc = virtio_net_init(&default_net0, NULL);
-    if (rc == EOK) {
-        kprintf("[NET] VirtIO-Net paravirtualized device (net0) initialized\n");
+    /* Probe Legacy/Transitional VirtIO-Net PCI NIC(s), else fall back to virtual net0 */
+    int vnp_rc = virtio_net_pci_init();
+    if (vnp_rc == EOK) {
+        const virtio_net_pci_nic_t *nic0 = virtio_net_pci_get_nic(0U);
+        char mac_str[18];
+        if (nic0 && net_mac_format(&nic0->base.mac, mac_str, sizeof(mac_str)) == EOK) {
+            kprintf("[VIRTIO-NET] PCI NIC initialized (%u NIC(s), net0 mac=%s link=%s)\n",
+                    (unsigned int)virtio_net_pci_get_nic_count(),
+                    mac_str,
+                    nic0->link_up ? "up" : "down");
+        } else {
+            kprintf("[VIRTIO-NET] PCI NIC initialized (%u NIC(s))\n",
+                    (unsigned int)virtio_net_pci_get_nic_count());
+        }
     } else {
-        kprintf("[NET] Error initializing VirtIO-Net device: %d\n", rc);
+        /* Fallback paravirtualized software VirtIO-Net device net0 */
+        static virtio_net_device_t default_net0;
+        rc = virtio_net_init(&default_net0, NULL);
+        if (rc == EOK) {
+            kprintf("[NET] VirtIO-Net paravirtualized device (net0) initialized\n");
+        } else {
+            kprintf("[NET] Error initializing VirtIO-Net device: %d\n", rc);
+        }
     }
 
     /* Initialize Network Protocol Stack (Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS, netd) */
@@ -437,6 +454,7 @@ void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t
     /* Production event pump + halt loop */
     while (1) {
         ps2_poll();
+        virtio_net_pci_poll_all();
         if (g_desktop_session.initialized) {
             (void)desktop_session_poll_input(&g_desktop_session, &g_kbd0, &g_mouse0);
         }
