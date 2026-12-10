@@ -93,6 +93,13 @@ typedef struct vfs_fs_driver {
 } vfs_fs_driver_t;
 
 /* Mount Point Record */
+typedef enum {
+    VFS_MOUNT_FREE,
+    VFS_MOUNT_ATTACHING,
+    VFS_MOUNT_ACTIVE,
+    VFS_MOUNT_DETACHING
+} vfs_mount_state_t;
+
 typedef struct vfs_mount {
     char mount_path[VFS_PATH_MAX];
     device_t* dev;
@@ -100,6 +107,7 @@ typedef struct vfs_mount {
     vfs_node_t* root_node;
     vfs_node_t* covered_node;
     uint32_t flags;
+    vfs_mount_state_t state;
     void* fs_data;
 } vfs_mount_t;
 

@@ -7,11 +7,7 @@ static vfs_mount_t g_mounts[VFS_MAX_MOUNTS];
 static vfs_file_t g_file_table[VFS_MAX_OPEN_FILES];
 static vfs_node_t g_node_pool[VFS_MAX_NODES];
 static ext2_fs_t g_ext2_mount_pool[VFS_MAX_MOUNTS];
-static bool g_ext2_mount_used[VFS_MAX_MOUNTS];
-static const vfs_fs_driver_t* g_fs_drivers[8];
-static size_t g_driver_count = 0;
-static spinlock_t g_vfs_lock;
-static bool g_vfs_initialized = false;
+static spinlock_t g_vfs_lock = SPINLOCK_INIT;
 
 /* Forward declarations */
 static const vfs_node_ops_t g_ext2_vnode_ops;
@@ -27,20 +23,27 @@ static vfs_fs_driver_t g_builtin_ext2_driver = {
     .sync = ext2_vfs_sync,
     .remount = ext2_vfs_remount
 };
+static const vfs_fs_driver_t* g_fs_drivers[8] = { &g_builtin_ext2_driver };
+static size_t g_driver_count = 1;
 
-vfs_node_t* vfs_node_alloc(void) {
+static vfs_node_t* alloc_node_on_mount(vfs_mount_t* mount) {
     spinlock_acquire(&g_vfs_lock);
     for (size_t i = 0; i < VFS_MAX_NODES; i++) {
         if (g_node_pool[i].refcount == 0) {
             vfs_node_t* node = &g_node_pool[i];
             kmemset(node, 0, sizeof(*node));
             node->refcount = 1;
+            node->mount = mount;
             spinlock_release(&g_vfs_lock);
             return node;
         }
     }
     spinlock_release(&g_vfs_lock);
     return NULL;
+}
+
+vfs_node_t* vfs_node_alloc(void) {
+    return alloc_node_on_mount(NULL);
 }
 
 void vfs_node_ref(vfs_node_t* node) {
@@ -51,12 +54,14 @@ void vfs_node_ref(vfs_node_t* node) {
     }
 }
 
+static void release_node_locked(vfs_node_t* node) {
+    if (node && node->refcount > 0) node->refcount--;
+}
+
 void vfs_node_release(vfs_node_t* node) {
     if (node) {
         spinlock_acquire(&g_vfs_lock);
-        if (node->refcount > 0) {
-            node->refcount--;
-        }
+        release_node_locked(node);
         spinlock_release(&g_vfs_lock);
     }
 }
@@ -67,12 +72,8 @@ int vfs_init(void) {
     kmemset(g_file_table, 0, sizeof(g_file_table));
     kmemset(g_node_pool, 0, sizeof(g_node_pool));
     kmemset(g_ext2_mount_pool, 0, sizeof(g_ext2_mount_pool));
-    kmemset(g_ext2_mount_used, 0, sizeof(g_ext2_mount_used));
-    g_driver_count = 0;
-
-    vfs_register_fs(&g_builtin_ext2_driver);
-
-    g_vfs_initialized = true;
+    g_fs_drivers[0] = &g_builtin_ext2_driver;
+    g_driver_count = 1;
     return EOK;
 }
 
@@ -111,7 +112,7 @@ static vfs_mount_t* find_mount_for_path(const char* path, size_t* out_prefix_len
     size_t max_len = 0;
 
     for (size_t i = 0; i < VFS_MAX_MOUNTS; i++) {
-        if (g_mounts[i].root_node != NULL) {
+        if (g_mounts[i].state != VFS_MOUNT_FREE) {
             const char* mp = g_mounts[i].mount_path;
             size_t mplen = kstrlen(mp);
 
@@ -141,9 +142,9 @@ int vfs_resolve_node(const char* path, vfs_node_t** out_node) {
     spinlock_acquire(&g_vfs_lock);
     size_t prefix_len = 0;
     vfs_mount_t* mnt = find_mount_for_path(path, &prefix_len);
-    if (!mnt || !mnt->root_node) {
+    if (!mnt || mnt->state != VFS_MOUNT_ACTIVE) {
         spinlock_release(&g_vfs_lock);
-        return -ENOENT;
+        return mnt ? -EBUSY : -ENOENT;
     }
 
     vfs_node_t* curr = mnt->root_node;
@@ -196,23 +197,24 @@ int vfs_resolve_node(const char* path, vfs_node_t** out_node) {
     return EOK;
 }
 
+static vfs_mount_t* find_mount_exact(const char* path) {
+    for (size_t i = 0; i < VFS_MAX_MOUNTS; i++) {
+        if (g_mounts[i].state != VFS_MOUNT_FREE && kstrcmp(g_mounts[i].mount_path, path) == 0)
+            return &g_mounts[i];
+    }
+    return NULL;
+}
+
 int vfs_remount(const char* mount_point, uint32_t new_flags) {
     if (!mount_point || mount_point[0] != '/') {
         return -EINVAL;
     }
 
     spinlock_acquire(&g_vfs_lock);
-    vfs_mount_t* target = NULL;
-    for (size_t i = 0; i < VFS_MAX_MOUNTS; i++) {
-        if (g_mounts[i].root_node != NULL && kstrcmp(g_mounts[i].mount_path, mount_point) == 0) {
-            target = &g_mounts[i];
-            break;
-        }
-    }
-
-    if (!target) {
+    vfs_mount_t* target = find_mount_exact(mount_point);
+    if (!target || target->state != VFS_MOUNT_ACTIVE) {
         spinlock_release(&g_vfs_lock);
-        return -ENOENT;
+        return target ? -EBUSY : -ENOENT;
     }
 
     /* Cannot remount hardware read-only device as read-write */
@@ -237,9 +239,13 @@ int vfs_sync(const char* mount_point) {
     int first_error = EOK;
     spinlock_acquire(&g_vfs_lock);
     for (size_t i = 0; i < VFS_MAX_MOUNTS; i++) {
-        if (g_mounts[i].root_node != NULL) {
+        if (g_mounts[i].state != VFS_MOUNT_FREE) {
             if (mount_point == NULL || kstrcmp(g_mounts[i].mount_path, mount_point) == 0) {
                 vfs_mount_t* mnt = &g_mounts[i];
+                if (mnt->state != VFS_MOUNT_ACTIVE) {
+                    if (first_error == EOK) first_error = -EBUSY;
+                    continue;
+                }
                 if (mnt->driver && mnt->driver->sync) {
                     int err = mnt->driver->sync(mnt);
                     if (first_error == EOK) first_error = err;
@@ -256,9 +262,7 @@ int vfs_mount(const char* dev_name, const char* mount_point, const char* fs_type
         return -EINVAL;
     }
 
-    if (!g_vfs_initialized) {
-        vfs_init();
-    }
+    if (kstrlen(mount_point) >= VFS_PATH_MAX) return -ENAMETOOLONG;
 
     /* Handle dynamic remount request */
     if (flags & VFS_MNT_REMOUNT) {
@@ -287,7 +291,7 @@ int vfs_mount(const char* dev_name, const char* mount_point, const char* fs_type
             device_release(dev);
             return r_err;
         }
-        if ((covered_node->mode & EXT2_S_IFMT) != EXT2_S_IFDIR) {
+        if (covered_node->type != VFS_NODE_DIR) {
             vfs_node_release(covered_node);
             device_release(dev);
             return -ENOTDIR;
@@ -306,21 +310,18 @@ int vfs_mount(const char* dev_name, const char* mount_point, const char* fs_type
     }
 
     /* Check if mount point is already mounted */
-    for (size_t i = 0; i < VFS_MAX_MOUNTS; i++) {
-        if (g_mounts[i].root_node != NULL && kstrcmp(g_mounts[i].mount_path, mount_point) == 0) {
-            spinlock_release(&g_vfs_lock);
-            if (covered_node) {
-                vfs_node_release(covered_node);
-            }
-            device_release(dev);
-            return -EBUSY;
-        }
+    if (find_mount_exact(mount_point) ||
+        (covered_node && find_mount_for_path(mount_point, NULL) != covered_node->mount)) {
+        spinlock_release(&g_vfs_lock);
+        if (covered_node) vfs_node_release(covered_node);
+        device_release(dev);
+        return -EBUSY;
     }
 
     /* Locate available mount slot */
     int slot = -1;
     for (size_t i = 0; i < VFS_MAX_MOUNTS; i++) {
-        if (g_mounts[i].root_node == NULL) {
+        if (g_mounts[i].state == VFS_MOUNT_FREE) {
             slot = (int)i;
             break;
         }
@@ -341,13 +342,15 @@ int vfs_mount(const char* dev_name, const char* mount_point, const char* fs_type
     mnt->driver = driver;
     mnt->flags = flags;
     mnt->covered_node = covered_node;
+    mnt->state = VFS_MOUNT_ATTACHING;
 
     spinlock_release(&g_vfs_lock);
 
     /* Delegate mount to driver */
     int err = driver->mount(dev, mount_point, flags, mnt);
+    spinlock_acquire(&g_vfs_lock);
+    if (err == EOK && !mnt->root_node) err = -EIO;
     if (err != EOK) {
-        spinlock_acquire(&g_vfs_lock);
         kmemset(mnt, 0, sizeof(*mnt));
         spinlock_release(&g_vfs_lock);
         if (covered_node) {
@@ -356,7 +359,8 @@ int vfs_mount(const char* dev_name, const char* mount_point, const char* fs_type
         device_release(dev);
         return err;
     }
-
+    mnt->state = VFS_MOUNT_ACTIVE;
+    spinlock_release(&g_vfs_lock);
     return EOK;
 }
 
@@ -366,23 +370,16 @@ int vfs_unmount(const char* mount_point) {
     }
 
     spinlock_acquire(&g_vfs_lock);
-    vfs_mount_t* target = NULL;
-    for (size_t i = 0; i < VFS_MAX_MOUNTS; i++) {
-        if (g_mounts[i].root_node != NULL && kstrcmp(g_mounts[i].mount_path, mount_point) == 0) {
-            target = &g_mounts[i];
-            break;
-        }
-    }
-
-    if (!target) {
+    vfs_mount_t* target = find_mount_exact(mount_point);
+    if (!target || target->state != VFS_MOUNT_ACTIVE) {
         spinlock_release(&g_vfs_lock);
-        return -ENOENT;
+        return target ? -EBUSY : -ENOENT;
     }
 
     /* Check 1: If any other active mount is nested under this mount, reject with -EBUSY */
     size_t target_len = kstrlen(mount_point);
     for (size_t i = 0; i < VFS_MAX_MOUNTS; i++) {
-        if (g_mounts[i].root_node != NULL && &g_mounts[i] != target) {
+        if (g_mounts[i].state != VFS_MOUNT_FREE && &g_mounts[i] != target) {
             const char* other_path = g_mounts[i].mount_path;
             if (target_len == 1 && mount_point[0] == '/') {
                 /* Target is root '/', any other mount is a child mount! */
@@ -404,8 +401,11 @@ int vfs_unmount(const char* mount_point) {
         }
     }
 
-    /* Check 3: Check if any active vnodes in the pool belong to this mount with refcount > 0
-       (excluding target->root_node which is owned by mount table) */
+    if (target->root_node->refcount > 1) {
+        spinlock_release(&g_vfs_lock);
+        return -EBUSY;
+    }
+    /* The mount owns one reference to its root. Other vnodes must be idle. */
     for (size_t i = 0; i < VFS_MAX_NODES; i++) {
         if (g_node_pool[i].mount == target && &g_node_pool[i] != target->root_node) {
             if (g_node_pool[i].refcount > 0) {
@@ -415,36 +415,21 @@ int vfs_unmount(const char* mount_point) {
         }
     }
 
+    target->state = VFS_MOUNT_DETACHING;
     spinlock_release(&g_vfs_lock);
-
-    /* Flush and sync before unmount */
-    if (target->driver && target->driver->sync) {
-        int sync_err = target->driver->sync(target);
-        if (sync_err != EOK) return sync_err;
-    }
-
-    /* Unmount through driver */
-    int err = target->driver->unmount(target);
+    int err = target->driver->sync ? target->driver->sync(target) : EOK;
+    if (err == EOK) err = target->driver->unmount(target);
+    spinlock_acquire(&g_vfs_lock);
     if (err != EOK) {
+        target->state = VFS_MOUNT_ACTIVE;
+        spinlock_release(&g_vfs_lock);
         return err;
     }
-
-    spinlock_acquire(&g_vfs_lock);
     device_t* dev = target->dev;
-    vfs_node_t* root_to_release = target->root_node;
-    vfs_node_t* covered_to_release = target->covered_node;
-    target->root_node = NULL;
-    target->covered_node = NULL;
+    release_node_locked(target->root_node);
+    release_node_locked(target->covered_node);
     kmemset(target, 0, sizeof(*target));
     spinlock_release(&g_vfs_lock);
-
-    if (root_to_release) {
-        vfs_node_release(root_to_release);
-    }
-
-    if (covered_to_release) {
-        vfs_node_release(covered_to_release);
-    }
 
     if (dev) {
         device_release(dev);
@@ -802,7 +787,7 @@ static int ext2_vfs_node_lookup(vfs_node_t* dir, const char* name, vfs_node_t** 
         return err;
     }
 
-    vfs_node_t* node = vfs_node_alloc();
+    vfs_node_t* node = alloc_node_on_mount(dir->mount);
     if (!node) {
         return -ENOMEM;
     }
@@ -813,7 +798,6 @@ static int ext2_vfs_node_lookup(vfs_node_t* dir, const char* name, vfs_node_t** 
     node->mode = target_ino.i_mode;
     node->uid = target_ino.i_uid;
     node->gid = target_ino.i_gid;
-    node->mount = dir->mount;
     node->ops = &g_ext2_vnode_ops;
 
     if ((target_ino.i_mode & EXT2_S_IFMT) == EXT2_S_IFDIR) {
@@ -898,34 +882,21 @@ static const vfs_node_ops_t g_ext2_vnode_ops = {
 static int ext2_vfs_mount(device_t* dev, const char* mount_point, uint32_t flags, vfs_mount_t* out_mount) {
     (void)mount_point;
 
-    /* Allocate fs context slot */
-    int slot = -1;
-    for (size_t i = 0; i < VFS_MAX_MOUNTS; i++) {
-        if (!g_ext2_mount_used[i]) {
-            slot = (int)i;
-            break;
-        }
-    }
-    if (slot == -1) {
-        return -ENOMEM;
-    }
-
-    ext2_fs_t* fs = &g_ext2_mount_pool[slot];
-    vfs_node_t* root = vfs_node_alloc();
+    /* The reserved VFS slot owns the corresponding ext2 context until detach. */
+    ext2_fs_t* fs = &g_ext2_mount_pool[out_mount - g_mounts];
+    vfs_node_t* root = alloc_node_on_mount(out_mount);
     if (!root) return -ENOMEM;
     int err = ext2_mount_mode(dev, fs, (flags & VFS_MNT_RDONLY) != 0);
     if (err != EOK) {
         vfs_node_release(root);
         return err;
     }
-    g_ext2_mount_used[slot] = true;
 
     kstrlcpy(root->name, "/", VFS_NAME_MAX);
     root->type = VFS_NODE_DIR;
     root->inode_num = EXT2_ROOT_INO;
     root->mode = 0755;
     root->size = fs->block_size;
-    root->mount = out_mount;
     root->ops = &g_ext2_vnode_ops;
 
     out_mount->fs_data = fs;
@@ -937,17 +908,7 @@ static int ext2_vfs_unmount(vfs_mount_t* mount) {
     if (!mount || !mount->fs_data) {
         return -EINVAL;
     }
-    ext2_fs_t* fs = (ext2_fs_t*)mount->fs_data;
-    int err = ext2_unmount(fs);
-    if (err != EOK) return err;
-
-    for (size_t i = 0; i < VFS_MAX_MOUNTS; i++) {
-        if (&g_ext2_mount_pool[i] == fs) {
-            g_ext2_mount_used[i] = false;
-            break;
-        }
-    }
-    return EOK;
+    return ext2_unmount(mount->fs_data);
 }
 
 static int ext2_vfs_sync(vfs_mount_t* mount) {
@@ -956,7 +917,6 @@ static int ext2_vfs_sync(vfs_mount_t* mount) {
     }
     return ext2_sync(mount->fs_data);
 }
-
 static int ext2_vfs_remount(vfs_mount_t* mount, uint32_t flags) {
     return ext2_set_read_only(mount->fs_data, (flags & VFS_MNT_RDONLY) != 0);
 }

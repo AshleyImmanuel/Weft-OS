@@ -339,14 +339,14 @@ For a source finding, reproduce the review by checking out the revision above an
 
 ## FS03 · Potential defect · High
 
-- Owner items: 242-244. Status: OPEN.
+- Owner items: 242-244. Status: RESOLVED on the development branch.
 - Source: kernel/fs/vfs.c:360,408,423,900,915.
 - Functions or target: vfs_unmount, ext2_vfs_mount.
 - Execution path, root cause and observed behavior: Unmount counts references before an unlocked driver callback. The ext2 pool claims a slot only after ext2_mount returns.
 - Expected behavior and consequence: Unmount must stop new reference acquisition and parallel mounts must not reuse a slot. Concurrent reachability needs a scheduling test.
 - Proposed action: Add an explicit mount lifecycle and reserve slots under the owning lock before filesystem calls.
 - Regression check: Interleave lookup with unmount and two mounts. Verify exclusive slot ownership and references.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Phase A identified the race windows by source inspection. FS03 reserves each slot across driver callbacks and counts external root references. On the corrected implementation, deterministic callback tests cover overlapping ext2 mounts, lookup during detach, failed unmount and retry. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_FS03.md)
 
 ## FS04 · Potential defect · High
 

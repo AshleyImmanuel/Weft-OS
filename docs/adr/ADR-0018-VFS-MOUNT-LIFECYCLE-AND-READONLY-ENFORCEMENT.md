@@ -29,11 +29,15 @@ Mount flags in `kernel/include/zefite/vfs.h`:
 #define VFS_MNT_REMOUNT     0x0020  /* Remount active filesystem */
 ```
 Each `vfs_mount_t` tracks:
-- `char mount_point[VFS_PATH_MAX]`: Absolute path where mounted.
+- `char mount_path[VFS_PATH_MAX]`: Absolute path where mounted.
 - `vfs_node_t* covered_node`: The directory vnode in the parent filesystem that is covered by this mount.
-- `vfs_node_t* root`: The root vnode of the mounted filesystem.
+- `vfs_node_t* root_node`: The root vnode of the mounted filesystem.
 - `uint32_t flags`: Active mount flags (including `VFS_MNT_RDONLY`).
-- `int refcount`: Number of active references and open file handles on this mount.
+- `vfs_mount_state_t state`: Free, attaching, active or detaching. The VFS lock protects state transitions and vnode reference counts.
+
+The VFS reserves the path and slot before calling the mount driver. The built-in ext2 driver uses that slot's index for its private context. Lookup selects the longest reserved prefix and acquires a root reference only on an active mount. An attaching or detaching prefix returns `-EBUSY`, including when its parent contains an accessible directory of the same name.
+
+Unmount accepts only the mount table's own root reference. It also checks for child reservations, open files and referenced child vnodes. It marks the mount detaching under the same lock, then releases the lock for sync and unmount callbacks. A callback error restores the active mount. Success releases the root and covered references under the lock before recycling the slot. A caller duplicating a vnode reference must already own a live reference.
 
 ### 2. Read-Only Write Path Protection
 All mutating operations check the target mount's flags:

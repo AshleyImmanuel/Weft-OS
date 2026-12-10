@@ -472,6 +472,90 @@ static void test_vfs_busy_unmount_cached_vnodes(void) {
     printf("[PASS] test_vfs_busy_unmount_cached_vnodes\n");
 }
 
+static void assert_left_mount_busy(void) {
+    vfs_node_t* node = NULL;
+    assert(vfs_resolve_node("/left", &node) == -EBUSY);
+    assert(vfs_resolve_node("/left/underlying", &node) == -EBUSY);
+    assert(node == NULL);
+    assert(vfs_mount("vblk2", "/left", "ext2", VFS_MNT_RDONLY) == -EBUSY);
+    assert(vfs_unmount("/left") == -EBUSY);
+    assert(vfs_remount("/left", VFS_MNT_RDONLY) == -EBUSY);
+    assert(vfs_sync("/left") == -EBUSY);
+    assert(vfs_unmount("/") == -EBUSY);
+}
+
+static int mount_sibling_during_read(device_t* dev, uint64_t offset, void* buf,
+                                     size_t count, size_t* bytes_read) {
+    assert(offset == EXT2_SUPERBLOCK_OFFSET && count == sizeof(ext2_superblock_t));
+    dev->ops = vblk_get_ops();
+    assert_left_mount_busy();
+    assert(vfs_mount("vblk2", "/right", "ext2", VFS_MNT_RDONLY) == EOK);
+    return dev->ops->read(dev, offset, buf, count, bytes_read);
+}
+
+static bool checked_detach_sync;
+
+static int check_busy_during_detach(device_t* dev, uint64_t offset, const void* buf,
+                                    size_t count, size_t* written) {
+    if (!checked_detach_sync) {
+        assert_left_mount_busy();
+        checked_detach_sync = true;
+    }
+    if (offset == EXT2_SUPERBLOCK_OFFSET && count == sizeof(ext2_superblock_t) &&
+        ((const ext2_superblock_t*)buf)->s_state == EXT2_VALID_FS) {
+        dev->ops = vblk_get_ops();
+        assert_left_mount_busy();
+        vfs_node_t* sibling;
+        assert(vfs_resolve_node("/right", &sibling) == EOK);
+        vfs_node_release(sibling);
+        return -EIO;
+    }
+    return vblk_get_ops()->write(dev, offset, buf, count, written);
+}
+
+static void test_interleaved_mount_lifetimes(void) {
+    setup_test_disks();
+    static uint8_t disk2[DISK_TOTAL_BYTES];
+    vblk_device_t dev2;
+    format_ext2_memory(disk2, "right");
+    assert(vblk_device_create(&dev2, "vblk2", disk2, sizeof(disk2), 512, DEV_FLAG_NONE) == EOK);
+    assert(vfs_mount("vblk0", "/", "ext2", 0) == EOK);
+    assert(vfs_mkdir("/left", 0755) == EOK);
+    assert(vfs_mkdir("/left/underlying", 0755) == EOK);
+    assert(vfs_mkdir("/right", 0755) == EOK);
+
+    device_ops_t ops = *vblk_get_ops();
+    ops.read = mount_sibling_during_read;
+    g_vblk1.base.ops = &ops;
+    assert(vfs_mount("vblk1", "/left", "ext2", 0) == EOK);
+    assert(g_vblk1.base.ops == vblk_get_ops());
+    vfs_node_t *left, *right;
+    assert(vfs_resolve_node("/left", &left) == EOK);
+    assert(vfs_resolve_node("/right", &right) == EOK);
+    assert(left->mount != right->mount && left->mount->fs_data != right->mount->fs_data);
+    assert(((ext2_fs_t*)left->mount->fs_data)->dev == &g_vblk1.base);
+    assert(((ext2_fs_t*)right->mount->fs_data)->dev == &dev2.base);
+    assert(vfs_unmount("/left") == -EBUSY);
+    vfs_node_release(left);
+    vfs_node_release(right);
+
+    assert(vfs_mkdir("/left/retained", 0755) == EOK);
+    checked_detach_sync = false;
+    ops.write = check_busy_during_detach;
+    g_vblk1.base.ops = &ops;
+    assert(vfs_unmount("/left") == -EIO);
+    assert(checked_detach_sync);
+    assert(g_vblk1.base.ops == vblk_get_ops());
+    vfs_stat_t stat;
+    assert(vfs_stat("/left/retained", &stat) == EOK);
+    assert(vfs_stat("/left/underlying", &stat) == -ENOENT);
+    assert(vfs_unmount("/left") == EOK);
+    assert(vfs_stat("/left/underlying", &stat) == EOK);
+    assert(vfs_unmount("/right") == EOK);
+    assert(vfs_unmount("/") == EOK);
+    vblk_device_destroy(&dev2);
+}
+
 static void test_vfs_syscall_mount_and_umount(void) {
     setup_mock_subsystems();
     setup_test_disks();
@@ -528,6 +612,7 @@ int main(void) {
     test_vfs_submount_hierarchy();
     fflush(stdout);
     test_vfs_busy_unmount_cached_vnodes();
+    test_interleaved_mount_lifetimes();
     fflush(stdout);
     test_vfs_syscall_mount_and_umount();
     fflush(stdout);
