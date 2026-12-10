@@ -10,18 +10,18 @@ static int part_dev_read(device_t* dev, uint64_t offset, void* buf, size_t count
     if (!dev || !buf || !bytes_read) {
         return -EINVAL;
     }
+    *bytes_read = 0;
     part_device_t* part = (part_device_t*)dev;
     if (!part->is_valid || !part->parent) {
         return -ENODEV;
     }
 
-    uint32_t sector_sz = dev->block_info.sector_size ? dev->block_info.sector_size : 512;
+    uint32_t sector_sz = dev->block_info.sector_size;
     uint64_t total_bytes = part->sector_count * sector_sz;
     if (offset >= total_bytes) {
-        *bytes_read = 0;
         return EOK;
     }
-    if (offset + count > total_bytes) {
+    if (count > total_bytes - offset) {
         count = (size_t)(total_bytes - offset);
     }
 
@@ -33,6 +33,7 @@ static int part_dev_write(device_t* dev, uint64_t offset, const void* buf, size_
     if (!dev || !buf || !bytes_written) {
         return -EINVAL;
     }
+    *bytes_written = 0;
     part_device_t* part = (part_device_t*)dev;
     if (!part->is_valid || !part->parent) {
         return -ENODEV;
@@ -41,9 +42,9 @@ static int part_dev_write(device_t* dev, uint64_t offset, const void* buf, size_
         return -EROFS;
     }
 
-    uint32_t sector_sz = dev->block_info.sector_size ? dev->block_info.sector_size : 512;
+    uint32_t sector_sz = dev->block_info.sector_size;
     uint64_t total_bytes = part->sector_count * sector_sz;
-    if (offset >= total_bytes || offset + count > total_bytes) {
+    if (offset >= total_bytes || count > total_bytes - offset) {
         return -ENOSPC;
     }
 
@@ -89,9 +90,14 @@ int part_device_create(part_device_t* part_dev, const char* name, device_t* pare
     if (parent->dev_class != DEV_CLASS_BLOCK) {
         return -EINVAL;
     }
-    if (start_lba + sector_count > parent->block_info.total_sectors) {
+    uint32_t sector_size = parent->block_info.sector_size;
+    uint64_t parent_sectors = parent->block_info.total_sectors;
+    if (!sector_size || !sector_count || start_lba >= parent_sectors ||
+        sector_count > parent_sectors - start_lba) {
         return -EINVAL;
     }
+    /* The parent byte I/O API represents the entire device length in uint64_t. */
+    if (parent_sectors > UINT64_MAX / sector_size) return -EOVERFLOW;
 
     kmemset(part_dev, 0, sizeof(*part_dev));
     part_dev->parent = parent;
@@ -105,9 +111,8 @@ int part_device_create(part_device_t* part_dev, const char* name, device_t* pare
     part_dev->base.dev_class = DEV_CLASS_BLOCK;
     part_dev->base.flags = parent->flags;
     part_dev->base.ops = &g_part_ops;
-    uint32_t s_size = parent->block_info.sector_size ? parent->block_info.sector_size : 512;
     uint32_t b_size = parent->block_info.block_size ? parent->block_info.block_size : 1024;
-    part_dev->base.block_info.sector_size = s_size;
+    part_dev->base.block_info.sector_size = sector_size;
     part_dev->base.block_info.block_size = b_size;
     part_dev->base.block_info.total_sectors = sector_count;
 

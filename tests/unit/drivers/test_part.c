@@ -82,6 +82,78 @@ static void test_part_device_geometry_and_bounds(void) {
     printf("[PASS] test_part_device_geometry_and_bounds\n");
 }
 
+typedef struct {
+    unsigned reads, writes;
+    uint64_t offset;
+    size_t count;
+} parent_io_t;
+
+static int record_read(device_t* dev, uint64_t offset, void* buf, size_t count, size_t* done) {
+    parent_io_t* io = dev->driver_data;
+    io->reads++;
+    io->offset = offset;
+    io->count = count;
+    memset(buf, 0x5a, count);
+    *done = count;
+    return EOK;
+}
+
+static int record_write(device_t* dev, uint64_t offset, const void* buf, size_t count, size_t* done) {
+    (void)buf;
+    parent_io_t* io = dev->driver_data;
+    io->writes++;
+    io->offset = offset;
+    io->count = count;
+    *done = count;
+    return EOK;
+}
+
+static void test_partition_address_limits(void) {
+    setup_clean_env();
+    enum { sector_size = 4096 };
+    const uint64_t max_sectors = UINT64_MAX / sector_size;
+    const device_ops_t ops = { .read = record_read, .write = record_write };
+    parent_io_t io = {0};
+    device_t parent = { .name = "large", .dev_class = DEV_CLASS_BLOCK, .ops = &ops,
+                        .driver_data = &io, .block_info = { .sector_size = sector_size,
+                        .block_size = sector_size, .total_sectors = max_sectors } };
+    part_device_t part;
+    assert(device_register(&parent) == EOK);
+    assert(part_device_create(&part, "slice", &parent, 1, UINT64_MAX, 0x83, 1) == -EINVAL);
+    assert(part_device_create(&part, "slice", &parent, max_sectors, 1, 0x83, 1) == -EINVAL);
+    assert(part_device_create(&part, "slice", &parent, 0, 0, 0x83, 1) == -EINVAL);
+    device_t invalid = parent;
+    invalid.block_info.total_sectors++;
+    assert(part_device_create(&part, "slice", &invalid, 0, 1, 0x83, 1) == -EOVERFLOW);
+    invalid.block_info.sector_size = 0;
+    assert(part_device_create(&part, "slice", &invalid, 0, 1, 0x83, 1) == -EINVAL);
+    assert(device_lookup_by_name("slice") == NULL && io.reads == 0 && io.writes == 0);
+
+    /* Leave one sector on either side so the parent and child have distinct limits. */
+    const uint64_t length = (max_sectors - 2) * sector_size;
+    assert(part_device_create(&part, "slice", &parent, 1, max_sectors - 2, 0x83, 1) == EOK);
+    uint8_t buf[4 * sector_size] = {0};
+    size_t done = 0;
+    assert(device_read(&part.base, length - 1, buf, sizeof(buf), &done) == EOK);
+    assert(done == 1 && buf[0] == 0x5a && buf[1] == 0);
+    assert(io.reads == 1 && io.offset == sector_size + length - 1 && io.count == 1);
+    assert(device_read(&part.base, length, buf, sizeof(buf), &done) == EOK && done == 0);
+    assert(device_read(&part.base, UINT64_MAX, buf, 1, &done) == EOK && done == 0);
+    assert(io.reads == 1);
+
+    assert(device_write(&part.base, length - 1, buf, 1, &done) == EOK && done == 1);
+    assert(io.writes == 1 && io.offset == sector_size + length - 1 && io.count == 1);
+    assert(device_write(&part.base, length - 1, buf, sizeof(buf), &done) == -ENOSPC && done == 0);
+    assert(device_write(&part.base, length, buf, 1, &done) == -ENOSPC && done == 0);
+    assert(io.writes == 1);
+    assert(device_read_blocks(&part.base, part.sector_count - 1, 1, buf) == EOK);
+    assert(io.reads == 2 && io.offset == length && io.count == sector_size);
+    assert(device_write_blocks(&part.base, part.sector_count - 1, 2, buf) == -EINVAL);
+    assert(io.writes == 1);
+    assert(device_unregister(&part.base) == EOK);
+    assert(device_unregister(&parent) == EOK);
+}
+
 /* 2. Test MBR Partition Table Probing on Disk */
 static void test_mbr_probe_partitions_on_disk(void) {
     setup_clean_env();
@@ -258,10 +330,11 @@ int main(void) {
     printf("Starting Zefite OS Partition Block Device Test Suite...\n");
 
     test_part_device_geometry_and_bounds();
+    test_partition_address_limits();
     test_mbr_probe_partitions_on_disk();
     test_ata_mock_buffer_persistence();
     test_part_device_ext2_mount();
 
-    printf("All 4 Partition Block Device tests passed successfully.\n");
+    printf("All Partition Block Device tests passed successfully.\n");
     return 0;
 }

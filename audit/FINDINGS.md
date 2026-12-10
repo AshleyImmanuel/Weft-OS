@@ -350,14 +350,14 @@ For a source finding, reproduce the review by checking out the revision above an
 
 ## FS04 · Potential defect · High
 
-- Owner items: 249-250. Status: OPEN.
+- Owner items: 249-250. Status: RESOLVED on the development branch.
 - Source: kernel/drivers/part.c:9,19,24,28,32,44,45,50.
 - Functions or target: part_dev_read, part_dev_write.
 - Execution path, root cause and observed behavior: Partition read and write derive byte limits and parent offsets using unchecked addition and multiplication. Out-of-range requests near representation limits can defeat an arithmetic comparison.
 - Expected behavior and consequence: Only operations entirely inside the partition may reach its parent. Device geometry and caller constraints limit reachability.
 - Proposed action: Validate geometry and use subtraction-based range checks before delegating I/O.
 - Regression check: Test boundary geometry using a recording in-memory parent and assert no out-of-range delegation.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Phase A identified the arithmetic defect by source inspection. FS04 now rejects unrepresentable parent capacity and invalid slices at creation. On the corrected driver, a recording parent confirmed exact final-byte and final-sector translation, read clipping and zero delegated writes on rejection. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_FS04.md)
 
 ## NT01 · Confirmed defect · High
 

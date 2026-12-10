@@ -86,24 +86,14 @@ typedef struct device {
 ## 3. Partition Subsystem and MBR Engine
 
 ### 3.1 Partition Block Device (`part_device_t`)
-Partitions are first-class block devices that wrap a parent block device:
-```c
-typedef struct part_device {
-    device_t dev;                    /* Base device structure */
-    device_t* parent;                /* Parent raw storage device */
-    uint64_t start_lba;              /* Starting LBA offset */
-    uint64_t sector_count;           /* Total sector capacity */
-    uint32_t part_index;             /* 1-based partition index (e.g. 1 for hda1) */
-} part_device_t;
-```
+Each partition is a block device with a starting LBA and sector count on its parent. Creation requires a nonempty slice wholly inside the parent and a nonzero sector size. If the parent's byte capacity exceeds `UINT64_MAX`, creation returns `-EOVERFLOW` before registering the child. [Partition interface](../../kernel/include/zefite/drivers/part.h)
 
 ### 3.2 Address Translation & Boundary Enforcement
-All I/O operations directed to a partition device translate addresses before forwarding to the parent device:
-```
-parent_lba = part->start_lba + child_lba
-```
-- Bounds Check: If `child_lba + sector_count > part->sector_count`, the operation fails closed with `-EINVAL`.
-- Permissions: Write operations to partitions on read-only parents or read-only partitions return `-EPERM`.
+The driver translates a valid byte offset using `start_lba * sector_size + offset`. It checks the requested byte count against the remaining partition length before forwarding I/O.
+
+- Byte reads crossing the end return the available prefix. Reads starting at or beyond the end return zero bytes.
+- On a writable partition, byte writes crossing the end or starting at or beyond it return `-ENOSPC` with zero bytes written. A read-only partition or parent rejects writes with `-EROFS`.
+- Block I/O requires a whole in-range sector request. An out-of-range sector request returns `-EINVAL`.
 
 ### 3.3 MBR Auto-Probing (`mbr_probe_partitions`)
 At boot, the storage subsystem queries sector 0 of each discovered block device:
