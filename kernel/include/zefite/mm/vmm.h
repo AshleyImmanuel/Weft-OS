@@ -102,7 +102,8 @@ static inline uint64_t vmm_virt_to_phys_direct(const void *virt_addr) {
 }
 
 /* Public VMM API Declarations */
-void vmm_init(void);
+/* Prepare the bootstrap root. A successful return does not switch CR3. */
+int vmm_init(void);
 page_table_t *vmm_get_kernel_pml4(void);
 
 int vmm_map_page(page_table_t *pml4, uint64_t virt_addr, uint64_t phys_addr, uint64_t flags);

@@ -292,6 +292,8 @@ static void test_aspace_context_switching(void) {
 }
 
 int main(void) {
+    assert(aspace_init_subsystem() == ASPACE_ERR_INVALID);
+    assert(aspace_get_current() == NULL);
     printf("Running Zefite OS Unit Tests: User Address-Space Model (aspace_t)\n");
     test_aspace_create_and_structure();
     test_aspace_isolation();

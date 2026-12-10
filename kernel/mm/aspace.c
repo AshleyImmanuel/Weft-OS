@@ -25,9 +25,14 @@ bool aspace_is_valid_user_range(uint64_t virt_addr, size_t size) {
 
 int aspace_init_subsystem(void) {
     uint64_t flags = spinlock_irqsave(&aspace_subsys_lock);
-
-    kernel_aspace.pml4_virt = vmm_get_kernel_pml4();
-    kernel_aspace.pml4_phys = vmm_get_kernel_pml4_phys();
+    page_table_t *root = vmm_get_kernel_pml4();
+    uint64_t phys = vmm_get_kernel_pml4_phys();
+    if (!root || !phys) {
+        spinlock_irqrestore(&aspace_subsys_lock, flags);
+        return ASPACE_ERR_INVALID;
+    }
+    kernel_aspace.pml4_virt = root;
+    kernel_aspace.pml4_phys = phys;
     spinlock_init(&kernel_aspace.lock);
     kernel_aspace.refcount = 1;
     kernel_aspace.mapped_pages = 0;

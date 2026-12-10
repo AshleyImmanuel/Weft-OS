@@ -27,6 +27,9 @@ static inline int align_memory_region(void *buffer, size_t size, uintptr_t *alig
         return -1;
     }
     uintptr_t raw = (uintptr_t)buffer;
+    if (size > UINTPTR_MAX - raw) {
+        return -1;
+    }
     uintptr_t aligned = (raw + HEAP_ALIGNMENT - 1) & ~(HEAP_ALIGNMENT - 1);
     size_t adjustment = (size_t)(aligned - raw);
     if (adjustment >= size || (size - adjustment) <= BLOCK_HEADER_SIZE) {
@@ -97,11 +100,11 @@ static void heap_coalesce_block_unlocked(heap_block_t *block) {
     }
 }
 
-void kmalloc_init(void *initial_buffer, size_t initial_size) {
+int kmalloc_init(void *initial_buffer, size_t initial_size) {
     uintptr_t aligned = 0;
     size_t size = 0;
     if (align_memory_region(initial_buffer, initial_size, &aligned, &size) != 0) {
-        return;
+        return -1;
     }
 
     uint64_t flags = spinlock_irqsave(&heap_lock);
@@ -123,6 +126,7 @@ void kmalloc_init(void *initial_buffer, size_t initial_size) {
     spinlock_irqrestore(&heap_lock, flags);
 
     serial_puts("[HEAP] Kernel Heap initialized\n");
+    return 0;
 }
 
 int kmalloc_expand(void *buffer, size_t size) {

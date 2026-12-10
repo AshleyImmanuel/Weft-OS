@@ -54,8 +54,6 @@ static void init_arch(void) {
     /* Initialize early hardware serial diagnostics */
     serial_init();
 
-    /* Mandatory automated test marker */
-    serial_puts("[ZEFITE_KERNEL_BOOT_OK]\n");
     kprintf("Zefite OS x86-64 Kernel Baseline\n");
     kprintf("Status: Running in 64-bit Long Mode\n");
 
@@ -128,7 +126,8 @@ static int init_memory(struct zefite_boot_info *info, uintptr_t image_start, uin
     }
 
     /* Initialize Virtual Memory Manager */
-    vmm_init();
+    int vmm_rc = vmm_init();
+    if (vmm_rc != VMM_OK) return vmm_rc;
 
     /* Dynamically size initial kernel heap based on discovered physical memory */
 #define HEAP_MIN_FRAMES     16
@@ -146,16 +145,26 @@ static int init_memory(struct zefite_boot_info *info, uintptr_t image_start, uin
     }
 
     uint64_t heap_phys = pmm_alloc_frames(heap_frames);
-    if (heap_phys != PMM_FRAME_INVALID) {
-        kmalloc_init((void *)heap_phys, heap_frames * PAGE_SIZE);
-        kprintf("[HEAP] Initialized with %llu KiB arena (%llu frames)\n",
-                (unsigned long long)((heap_frames * PAGE_SIZE) / 1024),
-                (unsigned long long)heap_frames);
+    if (heap_phys == PMM_FRAME_INVALID) {
+        serial_puts("[HEAP] Initial frame allocation failed\n");
+        return -1;
     }
+    if (kmalloc_init((void *)heap_phys, heap_frames * PAGE_SIZE) != 0) {
+        pmm_free_frames(heap_phys, heap_frames);
+        serial_puts("[HEAP] Initial arena rejected\n");
+        return -1;
+    }
+    kprintf("[HEAP] Initialized with %llu KiB arena (%llu frames)\n",
+            (unsigned long long)((heap_frames * PAGE_SIZE) / 1024),
+            (unsigned long long)heap_frames);
 
     /* Initialize Address Space Subsystem */
-    aspace_init_subsystem();
-    kprintf("[ASPACE] Kernel address space and virtual memory isolation initialized\n");
+    int aspace_rc = aspace_init_subsystem();
+    if (aspace_rc != ASPACE_OK) {
+        kprintf("[ASPACE] Initialization failed: %d\n", aspace_rc);
+        return aspace_rc;
+    }
+    serial_puts("[ASPACE] Kernel address-space descriptor initialized\n");
 
     return 0;
 }
@@ -165,15 +174,15 @@ static int init_tasks(void) {
     timer_init(TIMER_DEFAULT_FREQ_HZ);
 
     /* Initialize Thread Subsystem */
-    thread_init_subsystem();
+    if (thread_init_subsystem() != 0) return -1;
     kprintf("[THREAD] Subsystem initialized; main thread active (TID 1)\n");
 
     /* Initialize Process Subsystem */
-    process_init_subsystem();
+    if (process_init_subsystem() != 0) return -1;
     kprintf("[PROCESS] Subsystem initialized; Kernel PCB active (PID 0)\n");
 
     /* Initialize Identity and User Account Subsystem */
-    identity_init();
+    if (identity_init() != 0) return -1;
     kprintf("[IDENTITY] User accounts and permission model initialized (root, netd, user)\n");
 
     /* Initialize Cooperative Scheduler */
@@ -442,14 +451,19 @@ static void init_hardware_platform(void) {
 void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t image_end) {
     init_arch();
 
-    if (init_memory(info, image_start, image_end) == 0) {
-        if (init_tasks() == 0) {
-            init_storage_and_devices();
-            init_display(info);
-            init_network();
-            init_hardware_platform();
-        }
+    if (init_memory(info, image_start, image_end) != 0) {
+        serial_puts("[ZEFITE_KERNEL_BOOT_FAILED] memory\n");
+        return;
     }
+    if (init_tasks() != 0) {
+        serial_puts("[ZEFITE_KERNEL_BOOT_FAILED] tasks\n");
+        return;
+    }
+    init_storage_and_devices();
+    init_display(info);
+    init_network();
+    init_hardware_platform();
+    serial_puts("[ZEFITE_KERNEL_BOOT_OK]\n");
 
     /* Production event pump + halt loop */
     while (1) {

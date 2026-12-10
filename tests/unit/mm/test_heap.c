@@ -16,7 +16,12 @@ void serial_put_hex(uint64_t val) {
 static uint8_t test_heap_arena[64 * 1024]; /* 64 KiB */
 
 static void test_heap_basic_alloc_free(void) {
-    kmalloc_init(test_heap_arena, sizeof(test_heap_arena));
+    assert(kmalloc_init(test_heap_arena, sizeof(test_heap_arena)) == 0);
+    size_t original_free = kmalloc_get_free_bytes();
+    assert(kmalloc_init(NULL, sizeof(test_heap_arena)) != 0);
+    assert(kmalloc_init(test_heap_arena, 1) != 0);
+    assert(kmalloc_init((void *)(UINTPTR_MAX - 15), 64) != 0);
+    assert(kmalloc_get_free_bytes() == original_free);
 
     void *p1 = kmalloc(32);
     void *p2 = kmalloc(64);

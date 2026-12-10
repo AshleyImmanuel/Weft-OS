@@ -6,7 +6,8 @@
 #define HEAP_ALIGNMENT 16
 #define HEAP_BLOCK_MAGIC 0x48454150 /* "HEAP" */
 
-void kmalloc_init(void *initial_buffer, size_t initial_size);
+/* Returns zero on success. Rejected arenas leave the current heap intact. */
+int kmalloc_init(void *initial_buffer, size_t initial_size);
 int  kmalloc_expand(void *buffer, size_t size);
 
 void *kmalloc(size_t size);

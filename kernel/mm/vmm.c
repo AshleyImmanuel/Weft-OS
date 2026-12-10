@@ -22,26 +22,21 @@ void vmm_flush_tlb(void) {
     vmm_flush_tlb_all();
 }
 
-static page_table_t *get_or_create_table(page_table_entry_t *entry, uint64_t flags) {
-    if (!entry) return NULL;
-
-    if (*entry & VMM_FLAG_PRESENT) {
-        if (flags & VMM_FLAG_USER) {
-            *entry |= VMM_FLAG_USER;
-        }
-        uint64_t phys_frame = *entry & VMM_FRAME_MASK;
-        return (page_table_t *)vmm_phys_to_virt(phys_frame);
-    }
-
+static page_table_t *alloc_table(uint64_t *phys) {
     uint64_t frame = pmm_alloc_frame();
     if (frame == PMM_FRAME_INVALID) {
         return NULL;
     }
-
+#if !defined(ZEFITE_HOST_TEST)
+    /* During bootstrap there is no kernel direct map for high frames. */
+    if (!kernel_pml4 && frame >= VMM_KERNEL_IDENTITY_MAP_SIZE) {
+        pmm_free_frame(frame);
+        return NULL;
+    }
+#endif
     page_table_t *table = (page_table_t *)vmm_phys_to_virt(frame);
     kmemset(table, 0, sizeof(page_table_t));
-
-    *entry = (frame & VMM_FRAME_MASK) | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | (flags & VMM_FLAG_USER);
+    *phys = frame;
     return table;
 }
 
@@ -66,25 +61,40 @@ static int vmm_map_page_unlocked(page_table_t *pml4, uint64_t virt_addr, uint64_
         return VMM_ERR_UNALIGNED;
     }
 
-    uint64_t pml4_idx = VMM_PML4_INDEX(virt_addr);
-    uint64_t pdpt_idx = VMM_PDPT_INDEX(virt_addr);
-    uint64_t pd_idx   = VMM_PD_INDEX(virt_addr);
-    uint64_t pt_idx   = VMM_PT_INDEX(virt_addr);
-
-    page_table_t *pdpt = get_or_create_table(&pml4[0][pml4_idx], flags);
-    if (!pdpt) return VMM_ERR_OOM;
-
-    page_table_t *pd = get_or_create_table(&pdpt[0][pdpt_idx], flags);
-    if (!pd) return VMM_ERR_OOM;
-
-    page_table_t *pt = get_or_create_table(&pd[0][pd_idx], flags);
-    if (!pt) return VMM_ERR_OOM;
-
-    if (pt[0][pt_idx] & VMM_FLAG_PRESENT) {
+    const size_t index[] = {VMM_PML4_INDEX(virt_addr), VMM_PDPT_INDEX(virt_addr), VMM_PD_INDEX(virt_addr)};
+    page_table_entry_t *parents[3];
+    size_t first_new = 3;
+    page_table_t *table = pml4;
+    for (size_t level = 0; level < 3; level++) {
+        parents[level] = &(*table)[index[level]];
+        page_table_entry_t entry = *parents[level];
+        if (entry & VMM_FLAG_PRESENT) {
+            if (entry & VMM_FLAG_HUGE) return VMM_ERR_ALREADY_MAPPED;
+            table = (page_table_t *)vmm_phys_to_virt(entry & VMM_FRAME_MASK);
+            continue;
+        }
+        uint64_t frame;
+        table = alloc_table(&frame);
+        if (!table) {
+            while (level > first_new) {
+                page_table_entry_t *parent = parents[--level];
+                uint64_t owned = *parent & VMM_FRAME_MASK;
+                *parent = 0;
+                pmm_free_frame(owned);
+            }
+            return VMM_ERR_OOM;
+        }
+        if (first_new == 3) first_new = level;
+        *parents[level] = frame | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE;
+    }
+    page_table_entry_t *leaf = &(*table)[VMM_PT_INDEX(virt_addr)];
+    if (*leaf & VMM_FLAG_PRESENT) {
         return VMM_ERR_ALREADY_MAPPED;
     }
-
-    pt[0][pt_idx] = (phys_addr & VMM_FRAME_MASK) | (flags & VMM_FLAGS_MASK) | VMM_FLAG_PRESENT;
+    for (size_t level = 0; level < 3; level++) {
+        *parents[level] |= flags & VMM_FLAG_USER;
+    }
+    *leaf = (phys_addr & VMM_FRAME_MASK) | (flags & VMM_FLAGS_MASK) | VMM_FLAG_PRESENT;
     vmm_invlpg(virt_addr);
 
     return VMM_OK;
@@ -312,29 +322,33 @@ int vmm_set_permissions(page_table_t *pml4, uint64_t virt_addr, uint64_t flags) 
     return VMM_OK;
 }
 
-void vmm_init(void) {
-    uint64_t pml4_frame = pmm_alloc_frame();
-    if (pml4_frame == PMM_FRAME_INVALID) {
+int vmm_init(void) {
+    uint64_t pml4_frame;
+    page_table_t *root = alloc_table(&pml4_frame);
+    if (!root) {
         serial_puts("[VMM] Error: Failed to allocate root PML4 table\n");
-        return;
+        return VMM_ERR_OOM;
     }
-
-    kernel_pml4_phys = pml4_frame;
-    active_pml4_phys = pml4_frame;
-    kernel_pml4 = (page_table_t *)vmm_phys_to_virt(pml4_frame);
-    kmemset(kernel_pml4, 0, sizeof(page_table_t));
-
-    /* Identity map early physical memory for kernel executable and hardware buffers */
-    int rc = vmm_map_range(kernel_pml4, 0x0, 0x0, VMM_KERNEL_IDENTITY_MAP_SIZE, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE);
+    int rc = vmm_map_range(root, 0, 0, VMM_KERNEL_IDENTITY_MAP_SIZE, VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE);
     if (rc != VMM_OK) {
+        pmm_free_frame(pml4_frame);
         serial_puts("[VMM] Error identity mapping early kernel physical space\n");
-        return;
+        return rc;
     }
-
-    serial_puts("[VMM] Virtual Memory Manager initialized with 4-level paging\n");
+    kernel_pml4_phys = pml4_frame;
+    kernel_pml4 = root;
+#if defined(ZEFITE_HOST_TEST)
+    active_pml4_phys = pml4_frame;
+#else
+    active_pml4_phys = read_cr3() & VMM_FRAME_MASK;
+#endif
+    serial_puts("[VMM] Bootstrap page tables prepared\n");
     serial_puts("  Kernel PML4: ");
     serial_put_hex(pml4_frame);
+    serial_puts("\n  Active PML4: ");
+    serial_put_hex(active_pml4_phys);
     serial_puts("\n");
+    return VMM_OK;
 }
 
 int vmm_switch_pml4(uint64_t pml4_phys) {

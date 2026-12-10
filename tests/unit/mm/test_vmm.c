@@ -28,6 +28,25 @@ static void init_mock_pmm(void) {
     }
 }
 
+static void test_bootstrap_allocation_failure(void) {
+    for (size_t available = 0; available < 4; available++) {
+        pmm_init(mock_bitmap, 128);
+        pmm_set_base_address((uint64_t)mock_memory_pool);
+        for (size_t i = 1; i <= available; i++) {
+            pmm_free_frame((uint64_t)mock_memory_pool + i * PAGE_SIZE);
+        }
+        assert(vmm_init() == VMM_ERR_OOM);
+        assert(vmm_get_kernel_pml4() == NULL);
+        assert(vmm_get_kernel_pml4_phys() == 0);
+        assert(vmm_get_active_pml4() == 0);
+        assert(pmm_get_free_frames() == available);
+    }
+    pmm_free_frame((uint64_t)mock_memory_pool + 4 * PAGE_SIZE);
+    assert(vmm_init() == VMM_OK);
+    assert(pmm_get_free_frames() == 0);
+    assert(vmm_virt_to_phys(vmm_get_kernel_pml4(), PAGE_SIZE) == PAGE_SIZE);
+}
+
 static void test_vmm_canonical(void) {
     /* Valid lower half */
     assert(vmm_is_canonical(0x0));
@@ -44,6 +63,24 @@ static void test_vmm_canonical(void) {
     assert(!vmm_is_canonical(0x8000000000000000ULL));
 
     printf("[PASS] test_vmm_canonical\n");
+}
+
+static void test_range_failure_preserves_neighbor(void) {
+    pmm_init(mock_bitmap, 128);
+    pmm_set_base_address((uint64_t)mock_memory_pool);
+    for (size_t i = 1; i <= 4; i++) {
+        pmm_free_frame((uint64_t)mock_memory_pool + i * PAGE_SIZE);
+    }
+    page_table_t *root = (page_table_t *)pmm_alloc_frame();
+    memset(root, 0, sizeof(*root));
+    assert(vmm_map_page(root, PAGE_SIZE, PAGE_SIZE, VMM_FLAG_WRITABLE) == VMM_OK);
+    /* The first new leaf fits the existing PT; the next needs another PT. */
+    const uint64_t last_in_pt = (VMM_ENTRIES_PER_TABLE - 1) * PAGE_SIZE;
+    assert(vmm_map_range(root, last_in_pt, 2 * PAGE_SIZE, 2 * PAGE_SIZE,
+                         VMM_FLAG_WRITABLE) == VMM_ERR_OOM);
+    assert(vmm_virt_to_phys(root, last_in_pt) == 0);
+    assert(vmm_virt_to_phys(root, PAGE_SIZE) == PAGE_SIZE);
+    assert(pmm_get_free_frames() == 0);
 }
 
 static void test_vmm_map_and_lookup(void) {
@@ -219,6 +256,8 @@ static void test_vmm_table_reclamation_and_bulk_flush(void) {
 int main(void) {
     printf("Running Zefite OS Unit Tests: Virtual Memory Manager (4-Level Paging)\n");
     test_vmm_canonical();
+    test_bootstrap_allocation_failure();
+    test_range_failure_preserves_neighbor();
     test_vmm_map_and_lookup();
     test_vmm_unmap();
     test_vmm_range_mapping();
