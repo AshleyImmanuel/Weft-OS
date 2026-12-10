@@ -20,6 +20,7 @@
 #define EFI_MEMORY_RUNTIME (UINT64_C(1) << 63)
 
 enum efi_memory_type {
+    EFI_LOADER_CODE = 1,
     EFI_LOADER_DATA = 2,
     EFI_CONVENTIONAL_MEMORY = 7,
     EFI_UNUSABLE_MEMORY = 8,

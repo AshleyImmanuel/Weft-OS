@@ -17,6 +17,7 @@ static struct test_descriptor input[ZEFITE_MAX_MMAP_ENTRIES + 1];
 static size_t count, stride, generation;
 static unsigned allocations, frees, exits, map_queries, lookups;
 static bool stale, grow_map, fail_alloc, fail_after_exit;
+static bool release_image_on_retry;
 static void *pool;
 static int image;
 #define TEST_IMAGE_BASE UINT64_C(0x2320000)
@@ -33,12 +34,13 @@ static void reset(void) {
     pool = NULL;
     memset(input, 0, sizeof(input));
     count = 1;
-    input[0].desc.type = EFI_CONVENTIONAL_MEMORY;
-    input[0].desc.pages = 1;
+    input[0].desc = (struct efi_memory_descriptor){.type = EFI_LOADER_CODE,
+        .physical_start = TEST_IMAGE_BASE, .pages = 3};
     stride = sizeof(*input);
     generation = allocations = frees = exits = 0;
     map_queries = lookups = 0;
     stale = grow_map = fail_alloc = fail_after_exit = false;
+    release_image_on_retry = false;
     stopped = 0;
     loaded = (struct efi_loaded_image){.image_base = (void *)TEST_IMAGE_BASE,
         .image_size = TEST_LINKED_BYTES + EFI_PAGE_BYTES};
@@ -105,6 +107,7 @@ static uint64_t EFI_CALL exit_boot(void *handle, size_t key) {
     ++exits;
     if (stale && exits == 1) {
         input[0].desc.pages++;
+        if (release_image_on_retry) input[0].desc.type = EFI_CONVENTIONAL_MEMORY;
         return EFI_INVALID_PARAMETER;
     }
     return 0;
@@ -254,7 +257,57 @@ static void test_loaded_image(void) {
     expect_handoff(1);
 }
 
+static void expect_image_map_rejection(void) {
+    if (setjmp(handoff) != 0) {
+        assert(0 && "invalid image coverage reached the handoff");
+        abort();
+    }
+    assert(zefite_efi_main(&image, &system_table) == EFI_UNSUPPORTED);
+    assert(generation == 1 && exits == 0 && frees == 1 && !pool);
+}
+
+static void test_image_map(void) {
+    reset();
+    loaded.image_size = TEST_LINKED_BYTES + 1;
+    count = 2;
+    input[0].desc = (struct efi_memory_descriptor){.type = EFI_LOADER_DATA,
+        .physical_start = TEST_IMAGE_BASE + EFI_PAGE_BYTES, .pages = 3};
+    input[1].desc = (struct efi_memory_descriptor){.type = EFI_LOADER_CODE,
+        .physical_start = TEST_IMAGE_BASE - EFI_PAGE_BYTES, .pages = 2};
+    expect_handoff(1);
+    assert(received.memory_map_count == 1 && received.memory_map[0].type == ZEFITE_MEM_RESERVED);
+
+    reset();
+    input[0].desc.physical_start += EFI_PAGE_BYTES;
+    expect_image_map_rejection();
+    reset();
+    loaded.image_size = TEST_LINKED_BYTES + 1;
+    input[0].desc.pages = 2;
+    expect_image_map_rejection();
+    reset();
+    count = 2;
+    input[0].desc.pages = 1;
+    input[1].desc = (struct efi_memory_descriptor){.type = EFI_LOADER_DATA,
+        .physical_start = TEST_IMAGE_BASE + 2 * EFI_PAGE_BYTES, .pages = 1};
+    expect_image_map_rejection();
+    reset();
+    count = 2;
+    input[0].desc.pages = 1;
+    input[1].desc = (struct efi_memory_descriptor){.type = EFI_LOADER_DATA,
+        .physical_start = TEST_IMAGE_BASE + EFI_PAGE_BYTES, .pages = 2,
+        .attributes = EFI_MEMORY_RUNTIME};
+    expect_image_map_rejection();
+    reset();
+    input[0].desc.type = EFI_CONVENTIONAL_MEMORY;
+    expect_image_map_rejection();
+    reset();
+    stale = release_image_on_retry = true;
+    expect_handoff(2);
+    assert(stopped == EFI_UNSUPPORTED && generation == 2 && exits == 1 && !frees);
+}
+
 int main(void) {
+    test_image_map();
     test_loaded_image();
     reset();
     assert(zefite_efi_main(NULL, &system_table) == EFI_INVALID_PARAMETER);
@@ -265,9 +318,11 @@ int main(void) {
     assert(zefite_efi_main(&image, &system_table) == EFI_OUT_OF_RESOURCES && !exits && !pool);
 
     reset();
-    count = 5;
+    count = 6;
     stale = grow_map = true;
-    input[0].desc.physical_start = 2 * EFI_PAGE_BYTES;
+    input[5] = input[0];
+    input[0].desc = (struct efi_memory_descriptor){.type = EFI_CONVENTIONAL_MEMORY,
+        .physical_start = 2 * EFI_PAGE_BYTES, .pages = 1};
     input[1].desc = (struct efi_memory_descriptor){.type = EFI_CONVENTIONAL_MEMORY, .pages = 2};
     input[2].desc = (struct efi_memory_descriptor){.type = EFI_LOADER_DATA, .physical_start = 4 * EFI_PAGE_BYTES, .pages = 1};
     input[3].desc = (struct efi_memory_descriptor){.type = EFI_CONVENTIONAL_MEMORY, .physical_start = 5 * EFI_PAGE_BYTES,
@@ -275,10 +330,11 @@ int main(void) {
     input[4].desc = (struct efi_memory_descriptor){.type = EFI_ACPI_RECLAIM_MEMORY, .physical_start = 8 * EFI_PAGE_BYTES, .pages = 1};
     expect_handoff(1);
     assert(allocations == 2 && frees == 1 && exits == 2 && generation == 2);
-    assert(received.memory_map_count == 3 && received.total_memory_bytes == 7 * EFI_PAGE_BYTES);
+    assert(received.memory_map_count == 4 && received.total_memory_bytes == 10 * EFI_PAGE_BYTES);
     assert(bootinfo_get_usable_memory(&received) == 4 * EFI_PAGE_BYTES);
     assert(received.memory_map[1].type == ZEFITE_MEM_RESERVED && received.memory_map[1].length == 2 * EFI_PAGE_BYTES);
     assert(received.memory_map[2].type == ZEFITE_MEM_ACPI);
+    assert(received.memory_map[3].base == TEST_IMAGE_BASE && received.memory_map[3].type == ZEFITE_MEM_RESERVED);
 
     reset();
     stride = sizeof(struct efi_memory_descriptor) - 1;
@@ -297,6 +353,8 @@ int main(void) {
         input[i].desc = (struct efi_memory_descriptor){.type = EFI_CONVENTIONAL_MEMORY,
             .physical_start = (count - i) * 2 * EFI_PAGE_BYTES, .pages = 1};
     }
+    input[0].desc = (struct efi_memory_descriptor){.type = EFI_LOADER_CODE,
+        .physical_start = TEST_IMAGE_BASE, .pages = 3};
     assert(zefite_efi_main(&image, &system_table) == EFI_OUT_OF_RESOURCES && frees == 1 && !exits);
     count--;
     expect_handoff(1);

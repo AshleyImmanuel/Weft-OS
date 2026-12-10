@@ -74,7 +74,8 @@ static uint32_t kernel_memory_type(const struct efi_memory_descriptor *d) {
     }
 }
 
-static uint64_t collect_regions(uint8_t *map, size_t bytes, size_t stride) {
+static uint64_t collect_regions(uint8_t *map, size_t bytes, size_t stride,
+                                uintptr_t image_start, uintptr_t image_end) {
     if (stride < sizeof(struct efi_memory_descriptor) ||
         stride % _Alignof(struct efi_memory_descriptor) || bytes == 0 || bytes % stride) {
         return EFI_UNSUPPORTED;
@@ -94,6 +95,7 @@ static uint64_t collect_regions(uint8_t *map, size_t bytes, size_t stride) {
         }
         *(struct efi_memory_descriptor *)(map + pos) = current;
     }
+    uint64_t image_cursor = image_start;
     for (size_t offset = 0; offset < bytes; offset += stride) {
         const struct efi_memory_descriptor *d = (const void *)(map + offset);
         if (d->physical_start % EFI_PAGE_BYTES || !d->pages ||
@@ -101,6 +103,14 @@ static uint64_t collect_regions(uint8_t *map, size_t bytes, size_t stride) {
             return EFI_UNSUPPORTED;
         }
         uint64_t length = d->pages * EFI_PAGE_BYTES;
+        uint64_t end = d->physical_start + length;
+        /* Check coverage before code, data and unrelated reserved types coalesce. */
+        if (image_cursor < image_end && end > image_cursor) {
+            if (d->physical_start > image_cursor || (d->attributes & EFI_MEMORY_RUNTIME) ||
+                (d->type != EFI_LOADER_CODE && d->type != EFI_LOADER_DATA))
+                return EFI_UNSUPPORTED;
+            image_cursor = end;
+        }
         if (boot_info.total_memory_bytes > UINT64_MAX - length) return EFI_UNSUPPORTED;
         boot_info.total_memory_bytes += length;
 
@@ -119,6 +129,7 @@ static uint64_t collect_regions(uint8_t *map, size_t bytes, size_t stride) {
         boot_info.memory_map[count] = (struct zefite_memory_region){d->physical_start, length, type, 0};
         ++boot_info.memory_map_count;
     }
+    if (image_cursor < image_end) return EFI_UNSUPPORTED;
     boot_info.magic = ZEFITE_BOOT_MAGIC;
     return 0;
 }
@@ -183,7 +194,7 @@ uint64_t EFI_CALL zefite_efi_main(void *image, struct efi_system_table *system) 
             status = EFI_UNSUPPORTED;
             break;
         }
-        status = collect_regions(map, bytes, stride);
+        status = collect_regions(map, bytes, stride, base, end);
         if (status) break;
         attempted_exit = true;
         status = bs->exit_boot_services(image, key);
