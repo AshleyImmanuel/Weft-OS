@@ -435,7 +435,7 @@ int settings_render(settings_app_t *app, surface_t *target) {
             content_y += 22;
             surface_draw_string(target, content_x + 4, content_y, "Version: 0.1.0-release (Deterministic Build)", font, app->text_muted, 0, true, NULL);
             content_y += 22;
-            surface_draw_string(target, content_x + 4, content_y, "License: Private Proprietary (ADR-0003 Hardened)", font, app->text_muted, 0, true, NULL);
+            surface_draw_string(target, content_x + 4, content_y, "License: Apache License 2.0 (Open Source)", font, app->text_muted, 0, true, NULL);
             break;
         }
         default:

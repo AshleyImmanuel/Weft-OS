@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Proprietary
+/* SPDX-License-Identifier: Apache-2.0
  * I09 - Secret storage integration.
  * No plaintext secret in logs, config, or repo.
  * Freestanding C17 -- zero stdlib. */

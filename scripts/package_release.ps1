@@ -131,6 +131,9 @@ Add-StagedFile -SourcePath (Join-Path $RootDir "kernel/arch/x86_64/linker.ld") -
 Add-StagedFile -SourcePath $DiskImg -RelDest "images/zefite_disk.img"
 Add-StagedFile -SourcePath $UsbImg -RelDest $UsbRelDest
 Add-StagedFile -SourcePath (Join-Path $RootDir "LICENSE") -RelDest "LICENSE"
+if (Test-Path (Join-Path $RootDir "NOTICE")) {
+    Add-StagedFile -SourcePath (Join-Path $RootDir "NOTICE") -RelDest "NOTICE"
+}
 Add-StagedFile -SourcePath (Join-Path $RootDir "docs/known-issues.md") -RelDest "docs/known-issues.md"
 Add-StagedFile -SourcePath (Join-Path $RootDir "docs/security/SECURITY_AUDIT_R11.md") -RelDest "docs/security/SECURITY_AUDIT_R11.md"
 Add-StagedFile -SourcePath (Join-Path $RootDir "docs/testing/RELEASE_CHECKLIST.md") -RelDest "docs/testing/RELEASE_CHECKLIST.md"

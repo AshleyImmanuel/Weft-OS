@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Proprietary
+/* SPDX-License-Identifier: Apache-2.0
  * I08 - Model/task selection: user selects model/provider per task.
  * Persist preferences without secrets.
  * Freestanding C17 -- zero stdlib. */

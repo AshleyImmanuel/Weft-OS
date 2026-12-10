@@ -44,7 +44,7 @@ New-Item -ItemType Directory -Path (Join-Path $StagingDir "bin") -Force | Out-Nu
 New-Item -ItemType Directory -Path (Join-Path $StagingDir "include") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $StagingDir "docs") -Force | Out-Null
 
-# Step 4: Extract private debug symbols and harden release binaries (ADR-0003)
+# Step 4: Extract debug symbols and strip release binaries
 $SymbolsDir = Join-Path $RootDir "build\symbols"
 if (-not (Test-Path $SymbolsDir)) {
     New-Item -ItemType Directory -Path $SymbolsDir -Force | Out-Null
@@ -58,13 +58,16 @@ Copy-Item "build/zefite_kernel.bin" (Join-Path $StagingDir "bin\zefite_kernel.bi
 Copy-Item "build/zefite_kernel.exe" $StagedElf
 Copy-Item "kernel/arch/x86_64/linker.ld" (Join-Path $StagingDir "bin\linker.ld")
 
-Write-Host "Stripping symbols and scrubbing compiler metadata from release binary (ADR-0003)..."
+Write-Host "Stripping symbols and scrubbing compiler metadata from release binary..."
 strip --strip-all $StagedElf
 objcopy --remove-section=.comment --remove-section=.note $StagedElf
 
-# Step 5: Copy KDK public headers and license
+# Step 5: Copy KDK public headers, license, and attribution notice
 Copy-Item -Recurse "kernel/include/zefite" (Join-Path $StagingDir "include\zefite")
 Copy-Item "LICENSE" (Join-Path $StagingDir "LICENSE")
+if (Test-Path "NOTICE") {
+    Copy-Item "NOTICE" (Join-Path $StagingDir "NOTICE")
+}
 
 # Step 6: Create Release README
 $ReadmeContent = @"
@@ -72,7 +75,7 @@ $ReadmeContent = @"
 Version: $KernelVersion
 Architecture: $Arch
 Release Date: 2026-10-15
-License: Proprietary and Confidential (see LICENSE)
+License: Apache License 2.0 (see LICENSE)
 
 ## Overview
 This package contains the standalone, freestanding Zefite OS kernel binary, 
@@ -80,10 +83,11 @@ linker script, and Kernel Development Kit (KDK) public headers. It is intended
 for system developers, embedded engineers, and researchers who wish to boot 
 or build custom userland environments on top of the Zefite kernel.
 
-All distributed release binaries are stripped and hardened per ADR-0003.
+Distributed release binaries have debug symbols separated into build/symbols/.
 
 ## Directory Structure
-- LICENSE             : Proprietary software license terms and conditions
+- LICENSE             : Apache License 2.0 terms and conditions
+- NOTICE              : Copyright and attribution notice
 - bin/
   - zefite_kernel.bin : Raw flat 64-bit kernel image (for direct loading)
   - zefite_kernel.elf : Stripped kernel executable without symbols or debug tables
@@ -103,7 +107,6 @@ Set-Content -Path (Join-Path $StagingDir "README.md") -Value $ReadmeContent
 # Step 7: Copy Architecture Specs
 Copy-Item "docs/adr/ADR-0001-BOOT-AND-TOOLCHAIN.md" (Join-Path $StagingDir "docs\ADR-0001-BOOT-AND-TOOLCHAIN.md")
 Copy-Item "docs/adr/ADR-0002-STANDALONE-KERNEL-DISTRIBUTION.md" (Join-Path $StagingDir "docs\ADR-0002-STANDALONE-KERNEL-DISTRIBUTION.md")
-Copy-Item "docs/adr/ADR-0003-PRIVATE-PROPRIETARY-LICENSING-AND-BINARY-HARDENING.md" (Join-Path $StagingDir "docs\ADR-0003-PRIVATE-PROPRIETARY-LICENSING-AND-BINARY-HARDENING.md")
 
 # Step 8: Generate SHA-256 Checksums
 Write-Host "Calculating SHA-256 checksums..."

@@ -1,35 +1,108 @@
-# Weft (Kernel: Zefite) — Complete Engineering Workspace
+# Weft OS (Kernel: Zefite)
 
-Version 1.0 | 15 October 2026
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-The specific operating system being developed in this repository is **Weft** (or **Weft OS**), an original general-purpose operating system powered by its own freestanding microkernel named **Zefite**. The Zefite kernel is also maintained and released independently for embedded and system developers.
+**Weft OS** is an open-source, clean-room, general-purpose operating system powered by **Zefite**, an original freestanding x86-64 microkernel. Both Weft OS and the Zefite kernel are written from scratch in freestanding C17 and 64-bit NASM assembly with zero Linux or BSD kernel code.
 
-## Start here
-1. Read `00_START_HERE/START_HERE.md`.
-2. Read `03_ANTIGRAVITY_RULES/AGENTS.md` and install the rules in the persistent instruction mechanism supported by your installed Google Antigravity version.
-3. Put the project in a dedicated Git repository.
-4. Authorize **Z00 only**: read-only workspace inventory.
-5. Review the report and explicitly authorize Z01 only after Z00 is accepted.
+The Zefite kernel is also structured for standalone use and distribution with its Kernel Development Kit (KDK) headers, linker script, and UEFI (`BOOTX64.EFI`) boot support.
 
-## Pack contents
-- Product requirements, technology decisions and mode/capability architecture documents.
-- The complete micro-phase master plan, from empty workspace to release acceptance.
-- Phase 0 Antigravity starter kit.
-- Persistent agent rules, documentation/comment standards, testing and safety gates.
-- Research policy for studying existing open-source kernels (including Linux) without copying/adapting their code.
-- Templates for phase reports, ADRs, research notes, test plans, and change reviews.
-- Provisional phase-by-phase size budgets, optimization rules, hardcoded-value audit, dead-code/dependency cleanup, and contributor test-file policy.
-- Suggested initial repository layout and phase authorization prompt.
+## Core Design Principles
 
-## Important status distinction
-The master plan describes intended work. It is not evidence that code exists, builds, boots or passes tests. Antigravity must report verified results only.
+- **Clean-Room Original Kernel**: Powered by the freestanding Zefite microkernel; no code is copied or adapted from Linux, BSD, or other existing OS kernels.
+- **x86-64 First**: Targets x86-64 systems with UEFI (`BOOTX64.EFI`) and QEMU validation first.
+- **Isolation-First Architecture**: Keeps the privileged kernel core minimal (CPU setup, paging, scheduling, capability checks, IPC) while drivers, filesystems, networking, compositor, and system services are structured around explicit capability boundaries.
+- **Modular Capability Packs**: General Purpose mode is the default baseline; optional subsystems such as the AI Capability Platform are modular, permission-gated, provider-independent, and removable with no silent cloud fallback in local-only mode.
+- **Safety-Gated Storage & Installation**: Progresses from QEMU simulation to live USB images (`mkzefite_usb`) and simulated partition/dual-boot workflows before physical target execution.
 
-## Product constraints carried into this pack
-- Original kernel is mandatory; do not replace it with Linux/BSD or another existing OS kernel.
-- Initial target is x86-64 with QEMU first.
-- General Purpose mode is the default; optional features are delivered as removable capability packs.
-- AI is optional, removable and provider-independent, with permission-checked actions and no silent cloud fallback in local-only mode.
-- Clean standard installation target: at most 30 GB, measured using a documented reference installation. Optional packs, models, games and user data are outside that base measurement.
-- Progression: VM → bootable USB → dual boot. Real-disk writes and firmware/destructive actions require explicit owner approval and disposable-target testing first.
-- The 12-month ambition is an aggressive prototype target, not a guarantee of production-grade quality or universal hardware/app/game compatibility.
-- Proprietary & Confidential: All source code, build scripts, architecture documents, and test harnesses are private intellectual property governed by [LICENSE](file:///c:/Users/USER/Downloads/Zefite_OS_Antigravity_Complete_Plan_Pack_v1.0/Zefite_OS_Antigravity_Complete_Plan_Pack_v1.0/LICENSE). Reverse engineering, decompilation, and unauthorized disclosure are strictly prohibited per [ADR-0003](file:///c:/Users/USER/Downloads/Zefite_OS_Antigravity_Complete_Plan_Pack_v1.0/Zefite_OS_Antigravity_Complete_Plan_Pack_v1.0/docs/adr/ADR-0003-PRIVATE-PROPRIETARY-LICENSING-AND-BINARY-HARDENING.md).
+## Implemented Subsystems
+
+- **Architecture & Boot (`kernel/arch/x86_64/`)**: Multiboot/UEFI (`uefi_entry.c`, `BOOTX64.EFI`) boot handoff, GDT, TSS, IDT, exception handling, PIC/PIT timers, context switching, syscall entry, and user/kernel boundary validation.
+- **Memory Management (`kernel/mm/`)**: Physical memory manager (PMM), 4-level virtual memory manager (VMM), address space isolation, kernel heap, page fault handling, demand paging, replacement, and pressure monitoring.
+- **Scheduling, IPC & Syscalls (`kernel/sched/`, `kernel/syscall/`, `kernel/policy/`)**: Threads, processes, preemptive scheduler, service supervisor, capability handles, typed IPC channels, syscall dispatch, and cross-subsystem policy arbitration.
+- **Device Drivers (`kernel/drivers/`)**: Device manager, input event queue, serial console, ATA, AHCI SATA, PCIe NVMe, VirtIO-blk, VirtIO-net, Intel e1000 PCI, PS/2, PCI bus enumerator, and MBR/partition parsing.
+- **Storage & Networking (`kernel/fs/`, `kernel/net/`)**: Block cache, VFS, ext2 read/write support, Ethernet, ARP, IPv4, ICMP, UDP, TCP, sockets, DHCP, DNS, and network diagnostics CLI.
+- **Graphics, Shell & Packaging (`kernel/video/`, `kernel/apps/`, `kernel/gp/`)**: Linear framebuffer, surface/damage tracking, font rendering, input pipeline, window compositor, desktop shell, settings, clipboard, notifications, signed package verification (Ed25519/SHA-256/SHA-512), and app capability sandbox.
+- **Optional AI Platform (`kernel/ai/`)**: Typed AI action broker, policy/permission engine, audit log, secret store, and local/cloud model adapters.
+- **Live Media, Hardware & Installer (`kernel/live/`, `kernel/hw/`, `kernel/installer/`, `kernel/bootmgr/`)**: GPT/ESP live USB image builder (`tools/mkusb`), USB guardrails, hardware matrix/probes, power and redacted diagnostics, disk inventory, backup gate, partition simulator, and boot-entry management.
+
+## Building and Testing
+
+### Prerequisites
+
+- **CMake** (>= 3.20) and **Ninja**
+- **NASM** (64-bit assembler)
+- **Host tests (Linux / macOS / Windows)**: GCC or Clang (C17)
+- **Bare-metal x86-64 kernel & UEFI `BOOTX64.EFI`**: MinGW-w64 x86-64 GCC + binutils (`cmake/toolchain-mingw64.cmake` for Linux cross-builds, or MSYS2 UCRT64 on Windows)
+- **Boot smoke tests (optional)**: `qemu-system-x86_64` and OVMF UEFI firmware
+
+### Run Host Unit, Integration, and E2E Tests
+
+Build and run the full CTest suite on Linux/macOS (without requiring a MinGW cross-compiler):
+
+```bash
+cmake -B build -G Ninja -DCMAKE_C_COMPILER=gcc -DZEFITE_BUILD_KERNEL=OFF
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+### Build Bare-Metal Kernel and UEFI `BOOTX64.EFI`
+
+On Windows (PowerShell with MinGW-w64 UCRT64 and Ninja on `PATH`):
+
+```powershell
+./scripts/build.ps1
+```
+
+Or cross-compile from Linux using `cmake/toolchain-mingw64.cmake`:
+
+```bash
+cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF
+cmake --build build --target zefite_kernel zefite_efi -j
+```
+
+### Build and Boot Live USB Image in QEMU
+
+```powershell
+./scripts/build_usb_image.ps1
+./scripts/test_qemu_usb.ps1 -TimeoutSeconds 30
+```
+
+## Repository Structure
+
+```text
+.
+├── CMakeLists.txt           # Top-level CMake build configuration
+├── LICENSE                  # Apache License 2.0
+├── NOTICE                   # Copyright and attribution notice
+├── CONTRIBUTING.md          # Contribution, clean-room research, and verification rules
+├── SECURITY.md              # Security policy and vulnerability reporting
+├── cmake/                   # Cross-compilation toolchain files
+├── docs/
+│   ├── adr/                 # Architecture Decision Records
+│   ├── architecture/        # Consolidated architecture decisions
+│   ├── phase-reports/       # Micro-phase verification reports
+│   ├── plans/               # Roadmap overview
+│   ├── requirements/        # Product requirements
+│   ├── research/            # Clean-room hardware and protocol research notes
+│   ├── security/            # Threat models and security audits
+│   └── testing/             # Test strategy, hardware matrix, release checklist
+├── kernel/                  # Zefite kernel, drivers, filesystems, net, UI, and OS services
+├── scripts/                 # Build, QEMU boot, and release packaging scripts
+├── tests/
+│   ├── unit/                # Subsystem unit tests
+│   ├── integration/         # Cross-subsystem integration tests
+│   └── e2e/                 # End-to-end milestone test suites
+└── tools/                   # Host utilities (mkimage, mkzefite_usb)
+```
+
+## Contributing and Research Policy
+
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [OPEN_SOURCE_KERNEL_RESEARCH_WITHOUT_CODE_COPYING.md](05_RESEARCH_POLICY/OPEN_SOURCE_KERNEL_RESEARCH_WITHOUT_CODE_COPYING.md) before submitting changes:
+
+- **Clean-Room Rule**: Study official hardware manuals, RFCs, standards, and conceptual designs only; never copy or mechanically port GPL or proprietary kernel code into Weft OS or Zefite.
+- **Verification**: All code changes must include tests (including failure-path and boundary tests) and pass `ctest` before merging.
+- **Security Reporting**: See [SECURITY.md](SECURITY.md) for reporting vulnerabilities responsibly.
+
+## License
+
+This project is licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for details.

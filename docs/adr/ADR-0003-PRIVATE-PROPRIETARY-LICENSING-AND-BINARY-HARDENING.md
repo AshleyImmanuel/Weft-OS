@@ -1,9 +1,11 @@
 # ADR-0003: Private Proprietary Licensing and Anti-Reverse-Engineering Hardening
 
-- Status: ACCEPTED
+- Status: SUPERSEDED (Open-source transition to Apache-2.0 on 2026-12-10; see [LICENSE](../../LICENSE) and [NOTICE](../../NOTICE))
 - Date: 15 October 2026
 - Deciders: Project Owner, Antigravity Engineering Agent
 - Relevant phase: Architecture, Security, and Release Distribution
+
+> **Superseded Note**: As of 2026-12-10, Weft OS and the Zefite kernel are open-source software licensed under the **Apache License, Version 2.0** (`LICENSE`). All proprietary confidentiality and anti-reverse-engineering restrictions in this ADR are superseded. Defensive runtime hardening measures (KASLR, stack protection, CFI, and cryptographic binary signing) remain applicable as optional security practices.
 
 ## Context and Problem Statement
 Weft OS and the Zefite Microkernel represent original, clean-room systems engineering assets. To safeguard commercial viability, proprietary innovations, nad security architectures, the project owner has decided to maintain the operating system, kernel source, and internal documentation as private intellectual property. Furthermore, compiled binaries distributed to end users, appliance builders, and developers must be resilient against static and dynamic reverse engineering (decompilation, disassembly, instrumentation, and tampering).

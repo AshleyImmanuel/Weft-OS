@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Proprietary
+/* SPDX-License-Identifier: Apache-2.0
  * I10 - AI GUI controls: enable/disable AI and manage providers.
  * AI remains independently removable.
  * Freestanding C17 -- zero stdlib. */

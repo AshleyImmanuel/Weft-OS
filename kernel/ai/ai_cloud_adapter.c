@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Proprietary
+/* SPDX-License-Identifier: Apache-2.0
  * I06 - Cloud provider adapter.
  * Keys never enter logs/source; errors/rate limits handled.
  * Freestanding C17 -- zero stdlib. */

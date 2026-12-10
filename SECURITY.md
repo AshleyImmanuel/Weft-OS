@@ -5,7 +5,7 @@ Weft OS and the Zefite kernel are currently in active development. Only the late
 
 ## Reporting a Vulnerability
 If you discover a security vulnerability, please report it privately:
-1. Contact the project owner directly or open a confidential security advisory.
+1. Contact the project owner directly or open a private GitHub Security Advisory.
 2. Provide a clear description, reproduction steps, potential impact, and any proof-of-concept logs.
 3. Do not disclose vulnerabilities publicly until an analysis and fix have been coordinated.
 

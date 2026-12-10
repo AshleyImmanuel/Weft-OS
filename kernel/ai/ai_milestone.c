@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Proprietary
+/* SPDX-License-Identifier: Apache-2.0
  * I12 - AI platform milestone freeze: size budget and freeze gate.
  * Freestanding C17 -- zero stdlib. */
 

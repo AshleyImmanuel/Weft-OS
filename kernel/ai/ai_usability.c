@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Proprietary
+/* SPDX-License-Identifier: Apache-2.0
  * I11 - AI usability scenario: end-to-end AI platform smoke test.
  * Freestanding C17 -- zero stdlib. */
 

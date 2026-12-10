@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Proprietary
+/* SPDX-License-Identifier: Apache-2.0
  * I05 - Provider adapter interface: provider-neutral request/response contract.
  * Freestanding C17 -- zero stdlib. */
 

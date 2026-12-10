@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: Proprietary
+/* SPDX-License-Identifier: Apache-2.0
  * I07 - Local model adapter: connects local inference runtime.
  * No implicit cloud fallback in local-only mode.
  * Freestanding C17 -- zero stdlib. */
