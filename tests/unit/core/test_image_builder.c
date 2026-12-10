@@ -322,6 +322,35 @@ static void test_image_verify_api(void) {
     printf("[PASS] test_image_verify_api\n");
 }
 
+static void test_formatter_geometry(void) {
+    /* A one-block final group cannot hold its bitmaps and inode table. */
+    const size_t bytes = (1 + 8192 + 1) * 1024;
+    uint8_t* partition = malloc(bytes);
+    assert(partition);
+    memset(partition, 0xa5, bytes);
+    assert(image_builder_format_ext2(partition, bytes, 1024, NULL, true, 0) == -ENOSPC);
+    for (size_t i = 0; i < bytes; i++) assert(partition[i] == 0xa5);
+    free(partition);
+
+    assert(image_builder_format_ext2(g_disk_buffer2, sizeof(g_disk_buffer2), 4096, NULL, true, 0) == EOK);
+    vblk_device_t dev;
+    ext2_fs_t fs;
+    device_subsystem_init();
+    bcache_init();
+    assert(vblk_device_create(&dev, "ext2_4k", g_disk_buffer2, sizeof(g_disk_buffer2),
+                              TEST_SECTOR_SIZE, DEV_FLAG_NONE) == EOK);
+    assert(ext2_mount(&dev.base, &fs) == EOK && fs.block_size == 4096);
+    uint32_t created, resolved;
+    ext2_inode_t inode;
+    assert(ext2_create(&fs, "/check", EXT2_S_IFREG | 0644, &created) == EOK);
+    assert(ext2_unmount(&fs) == EOK);
+    bcache_init();
+    assert(ext2_mount_mode(&dev.base, &fs, true) == EOK);
+    assert(ext2_resolve_path(&fs, "/check", &inode, &resolved) == EOK && resolved == created);
+    assert(ext2_unmount(&fs) == EOK);
+    vblk_device_destroy(&dev);
+}
+
 int main(void) {
     printf("=== Zefite OS Disk Image Builder (Phase S13) Unit Tests ===\n");
     test_mbr_partition_table();
@@ -332,6 +361,7 @@ int main(void) {
     test_deterministic_reproducibility();
     test_rebuild_variance_isolation();
     test_image_verify_api();
+    test_formatter_geometry();
     printf("All Image Builder (Phase S13) tests passed successfully!\n");
     return 0;
 }

@@ -18,9 +18,10 @@ We implement the ext2 filesystem read path in `kernel/fs/ext2.c` and `kernel/inc
 During volume mount:
 - The superblock is loaded from byte offset 1024.
 - Magic signature `0xEF53` is strictly verified.
-- `s_log_block_size` is verified to be within supported bounds (`0 <= s_log_block_size <= 6`, corresponding to 1024 to 65536 byte blocks).
-- `s_blocks_per_group` and `s_inodes_per_group` must be strictly non-zero.
-- The block group descriptor table is parsed and cached.
+- The cache supports 1, 2 and 4 KiB filesystem blocks. A block must hold a whole number of device sectors, and the declared volume must fit on the device.
+- Each group bitmap must fit in one block. The inode stride must fit the 128-byte inode record and divide the block size. The block and inode counts must describe the same number of groups.
+- Mount reads the entire primary descriptor table, up to 64 groups. Each group's two bitmaps and full inode table must be disjoint and inside the group. Group zero must also leave room for the primary superblock and descriptor table.
+- Supported revisions are 0 and 1. Feature masks may advertise directory-entry file types. Other advertised features and separate fragment layouts return `-EOPNOTSUPP`. Earlier Weft images with both fragment fields zero remain supported.
 
 ### 2. Inode Resolution and Bounds (`ext2_read_inode`)
 - Inode numbers are 1-indexed. Inode number 0 is rejected with `-EINVAL`.
@@ -44,7 +45,6 @@ During volume mount:
 - `ext2_resolve_path()` decomposes normalized paths (e.g. `/`, `/bin/init`, `/etc/config`) and iteratively steps from root Inode 2.
 
 ## Consequences
-- **Positive**: Complete read capability for files and directories on standard ext2 images.
-- **Positive**: Strict bounded validation prevents kernel crashes, hangs, or memory leaks on corrupt media.
+- Mount checks supported volume geometry before enabling writes. Individual inode and directory contents are checked as they are accessed.
 - **Positive**: Fully integrated with Phase S03 `bcache` for performance.
 - **Neutral**: Read-only semantics; file/directory creation and modification are handled in Phase S06.

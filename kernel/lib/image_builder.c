@@ -36,15 +36,13 @@ int image_builder_format_ext2(void* partition_buf, size_t partition_bytes, uint3
         return -EINVAL; /* Supported block sizes */
     }
 
-    uint8_t* pbuf = (uint8_t*)partition_buf;
-    kmemset(pbuf, 0, partition_bytes);
-
+    if (partition_bytes / block_size > UINT32_MAX) return -EFBIG;
     uint32_t total_blocks = (uint32_t)(partition_bytes / block_size);
-    uint32_t blocks_per_group = (block_size == 1024) ? 8192 : (block_size * 8);
+    uint32_t blocks_per_group = block_size * 8;
     uint32_t first_data_block = (block_size == 1024) ? 1 : 0;
-    uint32_t num_groups = (total_blocks - first_data_block + blocks_per_group - 1) / blocks_per_group;
+    uint32_t num_groups = 1 + (total_blocks - first_data_block - 1) / blocks_per_group;
 
-    if (num_groups == 0 || num_groups > EXT2_MAX_GROUP_DESCS) {
+    if (num_groups > EXT2_MAX_GROUP_DESCS) {
         return -EFBIG;
     }
 
@@ -52,6 +50,15 @@ int image_builder_format_ext2(void* partition_buf, size_t partition_bytes, uint3
     uint32_t total_inodes = inodes_per_group * num_groups;
     uint32_t inodes_per_block = block_size / 128;
     uint32_t inode_table_blocks = inodes_per_group / inodes_per_block;
+    uint32_t gdt_block = first_data_block + 1;
+    uint32_t first_bitmap = gdt_block + ext2_descriptor_blocks(num_groups, block_size);
+    uint32_t last_group_blocks = total_blocks - first_data_block - (num_groups - 1) * blocks_per_group;
+    uint32_t last_metadata = 2 + inode_table_blocks;
+    if (num_groups == 1) last_metadata += first_bitmap - first_data_block + 1;
+    if (last_group_blocks < last_metadata) return -ENOSPC;
+
+    uint8_t* pbuf = (uint8_t*)partition_buf;
+    kmemset(pbuf, 0, partition_bytes);
 
     /* 1. Superblock Setup (Offset 1024) */
     ext2_superblock_t* sb = (ext2_superblock_t*)(pbuf + EXT2_SUPERBLOCK_OFFSET);
@@ -61,6 +68,9 @@ int image_builder_format_ext2(void* partition_buf, size_t partition_bytes, uint3
     sb->s_first_data_block = first_data_block;
     sb->s_log_block_size = (block_size == 1024) ? 0 : 2;
     sb->s_blocks_per_group = blocks_per_group;
+    sb->s_frags_per_group = blocks_per_group;
+    sb->s_log_frag_size = sb->s_log_block_size;
+    sb->s_feature_incompat = EXT2_FEATURE_INCOMPAT_FILETYPE;
     sb->s_inodes_per_group = inodes_per_group;
     sb->s_mtime = timestamp;
     sb->s_wtime = timestamp;
@@ -76,7 +86,6 @@ int image_builder_format_ext2(void* partition_buf, size_t partition_bytes, uint3
     sb->s_volume_name[sizeof(sb->s_volume_name) - 1] = '\0';
 
     /* 2. Group Descriptor Table Setup */
-    uint32_t gdt_block = (block_size == 1024) ? 2 : 1;
     ext2_group_desc_t* gdt = (ext2_group_desc_t*)(pbuf + ((uint64_t)gdt_block * block_size));
 
     uint32_t total_free_blocks = 0;
@@ -89,9 +98,9 @@ int image_builder_format_ext2(void* partition_buf, size_t partition_bytes, uint3
             bg_blocks = total_blocks - bg_start;
         }
 
-        uint32_t blk_bmp_blk = (bg == 0) ? ((block_size == 1024) ? 3 : 2) : (bg_start);
-        uint32_t ino_bmp_blk = (bg == 0) ? ((block_size == 1024) ? 4 : 3) : (bg_start + 1);
-        uint32_t ino_tbl_blk = (bg == 0) ? ((block_size == 1024) ? 5 : 4) : (bg_start + 2);
+        uint32_t blk_bmp_blk = (bg == 0) ? first_bitmap : bg_start;
+        uint32_t ino_bmp_blk = blk_bmp_blk + 1;
+        uint32_t ino_tbl_blk = blk_bmp_blk + 2;
 
         gdt[bg].bg_block_bitmap = blk_bmp_blk;
         gdt[bg].bg_inode_bitmap = ino_bmp_blk;
@@ -103,7 +112,8 @@ int image_builder_format_ext2(void* partition_buf, size_t partition_bytes, uint3
 
         if (bg == 0) {
             /* Group 0 metadata overhead: superblock, GDT, bitmaps, inode table, plus root dir data block */
-            uint32_t reserved = ino_tbl_blk + inode_table_blocks + 1;
+            uint32_t root_block = ino_tbl_blk + inode_table_blocks;
+            uint32_t reserved = root_block - bg_start + 1;
             for (uint32_t b = 0; b < reserved; b++) {
                 blk_bmp[b / 8] |= (uint8_t)(1U << (b % 8));
             }
@@ -127,10 +137,10 @@ int image_builder_format_ext2(void* partition_buf, size_t partition_bytes, uint3
             root_ino->i_mtime = timestamp;
             root_ino->i_links_count = 2;
             root_ino->i_blocks = block_size / 512;
-            root_ino->i_block[0] = reserved - 1; /* Root dir data block */
+            root_ino->i_block[0] = root_block;
 
             /* Root Directory Entries: "." and ".." */
-            uint8_t* rdata = pbuf + ((uint64_t)(reserved - 1) * block_size);
+            uint8_t* rdata = pbuf + ((uint64_t)root_block * block_size);
             ext2_dir_entry_t* de1 = (ext2_dir_entry_t*)rdata;
             de1->inode = 2;
             de1->rec_len = 12;

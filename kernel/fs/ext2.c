@@ -66,29 +66,59 @@ static int ext2_persist_superblock(ext2_fs_t* fs) {
     return err == EOK ? device_flush(fs->dev) : err;
 }
 
-/* Commit superblock and group descriptors to storage */
+static int ext2_transfer_descriptors(ext2_fs_t* fs, bool write) {
+    uint32_t block = fs->sb.s_first_data_block + 1;
+    uint8_t* descriptors = (uint8_t*)fs->group_desc;
+    size_t remaining = fs->block_groups_count * sizeof(ext2_group_desc_t);
+    uint8_t block_buf[BCACHE_MAX_BLOCK_SZ];
+    while (remaining) {
+        size_t bytes = remaining < fs->block_size ? remaining : fs->block_size;
+        int err = ext2_read_raw_block(fs, block, block_buf);
+        if (err != EOK) return err;
+        if (write) {
+            kmemcpy(block_buf, descriptors, bytes);
+            err = ext2_write_raw_block(fs, block, block_buf);
+            if (err != EOK) return err;
+        } else {
+            kmemcpy(descriptors, block_buf, bytes);
+        }
+        descriptors += bytes;
+        remaining -= bytes;
+        block++;
+    }
+    return EOK;
+}
+
 static int ext2_commit_metadata(ext2_fs_t* fs) {
     if (ext2_read_only(fs)) return -EROFS;
     int err = ext2_write_superblock(fs);
-    if (err != EOK) {
-        return err;
-    }
+    return err == EOK ? ext2_transfer_descriptors(fs, true) : err;
+}
 
-    /* 2. Write updated group descriptors */
-    uint32_t gdt_block = (fs->block_size == 1024) ? 2 : 1;
-    uint8_t block_buf[BCACHE_MAX_BLOCK_SZ];
-    err = ext2_read_raw_block(fs, gdt_block, block_buf);
-    if (err != EOK) {
-        return err;
-    }
+static uint32_t ext2_group_blocks(const ext2_fs_t* fs, uint32_t bg) {
+    uint32_t start = fs->sb.s_first_data_block + bg * fs->sb.s_blocks_per_group;
+    uint32_t left = fs->sb.s_blocks_count - start;
+    return left < fs->sb.s_blocks_per_group ? left : fs->sb.s_blocks_per_group;
+}
 
-    size_t gdt_bytes = fs->block_groups_count * sizeof(ext2_group_desc_t);
-    if (gdt_bytes > fs->block_size) {
-        gdt_bytes = fs->block_size;
+static bool ext2_valid_groups(const ext2_fs_t* fs) {
+    uint32_t table_blocks = 1 + (fs->sb.s_inodes_per_group - 1) / fs->inodes_per_block;
+    uint32_t descriptor_blocks = ext2_descriptor_blocks(fs->block_groups_count, fs->block_size);
+    for (uint32_t i = 0; i < fs->block_groups_count; i++) {
+        const ext2_group_desc_t* gd = &fs->group_desc[i];
+        uint32_t first = fs->sb.s_first_data_block + i * fs->sb.s_blocks_per_group;
+        uint32_t end = first + ext2_group_blocks(fs, i);
+        if (i == 0) first += 1 + descriptor_blocks;
+        if (gd->bg_block_bitmap < first || gd->bg_block_bitmap >= end ||
+            gd->bg_inode_bitmap < first || gd->bg_inode_bitmap >= end ||
+            gd->bg_inode_table < first || gd->bg_inode_table >= end ||
+            table_blocks > end - gd->bg_inode_table) return false;
+        uint32_t table_end = gd->bg_inode_table + table_blocks;
+        if (gd->bg_block_bitmap == gd->bg_inode_bitmap ||
+            (gd->bg_block_bitmap >= gd->bg_inode_table && gd->bg_block_bitmap < table_end) ||
+            (gd->bg_inode_bitmap >= gd->bg_inode_table && gd->bg_inode_bitmap < table_end)) return false;
     }
-    kmemcpy(block_buf, fs->group_desc, gdt_bytes);
-
-    return ext2_write_raw_block(fs, gdt_block, block_buf);
+    return true;
 }
 
 int ext2_mount(device_t* dev, ext2_fs_t* fs) {
@@ -121,57 +151,54 @@ int ext2_mount_mode(device_t* dev, ext2_fs_t* fs, bool read_only) {
         return -EINVAL;
     }
 
-    if (fs->sb.s_blocks_count == 0 || fs->sb.s_inodes_count == 0) {
+    if (fs->sb.s_blocks_count == 0 || fs->sb.s_inodes_count < EXT2_ROOT_INO) {
         return -EINVAL;
     }
     if (fs->sb.s_first_data_block >= fs->sb.s_blocks_count) {
         return -EINVAL;
     }
 
-    /* Validate block size */
-    if (fs->sb.s_log_block_size > 6) {
-        return -EINVAL; /* Exceeds maximum 64KB block size */
-    }
+    if (fs->sb.s_rev_level > 1 || fs->sb.s_feature_compat || fs->sb.s_feature_ro_compat ||
+        (fs->sb.s_feature_incompat & ~EXT2_FEATURE_INCOMPAT_FILETYPE)) return -EOPNOTSUPP;
+    if (fs->sb.s_log_block_size >= 32 ||
+        (BCACHE_MAX_BLOCK_SZ >> fs->sb.s_log_block_size) < 1024) return -EINVAL;
     fs->block_size = 1024U << fs->sb.s_log_block_size;
+    if (fs->sb.s_first_data_block != (uint32_t)(fs->block_size == 1024)) return -EINVAL;
+    if ((fs->sb.s_frags_per_group || fs->sb.s_log_frag_size) &&
+        (fs->sb.s_frags_per_group != fs->sb.s_blocks_per_group ||
+         fs->sb.s_log_frag_size != fs->sb.s_log_block_size)) return -EOPNOTSUPP;
 
-    if (fs->sb.s_blocks_per_group == 0 || fs->sb.s_inodes_per_group == 0) {
+    if (!fs->sb.s_blocks_per_group || fs->sb.s_blocks_per_group > fs->block_size * 8 ||
+        !fs->sb.s_inodes_per_group || fs->sb.s_inodes_per_group > fs->block_size * 8) {
         return -EINVAL;
     }
-    if (dev->block_info.sector_size == 0) {
+    if (!dev->block_info.sector_size || fs->block_size % dev->block_info.sector_size) {
         return -EINVAL;
     }
 
     fs->sectors_per_block = fs->block_size / dev->block_info.sector_size;
-    if (fs->sectors_per_block == 0) {
+    if (fs->sb.s_blocks_count > dev->block_info.total_sectors / fs->sectors_per_block) {
         return -EINVAL;
     }
 
     uint16_t inode_sz = (fs->sb.s_rev_level >= 1) ? fs->sb.s_inode_size : 128;
-    if (inode_sz == 0 || inode_sz > fs->block_size) {
+    if (inode_sz < sizeof(ext2_inode_t) || fs->block_size % inode_sz) {
         return -EINVAL;
     }
     fs->inodes_per_block = fs->block_size / inode_sz;
 
     /* Calculate number of block groups */
-    fs->block_groups_count = (fs->sb.s_blocks_count - fs->sb.s_first_data_block + fs->sb.s_blocks_per_group - 1) / fs->sb.s_blocks_per_group;
-    if (fs->block_groups_count == 0 || fs->block_groups_count > EXT2_MAX_GROUP_DESCS) {
+    fs->block_groups_count = 1 + (fs->sb.s_blocks_count - fs->sb.s_first_data_block - 1) / fs->sb.s_blocks_per_group;
+    if (fs->block_groups_count > EXT2_MAX_GROUP_DESCS) {
         return -EFBIG;
     }
 
-    /* Locate and read Block Group Descriptor Table */
-    uint32_t gdt_block = (fs->block_size == 1024) ? 2 : 1;
-    uint8_t block_buf[BCACHE_MAX_BLOCK_SZ];
-
-    err = ext2_read_raw_block(fs, gdt_block, block_buf);
-    if (err != EOK) {
-        return err;
-    }
-
-    size_t gdt_bytes = fs->block_groups_count * sizeof(ext2_group_desc_t);
-    if (gdt_bytes > fs->block_size) {
-        gdt_bytes = fs->block_size;
-    }
-    kmemcpy(fs->group_desc, block_buf, gdt_bytes);
+    if (1 + (fs->sb.s_inodes_count - 1) / fs->sb.s_inodes_per_group != fs->block_groups_count ||
+        ext2_descriptor_blocks(fs->block_groups_count, fs->block_size) >= ext2_group_blocks(fs, 0))
+        return -EINVAL;
+    err = ext2_transfer_descriptors(fs, false);
+    if (err != EOK) return err;
+    if (!ext2_valid_groups(fs)) return -EINVAL;
 
     fs->is_mounted = true;
     fs->read_only = true;
@@ -320,7 +347,7 @@ int ext2_alloc_block(ext2_fs_t* fs, uint32_t* out_block) {
             return err;
         }
 
-        uint32_t max_blocks = fs->sb.s_blocks_per_group;
+        uint32_t max_blocks = ext2_group_blocks(fs, bg);
         for (uint32_t i = 0; i < max_blocks; i++) {
             uint32_t byte_idx = i / 8;
             uint8_t bit_mask = (uint8_t)(1U << (i % 8));
@@ -356,7 +383,7 @@ int ext2_alloc_block(ext2_fs_t* fs, uint32_t* out_block) {
 }
 
 int ext2_free_block(ext2_fs_t* fs, uint32_t block) {
-    if (!fs || !fs->is_mounted || block < fs->sb.s_first_data_block) {
+    if (!fs || !fs->is_mounted || block < fs->sb.s_first_data_block || block >= fs->sb.s_blocks_count) {
         return -EINVAL;
     }
     if (ext2_read_only(fs)) return -EROFS;
@@ -412,6 +439,7 @@ int ext2_alloc_inode(ext2_fs_t* fs, bool is_dir, uint32_t* out_inode_num) {
         uint32_t max_inodes = fs->sb.s_inodes_per_group;
         for (uint32_t i = 0; i < max_inodes; i++) {
             uint32_t ino = (bg * fs->sb.s_inodes_per_group) + i + 1;
+            if (ino > fs->sb.s_inodes_count) break;
             if (ino < first_usable_ino) {
                 continue; /* Skip reserved system inodes */
             }

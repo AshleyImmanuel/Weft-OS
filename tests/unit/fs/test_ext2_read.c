@@ -223,6 +223,130 @@ static void test_ext2_mount_corrupted_cases(void) {
     printf("[PASS] test_ext2_mount_corrupted_cases\n");
 }
 
+static void expect_rejected_geometry(int expected) {
+    static uint8_t before[DISK_TOTAL_BYTES];
+    memcpy(before, g_disk_image, sizeof(before));
+    vblk_device_set_fault(&g_vblk, VBLK_FAULT_WRITE_ERROR);
+    assert(ext2_mount(&g_vblk.base, &g_fs) == expected);
+    assert(!g_fs.is_mounted && !g_vblk.ops_failed_count && !g_vblk.flush_count);
+    assert(!memcmp(before, g_disk_image, sizeof(before)));
+}
+
+static void test_mount_geometry(void) {
+    ext2_superblock_t* sb = (void*)(g_disk_image + EXT2_SUPERBLOCK_OFFSET);
+    ext2_group_desc_t* gd = (void*)(g_disk_image + 2 * DISK_BLOCK_SIZE);
+    setup_ext2_image();
+    sb->s_log_block_size = 3;
+    expect_rejected_geometry(-EINVAL);
+    setup_ext2_image();
+    sb->s_inode_size = 64;
+    expect_rejected_geometry(-EINVAL);
+    setup_ext2_image();
+    sb->s_inode_size = 192;
+    expect_rejected_geometry(-EINVAL);
+    setup_ext2_image();
+    sb->s_blocks_count++;
+    expect_rejected_geometry(-EINVAL);
+    setup_ext2_image();
+    sb->s_first_data_block = 0;
+    expect_rejected_geometry(-EINVAL);
+    setup_ext2_image();
+    sb->s_inodes_count = sb->s_inodes_per_group + 1;
+    expect_rejected_geometry(-EINVAL);
+    setup_ext2_image();
+    g_vblk.base.block_info.sector_size = 768;
+    expect_rejected_geometry(-EINVAL);
+    setup_ext2_image();
+    sb->s_blocks_per_group = DISK_BLOCK_SIZE * 8 + 1;
+    expect_rejected_geometry(-EINVAL);
+    setup_ext2_image();
+    sb->s_inodes_per_group = DISK_BLOCK_SIZE * 8 + 1;
+    expect_rejected_geometry(-EINVAL);
+    setup_ext2_image();
+    gd->bg_block_bitmap = gd->bg_inode_bitmap;
+    expect_rejected_geometry(-EINVAL);
+    setup_ext2_image();
+    gd->bg_inode_table = sb->s_blocks_count - 1;
+    expect_rejected_geometry(-EINVAL);
+    setup_ext2_image();
+    gd->bg_inode_bitmap = 2;
+    expect_rejected_geometry(-EINVAL);
+    setup_ext2_image();
+    sb->s_feature_incompat = UINT32_MAX;
+    expect_rejected_geometry(-EOPNOTSUPP);
+    setup_ext2_image();
+    sb->s_feature_ro_compat = UINT32_MAX;
+    expect_rejected_geometry(-EOPNOTSUPP);
+    setup_ext2_image();
+    sb->s_feature_compat = UINT32_MAX;
+    expect_rejected_geometry(-EOPNOTSUPP);
+    setup_ext2_image();
+    sb->s_feature_incompat = EXT2_FEATURE_INCOMPAT_FILETYPE;
+    sb->s_inode_size = 256;
+    assert(ext2_mount_mode(&g_vblk.base, &g_fs, true) == EOK);
+    assert(g_fs.inodes_per_block == 4 && ext2_unmount(&g_fs) == EOK);
+
+    setup_ext2_image();
+    sb->s_log_block_size = 1;
+    sb->s_first_data_block = 0;
+    sb->s_blocks_count = DISK_TOTAL_BYTES / 2048;
+    gd = (void*)(g_disk_image + 2048);
+    gd->bg_block_bitmap = 2;
+    gd->bg_inode_bitmap = 3;
+    gd->bg_inode_table = 4;
+    assert(ext2_mount_mode(&g_vblk.base, &g_fs, true) == EOK);
+    assert(g_fs.block_size == 2048 && g_fs.sectors_per_block == 4);
+    assert(ext2_unmount(&g_fs) == EOK);
+}
+
+static void test_descriptor_table_round_trip(void) {
+    enum { groups = 33, group_blocks = 16, final_blocks = 8,
+           blocks = 1 + (groups - 1) * group_blocks + final_blocks };
+    static uint8_t image[blocks * DISK_BLOCK_SIZE];
+    memset(image, 0, sizeof(image));
+    ext2_superblock_t* sb = (void*)(image + EXT2_SUPERBLOCK_OFFSET);
+    sb->s_magic = EXT2_SUPER_MAGIC;
+    sb->s_first_data_block = 1;
+    sb->s_blocks_count = blocks;
+    sb->s_blocks_per_group = group_blocks;
+    sb->s_inodes_per_group = 8;
+    sb->s_inodes_count = groups * 8 - 1;
+    sb->s_free_blocks_count = 1;
+    ext2_group_desc_t* gd = (void*)(image + 2 * DISK_BLOCK_SIZE);
+    for (unsigned i = 0; i < groups; i++) {
+        unsigned first = 1 + i * group_blocks;
+        gd[i].bg_block_bitmap = i ? first : 4;
+        gd[i].bg_inode_bitmap = gd[i].bg_block_bitmap + 1;
+        gd[i].bg_inode_table = gd[i].bg_block_bitmap + 2;
+        memset(image + gd[i].bg_block_bitmap * DISK_BLOCK_SIZE, 0xff, DISK_BLOCK_SIZE);
+    }
+    ext2_group_desc_t* last = &gd[groups - 1];
+    /* Stale free counts and clear padding bits must not extend the volume. */
+    last->bg_free_blocks_count = 2;
+    last->bg_free_inodes_count = 1;
+    image[last->bg_inode_bitmap * DISK_BLOCK_SIZE] = 0x7f;
+    uint8_t* bitmap = image + last->bg_block_bitmap * DISK_BLOCK_SIZE;
+    bitmap[0] &= 0x7f;
+    bitmap[1] = 0;
+    uint8_t* padding = (uint8_t*)(last + 1);
+    *padding = 0x5a;
+    device_subsystem_init();
+    bcache_init();
+    assert(vblk_device_create(&g_vblk, "ext2_groups", image, sizeof(image), 512, DEV_FLAG_NONE) == EOK);
+    assert(ext2_mount(&g_vblk.base, &g_fs) == EOK && g_fs.block_groups_count == groups);
+    uint32_t block = 0;
+    assert(ext2_alloc_block(&g_fs, &block) == EOK && block == blocks - 1);
+    assert(ext2_alloc_block(&g_fs, &block) == -ENOSPC);
+    uint32_t inode;
+    assert(ext2_alloc_inode(&g_fs, false, &inode) == -ENOSPC);
+    assert(ext2_free_block(&g_fs, blocks) == -EINVAL);
+    assert(ext2_unmount(&g_fs) == EOK && last->bg_free_blocks_count == 1 && *padding == 0x5a);
+    bcache_init();
+    assert(ext2_mount_mode(&g_vblk.base, &g_fs, true) == EOK);
+    assert(g_fs.group_desc[groups - 1].bg_free_blocks_count == 1 && bitmap[0] == 0xff);
+    assert(ext2_unmount(&g_fs) == EOK);
+}
+
 static void test_ext2_read_inode_and_bounds(void) {
     setup_ext2_image();
     assert(ext2_mount(&g_vblk.base, &g_fs) == EOK);
@@ -393,6 +517,8 @@ int main(void) {
     printf("=== Zefite OS Unit Test Suite: ext2 Filesystem Read Path (Phase S05) ===\n");
     test_ext2_mount_and_unmount();
     test_ext2_mount_corrupted_cases();
+    test_mount_geometry();
+    test_descriptor_table_round_trip();
     test_ext2_read_inode_and_bounds();
     test_ext2_lookup_and_dir_traversal();
     test_ext2_read_file_content();

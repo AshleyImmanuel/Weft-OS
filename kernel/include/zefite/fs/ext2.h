@@ -132,6 +132,11 @@ typedef struct __attribute__((packed)) ext2_dir_entry {
 } ext2_dir_entry_t;
 
 #define EXT2_MAX_GROUP_DESCS 64
+#define EXT2_FEATURE_INCOMPAT_FILETYPE 0x0002U
+
+static inline uint32_t ext2_descriptor_blocks(uint32_t groups, uint32_t block_size) {
+    return (groups * sizeof(ext2_group_desc_t) + block_size - 1) / block_size;
+}
 
 /* In-Memory ext2 Filesystem Instance */
 typedef struct ext2_fs {

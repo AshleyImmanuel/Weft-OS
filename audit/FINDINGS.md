@@ -328,14 +328,14 @@ For a source finding, reproduce the review by checking out the revision above an
 
 ## FS02 · Confirmed defect · Critical
 
-- Owner items: 232-238,251. Status: OPEN.
+- Owner items: 232-238,251. Status: RESOLVED on the development branch.
 - Source: kernel/fs/ext2.c:7,24,116,133,147,155,219,225,282,287,356; kernel/include/zefite/fs/bcache.h:7.
 - Functions or target: ext2_mount, ext2_read_raw_block, ext2_read_inode, ext2_write_inode, ext2_alloc_block, ext2_alloc_inode.
 - Execution path, root cause and observed behavior: Mount accepts logical block sizes larger than its scratch buffers. Descriptor copying truncates at one block. Inode stride and bitmap geometry lack bounds against the copy/index sizes. Unsupported layout features are not rejected here.
 - Expected behavior and consequence: Mount must validate every supported on-disk geometry before block copies or metadata access. Invalid layouts threaten kernel memory.
 - Proposed action: Explicitly restrict supported formats and verify logical sizes, inode extents, descriptor coverage, bitmap capacity and feature masks.
 - Regression check: Use disposable image fixtures and assert early rejection, zero writes and unchanged buffers for unsupported layouts.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Phase A identified the defect by source inspection. FS02 regression tests now cover rejection before writes, a two-block descriptor table across a cold remount, partial-group allocation bounds and formatter compatibility. All 153 registered tests passed. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_FS02.md)
 
 ## FS03 · Potential defect · High
 
