@@ -16,7 +16,7 @@ concurrency:
 jobs:
   asan-ubsan-host-tests:
     name: ASan + UBSan Host Test Suite
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -43,7 +43,7 @@ jobs:
 
   freestanding-c17-and-cppcheck:
     name: Freestanding C17 Audit & Cppcheck
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

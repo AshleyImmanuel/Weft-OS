@@ -24,7 +24,7 @@ concurrency:
 jobs:
   live-usb-reproducibility-and-boot:
     name: Deterministic Live USB + OVMF Boot + E2E Suite
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
