@@ -124,6 +124,7 @@ typedef struct zefite_socket {
     int                  type;          /* Socket type (SOCK_STREAM, SOCK_DGRAM, SOCK_RAW) */
     int                  protocol;      /* Transport protocol */
     bool                 active;        /* Allocation slot active flag */
+    bool                 stream_sending; /* Pins descriptor storage across TCP dispatch. */
     bool                 nonblocking;   /* Non-blocking mode flag */
     int                  error;         /* Last recorded SO_ERROR */
     int                  backlog;       /* Listen backlog depth */

@@ -97,6 +97,7 @@ typedef struct tcp_socket {
     uint32_t            snd_nxt;        /* Next sequence number to be sent */
     uint32_t            snd_wnd;        /* Peer's receive window */
     uint32_t            iss;            /* Initial send sequence number */
+    struct tcp_pending_send* pending_send; /* Owned by the synchronous sender until dispatch returns. */
 
     /* Receive Sequence Variables (RFC 793 Section 3.2) */
     uint32_t            rcv_nxt;        /* Next sequence number expected on an incoming segment */

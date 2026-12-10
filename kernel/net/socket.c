@@ -132,7 +132,7 @@ int socket_create(int domain, int type, int protocol, zefite_socket_t** out_sock
 
     int free_slot = -1;
     for (size_t i = 0; i < SOCKET_MAX_TABLE; i++) {
-        if (!g_socket_table[i].active) {
+        if (!g_socket_table[i].active && !g_socket_table[i].stream_sending) {
             free_slot = (int)i;
             break;
         }
@@ -364,28 +364,44 @@ int socket_accept(zefite_socket_t* sock, struct sockaddr* cli_addr, socklen_t* a
 /* Transmit Data over Connected Stream or Default Datagram Endpoint */
 int socket_send(zefite_socket_t* sock, const void* buf, size_t len, int flags, size_t* bytes_sent) {
     (void)flags;
+    if (bytes_sent) *bytes_sent = 0;
     if (!sock || !sock->active || (!buf && len > 0)) {
         return -EINVAL;
     }
     if (len == 0) {
-        if (bytes_sent) *bytes_sent = 0;
         return EOK;
     }
 
     if (sock->type == SOCK_STREAM) {
-        if (!sock->proto.tcp) {
+        spinlock_acquire(&g_socket_lock);
+        if (!sock->active || !sock->proto.tcp) {
+            spinlock_release(&g_socket_lock);
             return -EINVAL;
         }
-        if (sock->proto.tcp->state != TCP_STATE_ESTABLISHED) {
+        if (sock->stream_sending) {
+            spinlock_release(&g_socket_lock);
+            return -EAGAIN;
+        }
+        tcp_socket_t* tcp = sock->proto.tcp;
+        spinlock_acquire(&tcp->lock);
+        bool established = tcp->state == TCP_STATE_ESTABLISHED;
+        spinlock_release(&tcp->lock);
+        if (!established) {
+            spinlock_release(&g_socket_lock);
             return -ENOTCONN;
         }
-        int rc = tcp_socket_send(sock->proto.tcp, buf, len);
+        sock->stream_sending = true;
+        spinlock_release(&g_socket_lock);
+
+        int rc = tcp_socket_send(tcp, buf, len);
+        spinlock_acquire(&g_socket_lock);
         if (rc == EOK) {
             if (bytes_sent) *bytes_sent = len;
             sock->tx_bytes += len;
             sock->tx_packets++;
-            return EOK;
         }
+        sock->stream_sending = false;
+        spinlock_release(&g_socket_lock);
         return rc;
     } else if (sock->type == SOCK_DGRAM) {
         if (!sock->proto.udp) {
@@ -569,30 +585,25 @@ int socket_close(zefite_socket_t* sock) {
     }
 
     spinlock_acquire(&sock->lock);
+    spinlock_acquire(&g_socket_lock);
     if (!sock->active) {
+        spinlock_release(&g_socket_lock);
         spinlock_release(&sock->lock);
         return -EBADF;
     }
     sock->active = false;
-
-    if (sock->type == SOCK_STREAM && sock->proto.tcp) {
-        tcp_socket_close(sock->proto.tcp);
-        sock->proto.tcp = NULL;
-    } else if (sock->type == SOCK_DGRAM && sock->proto.udp) {
-        udp_socket_close(sock->proto.udp);
-        sock->proto.udp = NULL;
-    } else if (sock->type == SOCK_RAW) {
-        net_queue_init(&sock->proto.raw.rx_queue);
-    }
+    tcp_socket_t* tcp = sock->type == SOCK_STREAM ? sock->proto.tcp : NULL;
+    udp_socket_t* udp = sock->type == SOCK_DGRAM ? sock->proto.udp : NULL;
+    vfs_node_t* vnode = sock->vnode;
+    sock->vnode = NULL;
+    if (sock->type == SOCK_RAW) net_queue_init(&sock->proto.raw.rx_queue);
+    else sock->proto.tcp = NULL;
     spinlock_release(&sock->lock);
+    spinlock_release(&g_socket_lock);
 
-    /* Release associated vnode */
-    if (sock->vnode) {
-        vfs_node_t* vn = sock->vnode;
-        sock->vnode = NULL;
-        vfs_node_release(vn);
-    }
-
+    if (tcp) tcp_socket_close(tcp);
+    if (udp) udp_socket_close(udp);
+    if (vnode) vfs_node_release(vnode);
     return EOK;
 }
 
@@ -878,4 +889,3 @@ void socket_get_table_counts(size_t* out_total, size_t* out_stream, size_t* out_
     if (out_dgram) *out_dgram = dgram;
     if (out_raw) *out_raw = raw;
 }
-

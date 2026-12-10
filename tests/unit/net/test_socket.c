@@ -276,6 +276,81 @@ static void test_udp_socket_communication_loopback(void) {
 }
 
 /* 4. TCP Stream Handshake, Accept, Data Exchange, and Teardown */
+static int deliver_before_send_returns(net_device_t* dev, const void* frame, size_t len) {
+    zefite_socket_t* sender = dev->base.driver_data;
+    size_t sent = 1;
+    TEST_ASSERT(socket_send(sender, "b", 1, 0, &sent) == -EAGAIN && sent == 0);
+    TEST_ASSERT(tcp_socket_send(sender->proto.tcp, "b", 1) == -EAGAIN);
+    dev->net_ops = loopback_get_ops();
+    TEST_ASSERT(loopback_transmit(dev, frame, len) == EOK);
+    TEST_ASSERT(pump_loopback(dev) == EOK);
+    TEST_ASSERT(pump_loopback(dev) == EOK);
+    return EOK;
+}
+
+static void check_stream_send_retry(net_device_t* lo, zefite_socket_t* sender,
+                                    zefite_socket_t* receiver) {
+    const char payload[] = "retry";
+    const size_t len = sizeof(payload) - 1;
+    tcp_socket_t* tcp = sender->proto.tcp;
+    /* The idle loopback pair has no outstanding data. Exercise a retry across sequence wrap. */
+    tcp->snd_una = tcp->snd_nxt = UINT32_MAX - 2;
+    receiver->proto.tcp->rcv_nxt = tcp->snd_nxt;
+    uint32_t seq = tcp->snd_nxt;
+    size_t sent = len;
+    tcp_stats_t before, after;
+    tcp_get_stats(&before);
+    uint8_t oversized[NET_PKT_BUFFER_SIZE] = {0};
+    TEST_ASSERT(socket_send(sender, oversized, sizeof(oversized), 0, &sent) == -EMSGSIZE && sent == 0);
+    TEST_ASSERT(loopback_set_link_state(lo, false) == EOK);
+    TEST_ASSERT(socket_send(sender, payload, len, 0, &sent) == -ENETDOWN && sent == 0);
+    TEST_ASSERT(loopback_set_link_state(lo, true) == EOK);
+    for (size_t i = 0; i < NET_MAX_QUEUE_DEPTH; i++)
+        TEST_ASSERT(net_queue_push(&lo->rx_queue, "q", 1, 0) == EOK);
+    sent = len;
+    TEST_ASSERT(socket_send(sender, payload, len, 0, &sent) == -ENOBUFS && sent == 0);
+    TEST_ASSERT(tcp->snd_nxt == seq && tcp->snd_una == seq);
+    TEST_ASSERT(tcp->tx_bytes == 0 && tcp->tx_segments == 0);
+    TEST_ASSERT(sender->tx_bytes == 0 && sender->tx_packets == 0);
+    tcp_get_stats(&after);
+    TEST_ASSERT(after.tx_bytes == before.tx_bytes && after.tx_segments == before.tx_segments);
+    for (size_t i = 0; i < NET_MAX_QUEUE_DEPTH; i++) {
+        char queued;
+        size_t n;
+        TEST_ASSERT(loopback_receive(lo, &queued, 1, &n) == EOK && n == 1 && queued == 'q');
+    }
+
+    net_device_ops_t ops = *loopback_get_ops();
+    ops.transmit = deliver_before_send_returns;
+    lo->base.driver_data = sender;
+    lo->net_ops = &ops;
+    TEST_ASSERT(socket_send(sender, payload, len, 0, &sent) == EOK && sent == len);
+    TEST_ASSERT(tcp->snd_nxt == seq + (uint32_t)len && tcp->snd_una == tcp->snd_nxt);
+    TEST_ASSERT(tcp->tx_bytes == len && tcp->tx_segments == 1);
+    TEST_ASSERT(sender->tx_bytes == len && sender->tx_packets == 1);
+    tcp_get_stats(&after);
+    TEST_ASSERT(after.tx_bytes == before.tx_bytes + len && after.tx_segments == before.tx_segments + 2);
+    char received[sizeof(payload)];
+    size_t n;
+    TEST_ASSERT(socket_recv(receiver, received, sizeof(received), 0, &n) == EOK);
+    TEST_ASSERT(n == len && memcmp(received, payload, len) == 0);
+    lo->base.driver_data = NULL;
+}
+
+static int close_during_rejected_send(net_device_t* dev, const void* frame, size_t len) {
+    (void)frame;
+    (void)len;
+    zefite_socket_t* sender = dev->base.driver_data;
+    dev->net_ops = loopback_get_ops();
+    TEST_ASSERT(socket_shutdown(sender, SHUT_WR) == EOK);
+    TEST_ASSERT(sender->proto.tcp->state == TCP_STATE_ESTABLISHED);
+    TEST_ASSERT(socket_close(sender) == EOK);
+    zefite_socket_t* other;
+    TEST_ASSERT(socket_create(AF_INET, SOCK_STREAM, 0, &other) == EOK && other != sender);
+    TEST_ASSERT(socket_close(other) == EOK);
+    return -ENOBUFS;
+}
+
 static void test_tcp_socket_handshake_and_stream_transfer(void) {
     device_subsystem_init();
     eth_registry_init(eth_get_default_registry());
@@ -352,6 +427,7 @@ static void test_tcp_socket_handshake_and_stream_transfer(void) {
     /* Verify listening socket returned to TCP_STATE_LISTEN */
     TEST_ASSERT(s_listen->proto.tcp != NULL);
     TEST_ASSERT(s_listen->proto.tcp->state == TCP_STATE_LISTEN);
+    check_stream_send_retry(&lo_dev, s_cli, s_accepted);
 
     /* Send stream data from client to accepted server socket */
     const char* http_req = "GET /index.html HTTP/1.1\r\n\r\n";
@@ -390,10 +466,21 @@ static void test_tcp_socket_handshake_and_stream_transfer(void) {
     TEST_ASSERT(recvd_bytes == strlen(http_resp));
     TEST_ASSERT(strcmp(rx_buf, http_resp) == 0);
 
+    /* A close during a rejected write must place FIN after the last accepted byte. */
+    tcp_socket_t* closing = s_cli->proto.tcp;
+    uint32_t fin_seq = closing->snd_nxt;
+    net_device_ops_t ops = *loopback_get_ops();
+    ops.transmit = close_during_rejected_send;
+    lo_dev.base.driver_data = s_cli;
+    lo_dev.net_ops = &ops;
+    TEST_ASSERT(socket_send(s_cli, "x", 1, 0, &sent_bytes) == -ENOBUFS && sent_bytes == 0);
+    TEST_ASSERT(closing->state == TCP_STATE_FIN_WAIT_1 && closing->snd_nxt == fin_seq + 1);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK);
+    TEST_ASSERT(s_accepted->proto.tcp->state == TCP_STATE_CLOSE_WAIT);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK && closing->state == TCP_STATE_FIN_WAIT_2);
+
     /* Teardown */
     rc = socket_close(s_accepted);
-    TEST_ASSERT(rc == EOK);
-    rc = socket_close(s_cli);
     TEST_ASSERT(rc == EOK);
     rc = socket_close(s_listen);
     TEST_ASSERT(rc == EOK);

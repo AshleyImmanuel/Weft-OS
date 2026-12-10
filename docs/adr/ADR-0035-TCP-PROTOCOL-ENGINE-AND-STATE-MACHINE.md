@@ -116,6 +116,12 @@ Sequence numbers wrap at $2^{32}$. Comparisons must use signed difference arithm
 
 The advertised receive window follows the unused capacity in the receive ring. A cumulative ACK advances for contiguous bytes retained by the receiver and for an in-order FIN within the window. Duplicate bytes are skipped and a gap elicits the current ACK. Application reads reopen ring capacity. When the window was zero, the receiver immediately sends an updated ACK. [Design source](../research/TCP_RECEIVE_WINDOW.md)
 
+### 3.5 Local acceptance of stream writes
+
+One synchronous data send can own a connection's next sequence range at a time. The network driver runs outside the TCP and descriptor locks. A successful submission commits `snd_nxt` and the payload counters. A rejected submission reports zero bytes, so the caller can retry the same data at the same sequence. A second writer arriving during submission receives `-EAGAIN`.
+
+An ACK covering pending bytes takes effect when submission succeeds. A close requested during submission uses the committed sequence position for FIN once the driver returns. Success from the send API means local acceptance. Loss after acceptance requires a separate sender retransmission mechanism.
+
 ---
 
 ## 4. Consequences and Invariants

@@ -368,7 +368,8 @@ For a source finding, reproduce the review by checking out the revision above an
 - Expected behavior and consequence: TCP must account for bytes actually accepted or retained for retransmission. A listener should support independent connections. The current paths can lose stream data or impair subsequent connections.
 - Proposed action: Define child sockets, send/retransmit ownership, receive-window accounting and ISN generation against RFC 9293.
 - Regression check: Check ordinary lower-layer failures, a small receive buffer, retransmission and two independent clients.
-- The receive-window defect is resolved on the development branch. A loopback regression checks cumulative ACKs, overlap, a closed and reopened window, and FIN ordering. NT01 stays open for transmit failure accounting, sender retransmission, independent listener children and initial sequence numbers. [Receive-path report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT01_RECEIVE.md)
+- The receive-window defect is resolved on the development branch. A loopback regression checks cumulative ACKs, overlap, a closed and reopened window, and FIN ordering. [Receive-path report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT01_RECEIVE.md)
+- Stream data writes now commit sequence and counters after local acceptance. Host tests cover link-down and full-queue errors, retry, an ACK during dispatch and an overlapping close. NT01 stays open for sender retransmission, independent listener children and initial sequence numbers. [Send-accounting report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT01_SEND.md)
 
 ## NT02 · Confirmed defect · High
 
