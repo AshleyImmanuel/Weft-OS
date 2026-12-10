@@ -2,7 +2,7 @@
 #include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
-#include "uefi_entry.h"
+#include "uefi_live_root.h"
 #include "zefite/bootinfo.h"
 #include "zefite/live/root_snapshot.h"
 
@@ -18,10 +18,13 @@ static size_t count, stride, generation;
 static unsigned allocations, frees, exits, map_queries, lookups;
 static bool stale, grow_map, fail_alloc, fail_after_exit;
 static bool release_image_on_retry;
+static bool release_snapshot_on_retry, snapshot_freed;
 static void *pool;
 static int image;
 #define TEST_IMAGE_BASE UINT64_C(0x2320000)
 #define TEST_LINKED_BYTES UINT64_C(8192)
+#define TEST_SNAPSHOT_PAGE UINT64_C(0x1400000)
+static struct live_root_snapshot snapshot_fixture;
 static struct efi_loaded_image loaded;
 static uint64_t loaded_status;
 static bool missing_image;
@@ -41,11 +44,22 @@ static void reset(void) {
     map_queries = lookups = 0;
     stale = grow_map = fail_alloc = fail_after_exit = false;
     release_image_on_retry = false;
+    release_snapshot_on_retry = snapshot_freed = false;
+    live_root_snapshot = snapshot_fixture = (struct live_root_snapshot){0};
     stopped = 0;
     loaded = (struct efi_loaded_image){.image_base = (void *)TEST_IMAGE_BASE,
         .image_size = TEST_LINKED_BYTES + EFI_PAGE_BYTES};
     loaded_status = 0;
     missing_image = false;
+}
+
+uint64_t uefi_snapshot_live_root(struct efi_boot_services *bs, void *device,
+                                 struct live_root_snapshot *snapshot, void **allocation) {
+    (void)bs;
+    assert(device == loaded.device);
+    *snapshot = snapshot_fixture;
+    *allocation = device ? (void *)(TEST_SNAPSHOT_PAGE + 8) : NULL;
+    return 0;
 }
 
 void zefite_test_linked_bounds(uintptr_t *start, uintptr_t *end) {
@@ -95,6 +109,11 @@ static uint64_t EFI_CALL allocate(uint32_t type, size_t bytes, void **out) {
 }
 
 static uint64_t EFI_CALL release(void *p) {
+    if (p == (void *)(TEST_SNAPSHOT_PAGE + 8)) {
+        assert(loaded.device && !snapshot_freed);
+        snapshot_freed = true;
+        return 0;
+    }
     assert(p == pool && p);
     free(pool);
     pool = NULL;
@@ -104,10 +123,12 @@ static uint64_t EFI_CALL release(void *p) {
 
 static uint64_t EFI_CALL exit_boot(void *handle, size_t key) {
     assert(handle == &image && key == generation && pool);
+    assert(!live_root_snapshot.data && !live_root_snapshot.bytes);
     ++exits;
     if (stale && exits == 1) {
         input[0].desc.pages++;
         if (release_image_on_retry) input[0].desc.type = EFI_CONVENTIONAL_MEMORY;
+        if (release_snapshot_on_retry) input[1].desc.type = EFI_CONVENTIONAL_MEMORY;
         return EFI_INVALID_PARAMETER;
     }
     return 0;
@@ -257,9 +278,9 @@ static void test_loaded_image(void) {
     expect_handoff(1);
 }
 
-static void expect_image_map_rejection(void) {
+static void expect_map_rejection(void) {
     if (setjmp(handoff) != 0) {
-        assert(0 && "invalid image coverage reached the handoff");
+        assert(0 && "invalid loader memory map reached the handoff");
         abort();
     }
     assert(zefite_efi_main(&image, &system_table) == EFI_UNSUPPORTED);
@@ -279,34 +300,87 @@ static void test_image_map(void) {
 
     reset();
     input[0].desc.physical_start += EFI_PAGE_BYTES;
-    expect_image_map_rejection();
+    expect_map_rejection();
     reset();
     loaded.image_size = TEST_LINKED_BYTES + 1;
     input[0].desc.pages = 2;
-    expect_image_map_rejection();
+    expect_map_rejection();
     reset();
     count = 2;
     input[0].desc.pages = 1;
     input[1].desc = (struct efi_memory_descriptor){.type = EFI_LOADER_DATA,
         .physical_start = TEST_IMAGE_BASE + 2 * EFI_PAGE_BYTES, .pages = 1};
-    expect_image_map_rejection();
+    expect_map_rejection();
     reset();
     count = 2;
     input[0].desc.pages = 1;
     input[1].desc = (struct efi_memory_descriptor){.type = EFI_LOADER_DATA,
         .physical_start = TEST_IMAGE_BASE + EFI_PAGE_BYTES, .pages = 2,
         .attributes = EFI_MEMORY_RUNTIME};
-    expect_image_map_rejection();
+    expect_map_rejection();
     reset();
     input[0].desc.type = EFI_CONVENTIONAL_MEMORY;
-    expect_image_map_rejection();
+    expect_map_rejection();
     reset();
     stale = release_image_on_retry = true;
     expect_handoff(2);
     assert(stopped == EFI_UNSUPPORTED && generation == 2 && exits == 1 && !frees);
 }
 
+static void setup_snapshot_map(void) {
+    reset();
+    loaded.device = &snapshot_fixture;
+    snapshot_fixture = (struct live_root_snapshot){(void *)(TEST_SNAPSHOT_PAGE + 512),
+                                                 2 * EFI_PAGE_BYTES};
+    count = 3;
+    input[1].desc = (struct efi_memory_descriptor){.type = EFI_LOADER_DATA,
+        .physical_start = TEST_SNAPSHOT_PAGE + 2 * EFI_PAGE_BYTES, .pages = 1};
+    input[2].desc = (struct efi_memory_descriptor){.type = EFI_LOADER_DATA,
+        .physical_start = TEST_SNAPSHOT_PAGE, .pages = 2};
+}
+
+static void test_snapshot_map(void) {
+    setup_snapshot_map();
+    count = 2;
+    expect_map_rejection();
+    assert(snapshot_freed && !live_root_snapshot.data && !live_root_snapshot.bytes);
+    setup_snapshot_map();
+    input[1] = input[2];
+    count = 2;
+    snapshot_fixture.bytes = 2 * EFI_PAGE_BYTES - 512 + 1;
+    expect_map_rejection();
+    assert(snapshot_freed);
+    setup_snapshot_map();
+    input[2].desc.pages = 1;
+    expect_map_rejection();
+    assert(snapshot_freed);
+    setup_snapshot_map();
+    input[1].desc.type = EFI_LOADER_CODE;
+    expect_map_rejection();
+    assert(snapshot_freed);
+    setup_snapshot_map();
+    input[2].desc.attributes = EFI_MEMORY_RUNTIME;
+    expect_map_rejection();
+    assert(snapshot_freed);
+    setup_snapshot_map();
+    snapshot_fixture.data = (void *)(TEST_IMAGE_BASE + 512);
+    input[0].desc.type = EFI_LOADER_DATA;
+    expect_map_rejection();
+    assert(snapshot_freed);
+    setup_snapshot_map();
+    stale = release_snapshot_on_retry = true;
+    expect_handoff(2);
+    assert(stopped == EFI_UNSUPPORTED && exits == 1 && !frees && !snapshot_freed);
+    assert(!live_root_snapshot.data && !live_root_snapshot.bytes);
+    setup_snapshot_map();
+    stale = true;
+    expect_handoff(1);
+    assert(exits == 2 && live_root_snapshot.data == snapshot_fixture.data &&
+           live_root_snapshot.bytes == snapshot_fixture.bytes && !snapshot_freed);
+}
+
 int main(void) {
+    test_snapshot_map();
     test_image_map();
     test_loaded_image();
     reset();

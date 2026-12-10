@@ -33,7 +33,8 @@ _Static_assert(offsetof(struct efi_file, read) == 32, "EFI file read");
 _Static_assert(offsetof(struct efi_block_io, read) == 24, "EFI block read");
 _Static_assert(offsetof(struct efi_block_media, last_block) == 24, "EFI last block");
 
-/* allocation owns snapshot->data, which may start at a stricter device alignment. */
+/* The payload fits the bootstrap identity window. Free allocation, which may
+   precede the aligned payload, on failures before the first firmware exit attempt. */
 uint64_t uefi_snapshot_live_root(struct efi_boot_services *bs, void *device,
                                  struct live_root_snapshot *snapshot, void **allocation);
 #endif

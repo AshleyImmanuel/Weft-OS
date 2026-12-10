@@ -17,6 +17,8 @@
 #define EFI_SYSTEM_SIGNATURE UINT64_C(0x5453595320494249)
 #define EFI_BOOT_SIGNATURE   UINT64_C(0x56524553544f4f42)
 #define EFI_PAGE_BYTES UINT64_C(4096)
+/* Exclusive upper bound for identity pointers during four-level x86-64 boot. */
+#define EFI_IDENTITY_LIMIT (UINT64_C(1) << 47)
 #define EFI_MEMORY_RUNTIME (UINT64_C(1) << 63)
 
 enum efi_memory_type {

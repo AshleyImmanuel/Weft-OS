@@ -78,13 +78,19 @@ typedef struct test_env {
     void *alloc_pool_ptrs[8];
     unsigned alloc_count;
     unsigned free_count;
+    void *synthetic_root_pool;
+    unsigned block_reads;
 } test_env_t;
 
 static test_env_t g_env;
 
 static uint64_t EFI_CALL mock_allocate_pool(uint32_t type, size_t size, void **out) {
-    (void)type;
-    void *p = malloc(size ? size : 1);
+    assert(type == EFI_LOADER_DATA);
+    void *p;
+    if (g_env.synthetic_root_pool && size == g_env.root_bytes + g_env.root_media.io_align - 1)
+        p = g_env.synthetic_root_pool;
+    else
+        p = malloc(size ? size : 1);
     if (!p) return EFI_OUT_OF_RESOURCES;
     if (g_env.alloc_count < 8) {
         g_env.alloc_pool_ptrs[g_env.alloc_count++] = p;
@@ -96,7 +102,7 @@ static uint64_t EFI_CALL mock_allocate_pool(uint32_t type, size_t size, void **o
 static uint64_t EFI_CALL mock_free_pool(void *p) {
     if (p) {
         g_env.free_count++;
-        free(p);
+        if (p != g_env.synthetic_root_pool) free(p);
     }
     return 0;
 }
@@ -145,6 +151,8 @@ static uint64_t EFI_CALL mock_open_volume(struct efi_simple_fs *fs, struct efi_f
 static uint64_t EFI_CALL mock_block_read(struct efi_block_io *io, uint32_t media_id,
                                          uint64_t lba, size_t size, void *buf) {
     (void)io;
+    ++g_env.block_reads;
+    if (g_env.synthetic_root_pool) return EFI_INVALID_PARAMETER;
     if (media_id != g_env.root_media.id || lba != 0 || size != g_env.root_bytes) {
         return EFI_INVALID_PARAMETER;
     }
@@ -360,7 +368,30 @@ static void test_valid_snapshot_and_integrity_failures(void) {
     assert(g_env.alloc_count == g_env.free_count);
 }
 
+static void test_snapshot_address_window(void) {
+    uint8_t root_buf[4096];
+    struct efi_boot_services bs;
+    struct live_root_snapshot snap;
+    void *allocation;
+    setup_valid_env(&bs, root_buf, sizeof(root_buf));
+    g_env.synthetic_root_pool = (void *)(EFI_IDENTITY_LIMIT - sizeof(root_buf) + 1);
+    assert(uefi_snapshot_live_root(&bs, &g_env.esp_handle, &snap, &allocation) == EFI_UNSUPPORTED);
+    assert(!g_env.block_reads && !snap.data && !allocation && g_env.free_count == g_env.alloc_count);
+
+    setup_valid_env(&bs, root_buf, sizeof(root_buf));
+    g_env.synthetic_root_pool = (void *)(UINTPTR_MAX - 7);
+    assert(uefi_snapshot_live_root(&bs, &g_env.esp_handle, &snap, &allocation) == EFI_UNSUPPORTED);
+    assert(!g_env.block_reads && !snap.data && !allocation && g_env.free_count == g_env.alloc_count);
+
+    setup_valid_env(&bs, root_buf, sizeof(root_buf));
+    g_env.synthetic_root_pool = (void *)(EFI_IDENTITY_LIMIT - sizeof(root_buf) - 1);
+    /* The aligned read ends exactly at the limit. The mock returns an I/O error. */
+    assert(uefi_snapshot_live_root(&bs, &g_env.esp_handle, &snap, &allocation) == EFI_INVALID_PARAMETER);
+    assert(g_env.block_reads == 1 && !snap.data && !allocation && g_env.free_count == g_env.alloc_count);
+}
+
 int main(void) {
+    test_snapshot_address_window();
     test_missing_and_non_live_fallbacks();
     test_valid_snapshot_and_integrity_failures();
     printf("[PASS] unit_tests_uefi_live_root\n");

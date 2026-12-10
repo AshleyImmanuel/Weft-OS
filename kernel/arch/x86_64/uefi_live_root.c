@@ -139,7 +139,13 @@ static uint64_t read_root(struct efi_boot_services *bs, struct efi_block_io *io,
     uint64_t status = bs->allocate_pool(EFI_LOADER_DATA, bytes + align - 1, &raw);
     if (status) return status;
     if (!raw) return EFI_OUT_OF_RESOURCES;
-    uint8_t *data = (uint8_t *)raw + ((-(uintptr_t)raw) & (align - 1));
+    uintptr_t base = (uintptr_t)raw;
+    size_t padding = (-base) & (align - 1);
+    if (base >= EFI_IDENTITY_LIMIT || padding + bytes > EFI_IDENTITY_LIMIT - base) {
+        bs->free_pool(raw);
+        return EFI_UNSUPPORTED;
+    }
+    uint8_t *data = (uint8_t *)raw + padding;
     status = io->read(io, media->id, 0, bytes, data);
     if (!status) {
         uint8_t hash[SHA256_DIGEST_SIZE];

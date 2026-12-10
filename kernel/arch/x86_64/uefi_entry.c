@@ -51,9 +51,8 @@ static struct zefite_framebuffer current_framebuffer(struct efi_boot_services *b
     uint64_t bytes = (uint64_t)pitch * info->height;
     /* The renderer uses 32-bit row offsets and dereferences the physical base in
        the lower canonical half of the x86-64 four-level address space. */
-    const uint64_t identity_limit = UINT64_C(1) << 47;
-    if (bytes > UINT32_MAX || bytes > mode->fb_size || mode->fb_base >= identity_limit ||
-        bytes > identity_limit - mode->fb_base || mode->fb_size > UINT64_MAX - mode->fb_base) return fb;
+    if (bytes > UINT32_MAX || bytes > mode->fb_size || mode->fb_base >= EFI_IDENTITY_LIMIT ||
+        bytes > EFI_IDENTITY_LIMIT - mode->fb_base || mode->fb_size > UINT64_MAX - mode->fb_base) return fb;
 
     fb.base_address = mode->fb_base;
     fb.width = info->width;
@@ -74,8 +73,19 @@ static uint32_t kernel_memory_type(const struct efi_memory_descriptor *d) {
     }
 }
 
+/* Descriptors are sorted. The cursor is the first byte still requiring coverage. */
+static bool cover_loader_range(const struct efi_memory_descriptor *d, uint64_t descriptor_end,
+                               uint64_t *cursor, uint64_t range_end, bool allow_code) {
+    if (*cursor >= range_end || descriptor_end <= *cursor) return true;
+    if (d->physical_start > *cursor || (d->attributes & EFI_MEMORY_RUNTIME)) return false;
+    if (d->type != EFI_LOADER_DATA && !(allow_code && d->type == EFI_LOADER_CODE)) return false;
+    *cursor = descriptor_end;
+    return true;
+}
+
 static uint64_t collect_regions(uint8_t *map, size_t bytes, size_t stride,
-                                uintptr_t image_start, uintptr_t image_end) {
+                                uintptr_t image_start, uintptr_t image_end,
+                                const struct live_root_snapshot *snapshot) {
     if (stride < sizeof(struct efi_memory_descriptor) ||
         stride % _Alignof(struct efi_memory_descriptor) || bytes == 0 || bytes % stride) {
         return EFI_UNSUPPORTED;
@@ -96,6 +106,9 @@ static uint64_t collect_regions(uint8_t *map, size_t bytes, size_t stride,
         *(struct efi_memory_descriptor *)(map + pos) = current;
     }
     uint64_t image_cursor = image_start;
+    uint64_t snapshot_cursor = (uintptr_t)snapshot->data;
+    uint64_t snapshot_end = snapshot_cursor + snapshot->bytes;
+    if (snapshot_cursor < image_end && image_start < snapshot_end) return EFI_UNSUPPORTED;
     for (size_t offset = 0; offset < bytes; offset += stride) {
         const struct efi_memory_descriptor *d = (const void *)(map + offset);
         if (d->physical_start % EFI_PAGE_BYTES || !d->pages ||
@@ -105,12 +118,9 @@ static uint64_t collect_regions(uint8_t *map, size_t bytes, size_t stride,
         uint64_t length = d->pages * EFI_PAGE_BYTES;
         uint64_t end = d->physical_start + length;
         /* Check coverage before code, data and unrelated reserved types coalesce. */
-        if (image_cursor < image_end && end > image_cursor) {
-            if (d->physical_start > image_cursor || (d->attributes & EFI_MEMORY_RUNTIME) ||
-                (d->type != EFI_LOADER_CODE && d->type != EFI_LOADER_DATA))
-                return EFI_UNSUPPORTED;
-            image_cursor = end;
-        }
+        if (!cover_loader_range(d, end, &image_cursor, image_end, true) ||
+            !cover_loader_range(d, end, &snapshot_cursor, snapshot_end, false))
+            return EFI_UNSUPPORTED;
         if (boot_info.total_memory_bytes > UINT64_MAX - length) return EFI_UNSUPPORTED;
         boot_info.total_memory_bytes += length;
 
@@ -129,7 +139,7 @@ static uint64_t collect_regions(uint8_t *map, size_t bytes, size_t stride,
         boot_info.memory_map[count] = (struct zefite_memory_region){d->physical_start, length, type, 0};
         ++boot_info.memory_map_count;
     }
-    if (image_cursor < image_end) return EFI_UNSUPPORTED;
+    if (image_cursor < image_end || snapshot_cursor < snapshot_end) return EFI_UNSUPPORTED;
     boot_info.magic = ZEFITE_BOOT_MAGIC;
     return 0;
 }
@@ -156,15 +166,15 @@ uint64_t EFI_CALL zefite_efi_main(void *image, struct efi_system_table *system) 
     uint64_t size = loaded->image_size;
     uintptr_t linked_start, linked_end;
     linked_bounds(&linked_start, &linked_end);
-    const uint64_t limit = UINT64_C(1) << 47;
     if (!base || base % EFI_PAGE_BYTES || base != linked_start ||
-        base >= limit || size > limit - base || linked_end <= base ||
+        base >= EFI_IDENTITY_LIMIT || size > EFI_IDENTITY_LIMIT - base || linked_end <= base ||
         size < linked_end - base) return EFI_UNSUPPORTED;
     uintptr_t end = base + size;
 
     boot_info.fb = current_framebuffer(bs);
+    struct live_root_snapshot snapshot = {0};
     void *root_allocation = NULL;
-    status = uefi_snapshot_live_root(bs, loaded->device, &live_root_snapshot, &root_allocation);
+    status = uefi_snapshot_live_root(bs, loaded->device, &snapshot, &root_allocation);
     if (status) return status;
     void *map = NULL;
     size_t capacity = 0;
@@ -194,19 +204,19 @@ uint64_t EFI_CALL zefite_efi_main(void *image, struct efi_system_table *system) 
             status = EFI_UNSUPPORTED;
             break;
         }
-        status = collect_regions(map, bytes, stride, base, end);
+        status = collect_regions(map, bytes, stride, base, end, &snapshot);
         if (status) break;
         attempted_exit = true;
         status = bs->exit_boot_services(image, key);
-        if (!status) enter_kernel(&boot_info, base, end);
+        if (!status) {
+            live_root_snapshot = snapshot;
+            enter_kernel(&boot_info, base, end);
+        }
         if (status != EFI_INVALID_PARAMETER) break;
         /* A firmware event changed the map. Only memory services remain safe. */
     }
     if (attempted_exit) stop_after_exit_attempt(status);
     if (map) bs->free_pool(map);
-    if (root_allocation) {
-        bs->free_pool(root_allocation);
-        live_root_snapshot = (struct live_root_snapshot){0};
-    }
+    if (root_allocation) bs->free_pool(root_allocation);
     return status;
 }
