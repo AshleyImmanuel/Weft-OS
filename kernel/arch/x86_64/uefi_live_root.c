@@ -3,7 +3,6 @@
 #include "zefite/kstring.h"
 #include "zefite/live/live_boot.h"
 
-static const struct efi_guid loaded_id = {0x5b1b31a1,0x9562,0x11d2,{0x8e,0x3f,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
 static const struct efi_guid fs_id = {0x964e5b22,0x6459,0x11d2,{0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
 static const struct efi_guid path_id = {0x09576e91,0x6d3f,0x11d2,{0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
 static const struct efi_guid block_id = {0x964e5b21,0x6459,0x11d2,{0x8e,0x39,0x00,0xa0,0xc9,0x69,0x72,0x3b}};
@@ -155,24 +154,18 @@ static uint64_t read_root(struct efi_boot_services *bs, struct efi_block_io *io,
     return 0;
 }
 
-uint64_t uefi_snapshot_live_root(struct efi_boot_services *bs, void *image,
+uint64_t uefi_snapshot_live_root(struct efi_boot_services *bs, void *device,
                                  struct live_root_snapshot *snapshot, void **allocation) {
     *snapshot = (struct live_root_snapshot){0};
     *allocation = NULL;
-    if (!bs->handle_protocol) return 0;
+    if (!bs->handle_protocol || !device) return 0;
     void *protocol = NULL;
-    uint64_t status = bs->handle_protocol(image, &loaded_id, &protocol);
-    if (status) return status;
-    const struct efi_loaded_image *loaded = protocol;
-    if (!loaded) return EFI_VOLUME_CORRUPTED;
-    if (!loaded->device) return 0;
     void *path = NULL;
-    status = bs->handle_protocol(loaded->device, &path_id, &path);
+    uint64_t status = bs->handle_protocol(device, &path_id, &path);
     if (status && status != EFI_UNSUPPORTED && status != EFI_NOT_FOUND) return status;
     size_t parent = 0;
     const struct hd_path *esp = status ? NULL : partition_path(path, &parent);
-    protocol = NULL;
-    status = bs->handle_protocol(loaded->device, &fs_id, &protocol);
+    status = bs->handle_protocol(device, &fs_id, &protocol);
     if (status == EFI_UNSUPPORTED || status == EFI_NOT_FOUND)
         return generated_esp(esp) ? EFI_VOLUME_CORRUPTED : 0;
     if (status) return status;

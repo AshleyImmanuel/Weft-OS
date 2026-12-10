@@ -128,6 +128,14 @@ try {
 }
 if ($before -ne $after) { throw "Disposable internal disk digest changed." }
 if (!$booted) { throw "Kernel entry or boot-info validation missing from $log." }
+if ($serial -notmatch '\[MMAP\] Kernel image \[0x([0-9a-f]+), 0x([0-9a-f]+)\)') {
+    throw "Kernel image bounds missing from $log."
+}
+$imageStart = [Convert]::ToUInt64($Matches[1], 16)
+$imageEnd = [Convert]::ToUInt64($Matches[2], 16)
+if ($serial -notmatch 'Boot Info Address: 0x([0-9a-f]+)') { throw "Boot info address missing from $log." }
+$handoff = [Convert]::ToUInt64($Matches[1], 16)
+if ($handoff -lt $imageStart -or $handoff -ge $imageEnd) { throw "Boot info falls outside the kernel image in $log." }
 if (!$rootReady) { throw "Guest read of /etc/version from the read-only live root missing from $log." }
 if ($Graphics -and !$framebufferReady) { throw "The kernel did not initialize a 32-bpp framebuffer. See $log." }
 if ($Graphics) { Write-Host "[PASS] The kernel initialized the 32-bpp framebuffer on emulated VGA." }

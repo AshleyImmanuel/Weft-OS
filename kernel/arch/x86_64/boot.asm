@@ -3,6 +3,7 @@
 default rel
 
 global _start
+global zefite_efi_start
 extern kernel_main
 extern __kernel_start
 extern __kernel_end
@@ -10,17 +11,18 @@ extern __kernel_end
 section .text.boot
 _start:
     cli
+    lea rdx, [rel __kernel_start]
+    lea r8, [rel __kernel_end]
+
+; EFI already supplies the validated loaded-image range in RDX and R8.
+zefite_efi_start:
+    cli
     ; Clear Direction Flag (standard x86-64 ABI invariant)
     cld
 
     ; Establish 16-byte aligned stack frame
-    mov rsp, stack_top
+    lea rsp, [rel stack_top]
     and rsp, -16
-
-    ; RIP-relative bounds follow the loaded PE, including when its preferred base is occupied.
-    ; RCX retains the boot info pointer for the Microsoft x64 kernel entry.
-    lea rdx, [rel __kernel_start]
-    lea r8, [rel __kernel_end]
 
     ; Microsoft x64 requires shadow space and a 16-byte aligned pre-call RSP.
     sub rsp, 32

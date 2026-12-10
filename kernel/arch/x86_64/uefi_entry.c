@@ -7,13 +7,20 @@
 static struct zefite_boot_info boot_info;
 
 #ifdef ZEFITE_HOST_TEST
-_Noreturn void EFI_CALL zefite_test_kernel_start(struct zefite_boot_info *);
+void zefite_test_linked_bounds(uintptr_t *start, uintptr_t *end);
+#define linked_bounds zefite_test_linked_bounds
+_Noreturn void EFI_CALL zefite_test_kernel_start(struct zefite_boot_info *, uintptr_t, uintptr_t);
 _Noreturn void zefite_test_efi_stop(uint64_t);
 #define enter_kernel zefite_test_kernel_start
 #define stop_after_exit_attempt zefite_test_efi_stop
 #else
-extern _Noreturn void EFI_CALL _start(struct zefite_boot_info *);
-#define enter_kernel _start
+static void linked_bounds(uintptr_t *start, uintptr_t *end) {
+    /* Absolute linker symbols can retain the preferred base in COFF refptr slots. */
+    __asm__("lea __kernel_start(%%rip), %0" : "=r"(*start));
+    __asm__("lea __kernel_end(%%rip), %0" : "=r"(*end));
+}
+extern _Noreturn void EFI_CALL zefite_efi_start(struct zefite_boot_info *, uintptr_t, uintptr_t);
+#define enter_kernel zefite_efi_start
 static _Noreturn void stop_after_exit_attempt(uint64_t status) {
     (void)status;
     cli();
@@ -125,9 +132,28 @@ uint64_t EFI_CALL zefite_efi_main(void *image, struct efi_system_table *system) 
         !bs->get_memory_map || !bs->allocate_pool || !bs->free_pool || !bs->exit_boot_services)
         return EFI_INVALID_PARAMETER;
 
+    static const struct efi_guid loaded_id = {
+        0x5b1b31a1, 0x9562, 0x11d2, {0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}
+    };
+    if (!bs->handle_protocol) return EFI_INVALID_PARAMETER;
+    void *protocol = NULL;
+    uint64_t status = bs->handle_protocol(image, &loaded_id, &protocol);
+    if (status) return status;
+    const struct efi_loaded_image *loaded = protocol;
+    if (!loaded) return EFI_UNSUPPORTED;
+    uintptr_t base = (uintptr_t)loaded->image_base;
+    uint64_t size = loaded->image_size;
+    uintptr_t linked_start, linked_end;
+    linked_bounds(&linked_start, &linked_end);
+    const uint64_t limit = UINT64_C(1) << 47;
+    if (!base || base % EFI_PAGE_BYTES || base != linked_start ||
+        base >= limit || size > limit - base || linked_end <= base ||
+        size < linked_end - base) return EFI_UNSUPPORTED;
+    uintptr_t end = base + size;
+
     boot_info.fb = current_framebuffer(bs);
     void *root_allocation = NULL;
-    uint64_t status = uefi_snapshot_live_root(bs, image, &live_root_snapshot, &root_allocation);
+    status = uefi_snapshot_live_root(bs, loaded->device, &live_root_snapshot, &root_allocation);
     if (status) return status;
     void *map = NULL;
     size_t capacity = 0;
@@ -161,7 +187,7 @@ uint64_t EFI_CALL zefite_efi_main(void *image, struct efi_system_table *system) 
         if (status) break;
         attempted_exit = true;
         status = bs->exit_boot_services(image, key);
-        if (!status) enter_kernel(&boot_info);
+        if (!status) enter_kernel(&boot_info, base, end);
         if (status != EFI_INVALID_PARAMETER) break;
         /* A firmware event changed the map. Only memory services remain safe. */
     }

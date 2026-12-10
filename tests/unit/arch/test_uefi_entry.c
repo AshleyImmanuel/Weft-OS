@@ -19,6 +19,11 @@ static unsigned allocations, frees, exits, map_queries, lookups;
 static bool stale, grow_map, fail_alloc, fail_after_exit;
 static void *pool;
 static int image;
+#define TEST_IMAGE_BASE UINT64_C(0x2320000)
+#define TEST_LINKED_BYTES UINT64_C(8192)
+static struct efi_loaded_image loaded;
+static uint64_t loaded_status;
+static bool missing_image;
 static struct zefite_boot_info received;
 static uint64_t stopped;
 static jmp_buf handoff;
@@ -35,6 +40,25 @@ static void reset(void) {
     map_queries = lookups = 0;
     stale = grow_map = fail_alloc = fail_after_exit = false;
     stopped = 0;
+    loaded = (struct efi_loaded_image){.image_base = (void *)TEST_IMAGE_BASE,
+        .image_size = TEST_LINKED_BYTES + EFI_PAGE_BYTES};
+    loaded_status = 0;
+    missing_image = false;
+}
+
+void zefite_test_linked_bounds(uintptr_t *start, uintptr_t *end) {
+    *start = TEST_IMAGE_BASE;
+    *end = *start + TEST_LINKED_BYTES;
+}
+
+static uint64_t EFI_CALL get_loaded(void *handle, const struct efi_guid *id, void **out) {
+    static const struct efi_guid expected = {
+        0x5b1b31a1, 0x9562, 0x11d2, {0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}
+    };
+    assert(handle == &image && !memcmp(id, &expected, sizeof(expected)));
+    assert(!pool && !exits);
+    *out = missing_image ? NULL : &loaded;
+    return loaded_status;
 }
 
 static uint64_t EFI_CALL get_map(size_t *bytes, void *map, size_t *key, size_t *step, uint32_t *version) {
@@ -86,8 +110,10 @@ static uint64_t EFI_CALL exit_boot(void *handle, size_t key) {
     return 0;
 }
 
-_Noreturn void EFI_CALL zefite_test_kernel_start(struct zefite_boot_info *info) {
+_Noreturn void EFI_CALL zefite_test_kernel_start(struct zefite_boot_info *info,
+                                                 uintptr_t base, uintptr_t end) {
     assert(exits && bootinfo_validate(info) == BOOTINFO_OK);
+    assert(base == (uintptr_t)loaded.image_base && end - base == loaded.image_size);
     received = *info;
     longjmp(handoff, 1);
 }
@@ -99,7 +125,8 @@ _Noreturn void zefite_test_efi_stop(uint64_t status) {
 
 static struct efi_boot_services services = {
     .header = {.signature = EFI_BOOT_SIGNATURE, .header_size = sizeof(services)},
-    .get_memory_map = get_map, .allocate_pool = allocate, .free_pool = release, .exit_boot_services = exit_boot
+    .get_memory_map = get_map, .allocate_pool = allocate, .free_pool = release,
+    .handle_protocol = get_loaded, .exit_boot_services = exit_boot
 };
 static struct efi_system_table system_table = {
     .header = {.signature = EFI_SYSTEM_SIGNATURE, .header_size = sizeof(system_table)},
@@ -200,7 +227,35 @@ static void test_graphics(void) {
     gop.mode = NULL;
 }
 
+static void test_loaded_image(void) {
+    reset();
+    services.handle_protocol = NULL;
+    assert(zefite_efi_main(&image, &system_table) == EFI_INVALID_PARAMETER);
+    services.handle_protocol = get_loaded;
+    loaded_status = EFI_NOT_FOUND;
+    assert(zefite_efi_main(&image, &system_table) == EFI_NOT_FOUND);
+    loaded_status = 0;
+    missing_image = true;
+    assert(zefite_efi_main(&image, &system_table) == EFI_UNSUPPORTED);
+    missing_image = false;
+    loaded.image_base = NULL;
+    assert(zefite_efi_main(&image, &system_table) == EFI_UNSUPPORTED);
+    loaded.image_base = (void *)(TEST_IMAGE_BASE + EFI_PAGE_BYTES);
+    assert(zefite_efi_main(&image, &system_table) == EFI_UNSUPPORTED);
+    loaded.image_base = (void *)TEST_IMAGE_BASE;
+    loaded.image_size = TEST_LINKED_BYTES - 1;
+    assert(zefite_efi_main(&image, &system_table) == EFI_UNSUPPORTED);
+    loaded.image_size = UINT64_MAX;
+    assert(zefite_efi_main(&image, &system_table) == EFI_UNSUPPORTED);
+    loaded.image_size = (UINT64_C(1) << 47) - (uintptr_t)loaded.image_base + 1;
+    assert(zefite_efi_main(&image, &system_table) == EFI_UNSUPPORTED);
+    assert(!allocations && !map_queries && !exits);
+    loaded.image_size = TEST_LINKED_BYTES;
+    expect_handoff(1);
+}
+
 int main(void) {
+    test_loaded_image();
     reset();
     assert(zefite_efi_main(NULL, &system_table) == EFI_INVALID_PARAMETER);
     system_table.header.header_size--;

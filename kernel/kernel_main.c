@@ -92,7 +92,7 @@ static int init_memory(struct zefite_boot_info *info, uintptr_t image_start, uin
         return -1;
     }
 
-    kprintf("Boot Info Address: 0x%p\n", (void *)info);
+    kprintf("Boot Info Address: %p\n", (void *)info);
 
     int valid = bootinfo_validate(info);
     if (valid != BOOTINFO_OK) {
@@ -109,6 +109,8 @@ static int init_memory(struct zefite_boot_info *info, uintptr_t image_start, uin
         return -1;
     }
 
+    kprintf("[MMAP] Kernel image [0x%llx, 0x%llx)\n",
+            (unsigned long long)image_start, (unsigned long long)image_end);
     mmap_dump_summary();
 
     /* Initialize Physical Page Allocator */

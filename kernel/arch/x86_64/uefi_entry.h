@@ -50,6 +50,19 @@ struct efi_guid {
     uint8_t tail[8];
 };
 
+/* UEFI Loaded Image Protocol, through ImageSize. */
+struct efi_loaded_image {
+    uint32_t revision;
+    void *parent, *system, *device, *file_path, *reserved;
+    uint32_t load_options_size;
+    void *load_options, *image_base;
+    uint64_t image_size;
+};
+
+_Static_assert(offsetof(struct efi_loaded_image, device) == 24, "loaded-image device handle");
+_Static_assert(offsetof(struct efi_loaded_image, image_base) == 64, "loaded-image base");
+_Static_assert(offsetof(struct efi_loaded_image, image_size) == 72, "loaded-image size");
+
 /* UEFI 2.10 section 12.9.2, the currently active graphics mode. */
 enum efi_pixel_format {
     EFI_PIXEL_BGRX = 1,

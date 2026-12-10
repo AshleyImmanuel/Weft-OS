@@ -29,7 +29,6 @@ struct test_device_path {
     uint8_t end[4];
 };
 
-static const struct efi_guid g_loaded_id = {0x5b1b31a1, 0x9562, 0x11d2, {0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 static const struct efi_guid g_fs_id     = {0x964e5b22, 0x6459, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 static const struct efi_guid g_path_id   = {0x09576e91, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 static const struct efi_guid g_block_id  = {0x964e5b21, 0x6459, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
@@ -48,12 +47,10 @@ static bool u16_eq(const uint16_t *a, const uint16_t *b) {
 }
 
 typedef struct test_env {
-    int image_handle;
     int esp_handle;
     int root_handle;
     int dup_root_handle;
 
-    struct efi_loaded_image loaded;
     struct test_device_path esp_path;
     struct test_device_path root_path;
     struct test_device_path dup_root_path;
@@ -156,10 +153,6 @@ static uint64_t EFI_CALL mock_block_read(struct efi_block_io *io, uint32_t media
 }
 
 static uint64_t EFI_CALL mock_handle_protocol(void *handle, const struct efi_guid *guid, void **out) {
-    if (handle == &g_env.image_handle && guid_eq(guid, &g_loaded_id)) {
-        *out = &g_env.loaded;
-        return 0;
-    }
     if (handle == &g_env.esp_handle) {
         if (guid_eq(guid, &g_path_id)) {
             *out = &g_env.esp_path;
@@ -237,7 +230,6 @@ static void setup_valid_env(struct efi_boot_services *bs, uint8_t *root_buf, siz
     bs->handle_protocol = mock_handle_protocol;
     bs->locate_handle_buffer = mock_locate_handle_buffer;
 
-    g_env.loaded.device = &g_env.esp_handle;
     g_env.has_fs = true;
     g_env.has_zefite_dir = true;
     g_env.has_manifest = true;
@@ -304,12 +296,11 @@ static void test_missing_and_non_live_fallbacks(void) {
 
     setup_valid_env(&bs, root_buf, sizeof(root_buf));
     bs.handle_protocol = NULL;
-    assert(uefi_snapshot_live_root(&bs, &g_env.image_handle, &snap, &alloc) == 0);
+    assert(uefi_snapshot_live_root(&bs, &g_env.esp_handle, &snap, &alloc) == 0);
     assert(snap.data == NULL && snap.bytes == 0 && alloc == NULL);
 
     setup_valid_env(&bs, root_buf, sizeof(root_buf));
-    g_env.loaded.device = NULL;
-    assert(uefi_snapshot_live_root(&bs, &g_env.image_handle, &snap, &alloc) == 0);
+    assert(uefi_snapshot_live_root(&bs, NULL, &snap, &alloc) == 0);
     assert(snap.data == NULL && alloc == NULL);
 
     /* Non-generated ESP without \EFI\ZEFITE falls back cleanly to non-live boot */
@@ -317,21 +308,21 @@ static void test_missing_and_non_live_fallbacks(void) {
     gpt_guid_make_deterministic(&g_env.esp_path.hd.guid, 0x9999);
     g_env.has_zefite_dir = false;
     g_env.has_manifest = false;
-    assert(uefi_snapshot_live_root(&bs, &g_env.image_handle, &snap, &alloc) == 0);
+    assert(uefi_snapshot_live_root(&bs, &g_env.esp_handle, &snap, &alloc) == 0);
     assert(snap.data == NULL);
 
     /* Generated live ESP missing \EFI\ZEFITE must fail closed */
     setup_valid_env(&bs, root_buf, sizeof(root_buf));
     g_env.has_zefite_dir = false;
     g_env.has_manifest = false;
-    assert(uefi_snapshot_live_root(&bs, &g_env.image_handle, &snap, &alloc) == EFI_VOLUME_CORRUPTED);
+    assert(uefi_snapshot_live_root(&bs, &g_env.esp_handle, &snap, &alloc) == EFI_VOLUME_CORRUPTED);
 
     /* Any ESP with \EFI\ZEFITE directory present but missing LIVE.MAN must fail closed */
     setup_valid_env(&bs, root_buf, sizeof(root_buf));
     gpt_guid_make_deterministic(&g_env.esp_path.hd.guid, 0x9999);
     g_env.has_zefite_dir = true;
     g_env.has_manifest = false;
-    assert(uefi_snapshot_live_root(&bs, &g_env.image_handle, &snap, &alloc) == EFI_VOLUME_CORRUPTED);
+    assert(uefi_snapshot_live_root(&bs, &g_env.esp_handle, &snap, &alloc) == EFI_VOLUME_CORRUPTED);
 }
 
 static void test_valid_snapshot_and_integrity_failures(void) {
@@ -342,7 +333,7 @@ static void test_valid_snapshot_and_integrity_failures(void) {
 
     /* Valid snapshot with 64-byte alignment */
     setup_valid_env(&bs, root_buf, sizeof(root_buf));
-    uint64_t rc = uefi_snapshot_live_root(&bs, &g_env.image_handle, &snap, &alloc);
+    uint64_t rc = uefi_snapshot_live_root(&bs, &g_env.esp_handle, &snap, &alloc);
     if (rc != 0) {
         fprintf(stderr, "uefi_snapshot_live_root failed with rc=0x%llx\n", (unsigned long long)rc);
     }
@@ -358,14 +349,14 @@ static void test_valid_snapshot_and_integrity_failures(void) {
     /* Tampered ext2 root payload SHA-256 fails closed and frees pool */
     setup_valid_env(&bs, root_buf, sizeof(root_buf));
     root_buf[sizeof(root_buf) - 1] ^= 0x5AU;
-    assert(uefi_snapshot_live_root(&bs, &g_env.image_handle, &snap, &alloc) == EFI_VOLUME_CORRUPTED);
+    assert(uefi_snapshot_live_root(&bs, &g_env.esp_handle, &snap, &alloc) == EFI_VOLUME_CORRUPTED);
     assert(snap.data == NULL && alloc == NULL);
     assert(g_env.alloc_count == g_env.free_count);
 
     /* Duplicate root partition handle on same device path fails closed */
     setup_valid_env(&bs, root_buf, sizeof(root_buf));
     g_env.include_dup_root = true;
-    assert(uefi_snapshot_live_root(&bs, &g_env.image_handle, &snap, &alloc) == EFI_VOLUME_CORRUPTED);
+    assert(uefi_snapshot_live_root(&bs, &g_env.esp_handle, &snap, &alloc) == EFI_VOLUME_CORRUPTED);
     assert(g_env.alloc_count == g_env.free_count);
 }
 
