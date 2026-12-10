@@ -207,6 +207,95 @@ static void test_vfs_readonly_mount_rejection(void) {
     printf("[PASS] test_vfs_readonly_mount_rejection\n");
 }
 
+static void test_readonly_mount_leaves_writable_disk_untouched(void) {
+    static uint8_t before[DISK_TOTAL_BYTES];
+    setup_test_disks();
+    memcpy(before, g_disk0, sizeof(before));
+    vblk_device_set_fault(&g_vblk0, VBLK_FAULT_WRITE_ERROR);
+    assert(vfs_mount("vblk0", "/", "ext2", VFS_MNT_RDONLY) == EOK);
+    vfs_node_t* root = NULL;
+    assert(vfs_resolve_node("/", &root) == EOK);
+    ext2_fs_t* fs = root->mount->fs_data;
+    uint32_t block;
+    assert(ext2_alloc_block(fs, &block) == -EROFS);
+    assert(ext2_free_block(fs, fs->sb.s_first_data_block) == -EROFS);
+    assert(ext2_free_inode(fs, EXT2_ROOT_INO) == -EROFS);
+    vfs_node_release(root);
+    assert(vfs_sync("/") == EOK);
+    assert(vfs_unmount("/") == EOK);
+    assert(g_vblk0.ops_failed_count == 0 && g_vblk0.flush_count == 0);
+    assert(memcmp(before, g_disk0, sizeof(before)) == 0);
+}
+
+static int short_clean_marker(device_t* dev, uint64_t offset, const void* buf,
+                              size_t count, size_t* written) {
+    if (offset == EXT2_SUPERBLOCK_OFFSET && count == sizeof(ext2_superblock_t) &&
+        ((const ext2_superblock_t*)buf)->s_state == EXT2_VALID_FS) {
+        return vblk_get_ops()->write(dev, offset, buf, count - 1, written);
+    }
+    return vblk_get_ops()->write(dev, offset, buf, count, written);
+}
+
+static int fail_flush_on_clean_marker(device_t* dev, uint64_t offset, const void* buf,
+                                      size_t count, size_t* written) {
+    if (offset == EXT2_SUPERBLOCK_OFFSET && count == sizeof(ext2_superblock_t) &&
+        ((const ext2_superblock_t*)buf)->s_state == EXT2_VALID_FS)
+        vblk_device_set_fault((vblk_device_t*)dev, VBLK_FAULT_FLUSH_ERROR);
+    return vblk_get_ops()->write(dev, offset, buf, count, written);
+}
+
+static void test_ext2_lifecycle_io_errors(void) {
+    setup_test_disks();
+    const ext2_superblock_t* disk_sb = (const void*)(g_disk0 + EXT2_SUPERBLOCK_OFFSET);
+    vblk_device_set_fault(&g_vblk0, VBLK_FAULT_WRITE_ERROR);
+    assert(vfs_mount("vblk0", "/", "ext2", 0) == -EIO);
+    assert(vfs_mount("vblk0", "/", "ext2", VFS_MNT_RDONLY) == EOK);
+    assert(vfs_remount("/", 0) == -EIO);
+    assert(vfs_mkdir("/blocked", 0755) == -EROFS);
+    vblk_device_set_fault(&g_vblk0, VBLK_FAULT_NONE);
+    assert(vfs_remount("/", 0) == EOK);
+    assert(vfs_mkdir("/retained", 0755) == EOK);
+    assert(disk_sb->s_state == EXT2_ERROR_FS);
+
+    const ext2_group_desc_t* group = (const void*)(g_disk0 + 2 * DISK_BLOCK_SIZE);
+    const size_t bitmap_offset = group->bg_inode_bitmap * DISK_BLOCK_SIZE;
+    const uint8_t initial_bits = g_disk0[bitmap_offset + 1];
+    vblk_device_set_bad_sectors(&g_vblk0, bitmap_offset / 512, 1);
+    assert(vfs_sync("/") == -EIO);
+    assert(g_disk0[bitmap_offset + 1] == initial_bits);
+    vblk_device_set_fault(&g_vblk0, VBLK_FAULT_NONE);
+    assert(vfs_sync("/") == EOK);
+    assert(g_disk0[bitmap_offset + 1] != initial_bits);
+
+    vblk_device_set_fault(&g_vblk0, VBLK_FAULT_FLUSH_ERROR);
+    assert(vfs_sync(NULL) == -EIO);
+    assert(vfs_remount("/", VFS_MNT_RDONLY) == -EIO);
+    assert(vfs_unmount("/") == -EIO);
+    assert(disk_sb->s_state == EXT2_ERROR_FS);
+    vblk_device_set_fault(&g_vblk0, VBLK_FAULT_NONE);
+    device_ops_t short_ops = *vblk_get_ops();
+    short_ops.write = short_clean_marker;
+    g_vblk0.base.ops = &short_ops;
+    assert(vfs_unmount("/") == -EIO);
+    assert(disk_sb->s_state == EXT2_ERROR_FS);
+    short_ops.write = fail_flush_on_clean_marker;
+    assert(vfs_remount("/", VFS_MNT_RDONLY) == -EIO);
+    assert(vfs_mkdir("/unsafe", 0755) == -EROFS);
+    assert(vfs_sync("/") == -EIO);
+    g_vblk0.base.ops = vblk_get_ops();
+    vblk_device_set_fault(&g_vblk0, VBLK_FAULT_NONE);
+    assert(vfs_sync("/") == EOK);
+    assert(vfs_mkdir("/still-writable", 0755) == EOK);
+    assert(vfs_remount("/", VFS_MNT_RDONLY) == EOK);
+    assert(disk_sb->s_state == EXT2_VALID_FS);
+    vblk_device_set_fault(&g_vblk0, VBLK_FAULT_WRITE_ERROR);
+    uint32_t failed = g_vblk0.ops_failed_count, flushed = g_vblk0.flush_count;
+    vfs_stat_t stat;
+    assert(vfs_stat("/retained", &stat) == EOK);
+    assert(vfs_sync("/") == EOK && vfs_unmount("/") == EOK);
+    assert(g_vblk0.ops_failed_count == failed && g_vblk0.flush_count == flushed);
+}
+
 static void test_vfs_dynamic_remount(void) {
     setup_test_disks();
 
@@ -429,6 +518,8 @@ int main(void) {
     printf("Running Zefite OS Unit Tests: VFS Mount Lifecycle & Read-Only Enforcement (Phase S08)\n");
     fflush(stdout);
     test_vfs_readonly_mount_rejection();
+    test_readonly_mount_leaves_writable_disk_untouched();
+    test_ext2_lifecycle_io_errors();
     fflush(stdout);
     test_vfs_dynamic_remount();
     fflush(stdout);

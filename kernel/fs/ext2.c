@@ -3,6 +3,10 @@
 #include "zefite/kstring.h"
 #include "zefite/errno.h"
 
+static bool ext2_read_only(const ext2_fs_t* fs) {
+    return fs->read_only || fs->active_marker_pending || (fs->dev->flags & DEV_FLAG_READONLY);
+}
+
 /* Helper to read a logical filesystem block into buffer */
 static int ext2_read_raw_block(ext2_fs_t* fs, uint32_t block_num, void* buf) {
     if (!fs || !fs->dev || !buf) {
@@ -31,6 +35,7 @@ static int ext2_write_raw_block(ext2_fs_t* fs, uint32_t block_num, const void* b
     if (!fs || !fs->dev || !buf) {
         return -EINVAL;
     }
+    if (ext2_read_only(fs)) return -EROFS;
     if (fs->sb.s_blocks_count > 0 && block_num >= fs->sb.s_blocks_count) {
         return -EIO;
     }
@@ -49,15 +54,22 @@ static int ext2_write_raw_block(ext2_fs_t* fs, uint32_t block_num, const void* b
     return EOK;
 }
 
-/* Commit superblock and group descriptors to storage */
-static int ext2_commit_metadata(ext2_fs_t* fs) {
-    if (fs->dev->flags & DEV_FLAG_READONLY) {
-        return EOK;
-    }
-
-    /* 1. Write updated superblock */
+static int ext2_write_superblock(ext2_fs_t* fs) {
     size_t written = 0;
     int err = device_write(fs->dev, EXT2_SUPERBLOCK_OFFSET, &fs->sb, sizeof(fs->sb), &written);
+    if (err != EOK) return err;
+    return written == sizeof(fs->sb) ? EOK : -EIO;
+}
+
+static int ext2_persist_superblock(ext2_fs_t* fs) {
+    int err = ext2_write_superblock(fs);
+    return err == EOK ? device_flush(fs->dev) : err;
+}
+
+/* Commit superblock and group descriptors to storage */
+static int ext2_commit_metadata(ext2_fs_t* fs) {
+    if (ext2_read_only(fs)) return -EROFS;
+    int err = ext2_write_superblock(fs);
     if (err != EOK) {
         return err;
     }
@@ -80,6 +92,10 @@ static int ext2_commit_metadata(ext2_fs_t* fs) {
 }
 
 int ext2_mount(device_t* dev, ext2_fs_t* fs) {
+    return ext2_mount_mode(dev, fs, false);
+}
+
+int ext2_mount_mode(device_t* dev, ext2_fs_t* fs, bool read_only) {
     if (!dev || !fs) {
         return -EINVAL;
     }
@@ -158,37 +174,62 @@ int ext2_mount(device_t* dev, ext2_fs_t* fs) {
     kmemcpy(fs->group_desc, block_buf, gdt_bytes);
 
     fs->is_mounted = true;
+    fs->read_only = true;
+    err = ext2_set_read_only(fs, read_only || (dev->flags & DEV_FLAG_READONLY));
+    if (err != EOK) fs->is_mounted = false;
+    return err;
+}
 
-    /* Update mount telemetry and flag active/unclean state if writable */
-    if (!(dev->flags & DEV_FLAG_READONLY)) {
-        fs->sb.s_mnt_count++;
-        fs->sb.s_state = EXT2_ERROR_FS;
-        ext2_commit_metadata(fs);
-        bcache_flush_device(fs->dev);
+int ext2_set_read_only(ext2_fs_t* fs, bool read_only) {
+    if (!fs || !fs->is_mounted) return -EINVAL;
+    if (fs->read_only == read_only) {
+        if (!read_only && (fs->dev->flags & DEV_FLAG_READONLY)) return -EROFS;
+        return fs->active_marker_pending ? ext2_sync(fs) : EOK;
     }
+    if (fs->dev->flags & DEV_FLAG_READONLY) return -EROFS;
 
+    uint16_t old_state = fs->sb.s_state;
+    uint16_t old_count = fs->sb.s_mnt_count;
+    if (read_only) {
+        /* Persist dirty blocks before publishing the clean superblock. */
+        int err = ext2_sync(fs);
+        if (err != EOK) return err;
+        fs->sb.s_state = EXT2_VALID_FS;
+    } else {
+        fs->sb.s_state = EXT2_ERROR_FS;
+        fs->sb.s_mnt_count++;
+    }
+    int err = ext2_persist_superblock(fs);
+    if (err != EOK) {
+        fs->sb.s_state = old_state;
+        fs->sb.s_mnt_count = old_count;
+        /* A short write or failed flush can leave a clean marker on the device.
+           Block further mutations until the previous active marker is durable. */
+        int restore = ext2_persist_superblock(fs);
+        fs->active_marker_pending = read_only && restore != EOK;
+        return err;
+    }
+    fs->read_only = read_only;
     return EOK;
 }
 
 int ext2_unmount(ext2_fs_t* fs) {
-    if (!fs || !fs->is_mounted) {
-        return -EINVAL;
-    }
-    if (!(fs->dev->flags & DEV_FLAG_READONLY)) {
-        fs->sb.s_state = EXT2_VALID_FS;
-        ext2_commit_metadata(fs);
-        bcache_flush_device(fs->dev);
-    }
-    fs->is_mounted = false;
-    return EOK;
+    int err = ext2_set_read_only(fs, true);
+    if (err == EOK) fs->is_mounted = false;
+    return err;
 }
 
 int ext2_sync(ext2_fs_t* fs) {
     if (!fs || !fs->is_mounted) {
         return -EINVAL;
     }
-    if (fs->dev->flags & DEV_FLAG_READONLY) {
+    if (fs->read_only) {
         return EOK;
+    }
+    if (fs->active_marker_pending) {
+        int err = ext2_persist_superblock(fs);
+        if (err != EOK) return err;
+        fs->active_marker_pending = false;
     }
     int err = ext2_commit_metadata(fs);
     if (err != EOK) {
@@ -230,7 +271,7 @@ int ext2_write_inode(ext2_fs_t* fs, uint32_t inode_num, const ext2_inode_t* inod
     if (!fs || !fs->is_mounted || !inode) {
         return -EINVAL;
     }
-    if (fs->dev->flags & DEV_FLAG_READONLY) {
+    if (ext2_read_only(fs)) {
         return -EROFS;
     }
     if (inode_num < 1 || inode_num > fs->sb.s_inodes_count) {
@@ -262,7 +303,7 @@ int ext2_alloc_block(ext2_fs_t* fs, uint32_t* out_block) {
     if (!fs || !fs->is_mounted || !out_block) {
         return -EINVAL;
     }
-    if (fs->dev->flags & DEV_FLAG_READONLY) {
+    if (ext2_read_only(fs)) {
         return -EROFS;
     }
 
@@ -318,6 +359,7 @@ int ext2_free_block(ext2_fs_t* fs, uint32_t block) {
     if (!fs || !fs->is_mounted || block < fs->sb.s_first_data_block) {
         return -EINVAL;
     }
+    if (ext2_read_only(fs)) return -EROFS;
 
     uint32_t rel = block - fs->sb.s_first_data_block;
     uint32_t bg = rel / fs->sb.s_blocks_per_group;
@@ -349,7 +391,7 @@ int ext2_alloc_inode(ext2_fs_t* fs, bool is_dir, uint32_t* out_inode_num) {
     if (!fs || !fs->is_mounted || !out_inode_num) {
         return -EINVAL;
     }
-    if (fs->dev->flags & DEV_FLAG_READONLY) {
+    if (ext2_read_only(fs)) {
         return -EROFS;
     }
 
@@ -412,6 +454,7 @@ int ext2_free_inode(ext2_fs_t* fs, uint32_t inode_num) {
     if (!fs || !fs->is_mounted || inode_num < 1 || inode_num > fs->sb.s_inodes_count) {
         return -EINVAL;
     }
+    if (ext2_read_only(fs)) return -EROFS;
 
     uint32_t bg = (inode_num - 1) / fs->sb.s_inodes_per_group;
     uint32_t bit = (inode_num - 1) % fs->sb.s_inodes_per_group;
@@ -570,7 +613,7 @@ int ext2_write_file(ext2_fs_t* fs, uint32_t inode_num, uint64_t offset, const vo
     if (!fs || !fs->is_mounted || !buf || !bytes_written) {
         return -EINVAL;
     }
-    if (fs->dev->flags & DEV_FLAG_READONLY) {
+    if (ext2_read_only(fs)) {
         return -EROFS;
     }
 
@@ -742,7 +785,7 @@ int ext2_add_dir_entry(ext2_fs_t* fs, uint32_t parent_ino, const char* name, uin
     if (!fs || !fs->is_mounted || !name) {
         return -EINVAL;
     }
-    if (fs->dev->flags & DEV_FLAG_READONLY) {
+    if (ext2_read_only(fs)) {
         return -EROFS;
     }
     ext2_inode_t parent_inode;
@@ -869,7 +912,7 @@ int ext2_create(ext2_fs_t* fs, const char* path, uint16_t mode, uint32_t* out_in
     if (!fs || !fs->is_mounted || !path || !out_inode_num) {
         return -EINVAL;
     }
-    if (fs->dev->flags & DEV_FLAG_READONLY) {
+    if (ext2_read_only(fs)) {
         return -EROFS;
     }
     if (path[0] != '/') {
@@ -932,7 +975,7 @@ int ext2_mkdir(ext2_fs_t* fs, const char* path, uint16_t mode) {
     if (!fs || !fs->is_mounted || !path) {
         return -EINVAL;
     }
-    if (fs->dev->flags & DEV_FLAG_READONLY) {
+    if (ext2_read_only(fs)) {
         return -EROFS;
     }
     if (path[0] != '/') {
@@ -961,7 +1004,7 @@ int ext2_mkdir_entry(ext2_fs_t* fs, uint32_t parent_ino, const char* name, uint1
     if (!fs || !fs->is_mounted || !name) {
         return -EINVAL;
     }
-    if (fs->dev->flags & DEV_FLAG_READONLY) {
+    if (ext2_read_only(fs)) {
         return -EROFS;
     }
 

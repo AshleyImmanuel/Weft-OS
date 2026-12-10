@@ -1,6 +1,5 @@
 #include "zefite/vfs.h"
 #include "zefite/fs/ext2.h"
-#include "zefite/bcache.h"
 #include "zefite/kstring.h"
 #include "zefite/sync.h"
 
@@ -19,12 +18,14 @@ static const vfs_node_ops_t g_ext2_vnode_ops;
 static int ext2_vfs_mount(device_t* dev, const char* mount_point, uint32_t flags, vfs_mount_t* out_mount);
 static int ext2_vfs_unmount(vfs_mount_t* mount);
 static int ext2_vfs_sync(vfs_mount_t* mount);
+static int ext2_vfs_remount(vfs_mount_t* mount, uint32_t flags);
 
 static vfs_fs_driver_t g_builtin_ext2_driver = {
     .name = "ext2",
     .mount = ext2_vfs_mount,
     .unmount = ext2_vfs_unmount,
-    .sync = ext2_vfs_sync
+    .sync = ext2_vfs_sync,
+    .remount = ext2_vfs_remount
 };
 
 vfs_node_t* vfs_node_alloc(void) {
@@ -220,32 +221,34 @@ int vfs_remount(const char* mount_point, uint32_t new_flags) {
         return -EROFS;
     }
 
-    /* If transitioning from Read-Write to Read-Only, flush dirty filesystem blocks */
-    if ((new_flags & VFS_MNT_RDONLY) && !(target->flags & VFS_MNT_RDONLY)) {
-        if (target->driver && target->driver->sync) {
-            target->driver->sync(target);
-        }
+    int err = EOK;
+    if (target->driver->remount) {
+        err = target->driver->remount(target, new_flags);
+    } else if ((new_flags & VFS_MNT_RDONLY) && !(target->flags & VFS_MNT_RDONLY) &&
+               target->driver->sync) {
+        err = target->driver->sync(target);
     }
-
-    target->flags = new_flags;
+    if (err == EOK) target->flags = new_flags;
     spinlock_release(&g_vfs_lock);
-    return EOK;
+    return err;
 }
 
 int vfs_sync(const char* mount_point) {
+    int first_error = EOK;
     spinlock_acquire(&g_vfs_lock);
     for (size_t i = 0; i < VFS_MAX_MOUNTS; i++) {
         if (g_mounts[i].root_node != NULL) {
             if (mount_point == NULL || kstrcmp(g_mounts[i].mount_path, mount_point) == 0) {
                 vfs_mount_t* mnt = &g_mounts[i];
                 if (mnt->driver && mnt->driver->sync) {
-                    mnt->driver->sync(mnt);
+                    int err = mnt->driver->sync(mnt);
+                    if (first_error == EOK) first_error = err;
                 }
             }
         }
     }
     spinlock_release(&g_vfs_lock);
-    return EOK;
+    return first_error;
 }
 
 int vfs_mount(const char* dev_name, const char* mount_point, const char* fs_type, uint32_t flags) {
@@ -416,7 +419,8 @@ int vfs_unmount(const char* mount_point) {
 
     /* Flush and sync before unmount */
     if (target->driver && target->driver->sync) {
-        target->driver->sync(target);
+        int sync_err = target->driver->sync(target);
+        if (sync_err != EOK) return sync_err;
     }
 
     /* Unmount through driver */
@@ -893,7 +897,6 @@ static const vfs_node_ops_t g_ext2_vnode_ops = {
 
 static int ext2_vfs_mount(device_t* dev, const char* mount_point, uint32_t flags, vfs_mount_t* out_mount) {
     (void)mount_point;
-    (void)flags;
 
     /* Allocate fs context slot */
     int slot = -1;
@@ -908,18 +911,14 @@ static int ext2_vfs_mount(device_t* dev, const char* mount_point, uint32_t flags
     }
 
     ext2_fs_t* fs = &g_ext2_mount_pool[slot];
-    int err = ext2_mount(dev, fs);
+    vfs_node_t* root = vfs_node_alloc();
+    if (!root) return -ENOMEM;
+    int err = ext2_mount_mode(dev, fs, (flags & VFS_MNT_RDONLY) != 0);
     if (err != EOK) {
+        vfs_node_release(root);
         return err;
     }
     g_ext2_mount_used[slot] = true;
-
-    vfs_node_t* root = vfs_node_alloc();
-    if (!root) {
-        ext2_unmount(fs);
-        g_ext2_mount_used[slot] = false;
-        return -ENOMEM;
-    }
 
     kstrlcpy(root->name, "/", VFS_NAME_MAX);
     root->type = VFS_NODE_DIR;
@@ -939,7 +938,8 @@ static int ext2_vfs_unmount(vfs_mount_t* mount) {
         return -EINVAL;
     }
     ext2_fs_t* fs = (ext2_fs_t*)mount->fs_data;
-    ext2_unmount(fs);
+    int err = ext2_unmount(fs);
+    if (err != EOK) return err;
 
     for (size_t i = 0; i < VFS_MAX_MOUNTS; i++) {
         if (&g_ext2_mount_pool[i] == fs) {
@@ -954,10 +954,9 @@ static int ext2_vfs_sync(vfs_mount_t* mount) {
     if (!mount || !mount->fs_data) {
         return -EINVAL;
     }
-    ext2_fs_t* fs = (ext2_fs_t*)mount->fs_data;
-    int err = ext2_sync(fs);
-    if (err == EOK && mount->dev) {
-        bcache_flush_device(mount->dev);
-    }
-    return err;
+    return ext2_sync(mount->fs_data);
+}
+
+static int ext2_vfs_remount(vfs_mount_t* mount, uint32_t flags) {
+    return ext2_set_read_only(mount->fs_data, (flags & VFS_MNT_RDONLY) != 0);
 }

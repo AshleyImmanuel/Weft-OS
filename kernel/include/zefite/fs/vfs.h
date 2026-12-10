@@ -89,6 +89,7 @@ typedef struct vfs_fs_driver {
     int (*mount)(device_t* dev, const char* mount_point, uint32_t flags, struct vfs_mount* out_mount);
     int (*unmount)(struct vfs_mount* mount);
     int (*sync)(struct vfs_mount* mount);
+    int (*remount)(struct vfs_mount* mount, uint32_t flags);
 } vfs_fs_driver_t;
 
 /* Mount Point Record */

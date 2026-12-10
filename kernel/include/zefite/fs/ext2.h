@@ -143,10 +143,14 @@ typedef struct ext2_fs {
     uint32_t inodes_per_block;
     uint32_t sectors_per_block;
     bool is_mounted;
+    bool read_only;
+    bool active_marker_pending;
 } ext2_fs_t;
 
 /* ext2 Lifecycle and Read Operations */
 int ext2_mount(device_t* dev, ext2_fs_t* fs);
+int ext2_mount_mode(device_t* dev, ext2_fs_t* fs, bool read_only);
+int ext2_set_read_only(ext2_fs_t* fs, bool read_only);
 int ext2_unmount(ext2_fs_t* fs);
 int ext2_sync(ext2_fs_t* fs);
 int ext2_read_inode(ext2_fs_t* fs, uint32_t inode_num, ext2_inode_t* out_inode);

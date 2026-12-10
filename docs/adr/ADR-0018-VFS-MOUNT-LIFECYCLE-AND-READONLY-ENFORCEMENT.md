@@ -49,6 +49,8 @@ int vfs_remount(const char* mount_point, uint32_t new_flags);
 - If transitioning from Read-Write to Read-Only (`VFS_MNT_RDONLY`), triggers filesystem synchronization (`fs_ops->sync`) to flush all dirty blocks and metadata before locking the mount as read-only.
 - Updates `mount->flags`.
 
+The ext2 driver keeps the effective read-only mode in its mounted instance. A read-only mount, sync or unmount leaves the device untouched. Before enabling writes, ext2 persists the active superblock marker. Before switching back to read-only it writes and flushes pending metadata and data, then persists the clean marker. The VFS publishes the new mode only after both the filesystem and device accept the transition. A failed unmount keeps the mount available for retry. If the device cannot confirm restoration of the active marker, ext2 rejects further mutations until a successful sync restores it.
+
 ### 4. Hierarchical Mount Hierarchy and Path Traversal
 - Path resolution matches the longest mount prefix in the mount table.
 - Sub-mounts can be mounted on any existing empty directory vnode (`covered_node`).

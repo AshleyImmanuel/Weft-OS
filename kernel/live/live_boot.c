@@ -238,7 +238,7 @@ int live_usb_image_create(const live_usb_config_t *cfg, uint8_t *disk_buf,
 
 static int verify_ext2_root_dev(device_t *root_dev, const live_usb_manifest_t *man) {
     ext2_fs_t fs;
-    int err = ext2_mount(root_dev, &fs);
+    int err = ext2_mount_mode(root_dev, &fs, true);
     if (err != EOK) {
         return err;
     }

@@ -324,6 +324,7 @@ For a source finding, reproduce the review by checking out the revision above an
 - Proposed action: Carry effective read-only policy into the filesystem, gate every metadata path, and propagate writeback failures before releasing mount state.
 - Regression check: Count writes on writable disposable backing through a read-only mount/unmount. Inject failed commits and retain dirty state.
 - Result and limits: FAIL. The host observation using a writable RAM-backed virtual block device found changed backing bytes at both VFS_MNT_RDONLY mount and unmount. Commit/flush failure branches were source-reviewed only.
+- Follow-up on the development branch resolved the observed mount-lifecycle defect. The same probe reports zero changes at mount and unmount. Fault injection also covers cache writeback, device flush, short clean-marker writes, and retry. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_FS01.md)
 
 ## FS02 · Confirmed defect · Critical
 
