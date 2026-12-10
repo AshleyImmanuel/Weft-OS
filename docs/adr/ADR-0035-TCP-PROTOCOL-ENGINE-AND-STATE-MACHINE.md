@@ -114,6 +114,8 @@ Sequence numbers wrap at $2^{32}$. Comparisons must use signed difference arithm
 - Default MSS: `TCP_DEFAULT_MSS = 1460` bytes (Ethernet MTU 1500 - 20 IP - 20 TCP).
 - Default Receive Window: `TCP_DEFAULT_WINDOW = 8192` bytes.
 
+The advertised receive window follows the unused capacity in the receive ring. A cumulative ACK advances for contiguous bytes retained by the receiver and for an in-order FIN within the window. Duplicate bytes are skipped and a gap elicits the current ACK. Application reads reopen ring capacity. When the window was zero, the receiver immediately sends an updated ACK. [Design source](../research/TCP_RECEIVE_WINDOW.md)
+
 ---
 
 ## 4. Consequences and Invariants

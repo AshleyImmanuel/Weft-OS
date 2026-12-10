@@ -14,7 +14,7 @@
 #define TCP_DEFAULT_MSS             1460U  /* Ethernet MTU 1500 - 20 IP - 20 TCP */
 #define TCP_MAX_SOCKETS             32
 #define TCP_RX_BUFFER_SIZE          8192
-#define TCP_DEFAULT_WINDOW          8192
+#define TCP_DEFAULT_WINDOW          TCP_RX_BUFFER_SIZE
 #define TCP_EPHEMERAL_PORT_MIN      49152U
 #define TCP_EPHEMERAL_PORT_MAX      65535U
 

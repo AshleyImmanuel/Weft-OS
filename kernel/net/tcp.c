@@ -403,6 +403,22 @@ int tcp_socket_send(tcp_socket_t* sock, const void* data, size_t len) {
                                 rcv_wnd, data, len);
 }
 
+static bool tcp_receives_stream(tcp_state_t state) {
+    return state == TCP_STATE_ESTABLISHED || state == TCP_STATE_FIN_WAIT_1 ||
+           state == TCP_STATE_FIN_WAIT_2;
+}
+
+/* Snapshot the ACK while locked; the network driver runs after unlocking. */
+static void tcp_ack_and_unlock(tcp_socket_t* sock) {
+    uint32_t local_ip = sock->local_ip, remote_ip = sock->remote_ip;
+    uint16_t local_port = sock->local_port, remote_port = sock->remote_port;
+    uint32_t seq = sock->snd_nxt, ack = sock->rcv_nxt;
+    uint16_t window = (uint16_t)sock->rcv_wnd;
+    spinlock_release(&sock->lock);
+    tcp_send_segment_raw(local_ip, remote_ip, local_port, remote_port,
+                         seq, ack, TCP_FLAG_ACK, window, NULL, 0);
+}
+
 int tcp_socket_recv(tcp_socket_t* sock, void* buf, size_t max_len, size_t* out_len) {
     if (!sock || !sock->active || !buf || max_len == 0) {
         return -EINVAL;
@@ -427,12 +443,15 @@ int tcp_socket_recv(tcp_socket_t* sock, void* buf, size_t max_len, size_t* out_l
         sock->rx_tail = (sock->rx_tail + 1) % TCP_RX_BUFFER_SIZE;
     }
 
+    bool reopen = sock->rcv_wnd == 0 && tcp_receives_stream(sock->state);
     sock->rx_count -= to_read;
+    sock->rcv_wnd += (uint32_t)to_read;
     if (out_len) {
         *out_len = to_read;
     }
 
-    spinlock_release(&sock->lock);
+    if (reopen) tcp_ack_and_unlock(sock);
+    else spinlock_release(&sock->lock);
     return EOK;
 }
 
@@ -515,7 +534,7 @@ int tcp_process_segment(tcp_socket_t* sock,
                         const tcp_header_t* hdr,
                         const void* payload,
                         size_t payload_len) {
-    if (!sock || !hdr) {
+    if (!sock || !hdr || (payload_len && !payload) || payload_len > UINT16_MAX) {
         return -EINVAL;
     }
 
@@ -655,74 +674,38 @@ int tcp_process_segment(tcp_socket_t* sock,
             sock->snd_wnd = window;
         }
 
-        /* Stream payload reception */
-        if (payload_len > 0 && (sock->state == TCP_STATE_ESTABLISHED || sock->state == TCP_STATE_FIN_WAIT_1 || sock->state == TCP_STATE_FIN_WAIT_2)) {
-            if (seq == sock->rcv_nxt) {
-                const uint8_t* p = (const uint8_t*)payload;
-                size_t space = TCP_RX_BUFFER_SIZE - sock->rx_count;
-                size_t copy_bytes = (payload_len < space) ? payload_len : space;
-
-                for (size_t i = 0; i < copy_bytes; i++) {
-                    sock->rx_buf[sock->rx_head] = p[i];
+        size_t accepted = 0;
+        const uint8_t* fresh = NULL;
+        bool receive_open = tcp_receives_stream(sock->state);
+        if (receive_open && payload_len && TCP_SEQ_LEQ(seq, sock->rcv_nxt)) {
+            uint32_t prefix = sock->rcv_nxt - seq;
+            if (prefix < payload_len) {
+                fresh = (const uint8_t*)payload + prefix;
+                accepted = payload_len - prefix;
+                if (accepted > sock->rcv_wnd) accepted = sock->rcv_wnd;
+                for (size_t i = 0; i < accepted; i++) {
+                    sock->rx_buf[sock->rx_head] = fresh[i];
                     sock->rx_head = (sock->rx_head + 1) % TCP_RX_BUFFER_SIZE;
                 }
-                sock->rx_count += copy_bytes;
-                sock->rx_bytes += copy_bytes;
-                sock->rcv_nxt += (uint32_t)payload_len;
-
-                /* Trigger stream delivery callback if registered */
-                if (sock->rx_callback && copy_bytes > 0) {
-                    tcp_data_callback_fn cb = sock->rx_callback;
-                    void* cb_arg = sock->callback_arg;
-                    spinlock_release(&sock->lock);
-                    cb(sock, p, copy_bytes, cb_arg);
-                    spinlock_acquire(&sock->lock);
-                }
-
-                /* Acknowledge received payload octets */
-                uint32_t my_ip = sock->local_ip;
-                uint16_t my_port = sock->local_port;
-                uint32_t my_seq = sock->snd_nxt;
-                uint32_t my_ack = sock->rcv_nxt;
-                uint16_t my_wnd = (uint16_t)sock->rcv_wnd;
-                spinlock_release(&sock->lock);
-
-                tcp_send_segment_raw(my_ip, src_ip, my_port, src_port,
-                                     my_seq, my_ack, TCP_FLAG_ACK,
-                                     my_wnd, NULL, 0);
-                return EOK;
+                sock->rx_count += accepted;
+                sock->rx_bytes += accepted;
+                sock->rcv_nxt += (uint32_t)accepted;
+                sock->rcv_wnd -= (uint32_t)accepted;
             }
         }
 
-        /* FIN processing */
-        if (flags & TCP_FLAG_FIN) {
-            sock->rcv_nxt += 1;
-
-            uint32_t my_ip = sock->local_ip;
-            uint16_t my_port = sock->local_port;
-            uint32_t my_seq = sock->snd_nxt;
-            uint32_t my_ack = sock->rcv_nxt;
-            uint16_t my_wnd = (uint16_t)sock->rcv_wnd;
-
+        /* FIN occupies the sequence position immediately after the payload. */
+        if (receive_open && (flags & TCP_FLAG_FIN) && sock->rcv_wnd &&
+            seq + (uint32_t)payload_len == sock->rcv_nxt) {
+            sock->rcv_nxt++;
             if (sock->state == TCP_STATE_ESTABLISHED) {
                 sock->state = TCP_STATE_CLOSE_WAIT;
-            } else if (sock->state == TCP_STATE_FIN_WAIT_1) {
-                if (flags & TCP_FLAG_ACK && ack == sock->snd_nxt) {
-                    sock->state = TCP_STATE_TIME_WAIT;
-                } else {
-                    sock->state = TCP_STATE_CLOSING;
-                }
-            } else if (sock->state == TCP_STATE_FIN_WAIT_2) {
+            } else if (sock->state == TCP_STATE_FIN_WAIT_1 &&
+                       (!(flags & TCP_FLAG_ACK) || ack != sock->snd_nxt)) {
+                sock->state = TCP_STATE_CLOSING;
+            } else {
                 sock->state = TCP_STATE_TIME_WAIT;
             }
-
-            spinlock_release(&sock->lock);
-
-            /* Acknowledge peer FIN */
-            tcp_send_segment_raw(my_ip, src_ip, my_port, src_port,
-                                 my_seq, my_ack, TCP_FLAG_ACK,
-                                 my_wnd, NULL, 0);
-            return EOK;
         }
 
         /* Check for ACK in closing states */
@@ -742,6 +725,13 @@ int tcp_process_segment(tcp_socket_t* sock,
                 g_tcp_stats.conn_closed++;
                 spinlock_release(&g_tcp_lock);
             }
+        }
+        if ((payload_len || (flags & TCP_FLAG_FIN)) && sock->active) {
+            tcp_data_callback_fn cb = sock->rx_callback;
+            void* arg = sock->callback_arg;
+            tcp_ack_and_unlock(sock);
+            if (accepted && cb) cb(sock, fresh, accepted, arg);
+            return EOK;
         }
     }
 

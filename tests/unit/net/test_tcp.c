@@ -343,6 +343,96 @@ static void test_tcp_data_exchange_and_stream_buffering(void) {
     printf("[PASS] test_tcp_data_exchange_and_stream_buffering\n");
 }
 
+static void expect_receive_ack(net_device_t* dev, uint32_t next, uint16_t window) {
+    uint8_t frame[NET_PKT_BUFFER_SIZE];
+    size_t length;
+    const void* layer;
+    eth_header_t eth;
+    ipv4_header_t ip;
+    tcp_header_t tcp;
+    TEST_ASSERT(dev->net_ops->receive(dev, frame, sizeof(frame), &length) == EOK);
+    TEST_ASSERT(eth_parse_header(frame, length, &eth, &layer, &length) == EOK);
+    TEST_ASSERT(ipv4_parse_header(layer, length, &ip, &layer, &length) == EOK);
+    TEST_ASSERT(tcp_parse_segment(layer, length, &tcp, NULL, &length) == EOK);
+    TEST_ASSERT(length == 0 && tcp.flags == TCP_FLAG_ACK);
+    TEST_ASSERT(tcp.ack_num == next && tcp.window_size == window);
+}
+
+typedef struct {
+    char data[4];
+    size_t length;
+} delivered_stream_t;
+
+static int collect_delivery(tcp_socket_t* sock, const void* data, size_t len, void* arg) {
+    (void)sock;
+    delivered_stream_t* stream = arg;
+    TEST_ASSERT(len > 0 && len <= sizeof(stream->data) - stream->length);
+    memcpy(stream->data + stream->length, data, len);
+    stream->length += len;
+    return EOK;
+}
+
+static void test_receive_window_and_retry(void) {
+    device_subsystem_init();
+    eth_registry_init(eth_get_default_registry());
+    net_device_t lo;
+    TEST_ASSERT(loopback_init(&lo) == EOK);
+    ipv4_init();
+    tcp_init();
+
+    tcp_socket_t* receiver;
+    TEST_ASSERT(tcp_socket_create(&receiver) == EOK);
+    receiver->state = TCP_STATE_ESTABLISHED;
+    receiver->local_ip = receiver->remote_ip = net_ipv4(127, 0, 0, 1);
+    receiver->local_port = 8000;
+    receiver->remote_port = 40000;
+    receiver->rcv_nxt = UINT32_MAX - (TCP_RX_BUFFER_SIZE - 2);
+    tcp_header_t segment = { .flags = TCP_FLAG_ACK, .src_port = receiver->remote_port };
+    uint8_t data[1024];
+    memset(data, 'x', sizeof(data));
+    size_t remaining = TCP_RX_BUFFER_SIZE - 2;
+    while (remaining) {
+        size_t len = remaining < sizeof(data) ? remaining : sizeof(data);
+        segment.seq_num = receiver->rcv_nxt;
+        TEST_ASSERT(tcp_process_segment(receiver, receiver->remote_ip, &segment, data, len) == EOK);
+        remaining -= len;
+        expect_receive_ack(&lo, segment.seq_num + (uint32_t)len, (uint16_t)(remaining + 2));
+    }
+
+    delivered_stream_t stream = {0};
+    TEST_ASSERT(tcp_socket_set_callback(receiver, collect_delivery, &stream) == EOK);
+    segment.seq_num = UINT32_MAX;
+    segment.flags |= TCP_FLAG_FIN;
+    TEST_ASSERT(tcp_process_segment(receiver, receiver->remote_ip, &segment, "abcd", 4) == EOK);
+    expect_receive_ack(&lo, 1, 0);
+    TEST_ASSERT(receiver->state == TCP_STATE_ESTABLISHED);
+    TEST_ASSERT(tcp_process_segment(receiver, receiver->remote_ip, &segment, "abcd", 4) == EOK);
+    expect_receive_ack(&lo, 1, 0);
+
+    uint8_t drained[TCP_RX_BUFFER_SIZE];
+    size_t n;
+    TEST_ASSERT(tcp_socket_recv(receiver, drained, sizeof(drained), &n) == EOK && n == sizeof(drained));
+    for (size_t i = 0; i < n - 2; i++) TEST_ASSERT(drained[i] == 'x');
+    TEST_ASSERT(memcmp(drained + n - 2, "ab", 2) == 0);
+    expect_receive_ack(&lo, 1, TCP_RX_BUFFER_SIZE);
+
+    tcp_header_t future = segment;
+    future.seq_num = 3;
+    TEST_ASSERT(tcp_process_segment(receiver, receiver->remote_ip, &future, NULL, 0) == EOK);
+    expect_receive_ack(&lo, 1, TCP_RX_BUFFER_SIZE);
+    TEST_ASSERT(receiver->state == TCP_STATE_ESTABLISHED);
+    TEST_ASSERT(tcp_process_segment(receiver, receiver->remote_ip, &segment, "abcd", 4) == EOK);
+    expect_receive_ack(&lo, 4, TCP_RX_BUFFER_SIZE - 2);
+    TEST_ASSERT(receiver->state == TCP_STATE_CLOSE_WAIT);
+    TEST_ASSERT(tcp_process_segment(receiver, receiver->remote_ip, &segment, "abcd", 4) == EOK);
+    expect_receive_ack(&lo, 4, TCP_RX_BUFFER_SIZE - 2);
+    TEST_ASSERT(receiver->rx_bytes == TCP_RX_BUFFER_SIZE + 2);
+    TEST_ASSERT(stream.length == 4 && memcmp(stream.data, "abcd", 4) == 0);
+    TEST_ASSERT(tcp_socket_recv(receiver, drained, sizeof(drained), &n) == EOK && n == 2);
+    TEST_ASSERT(memcmp(drained, "cd", 2) == 0);
+    TEST_ASSERT(tcp_socket_recv(receiver, drained, sizeof(drained), &n) == EOK && n == 0);
+}
+
 /* 7. Connection Teardown (FIN/ACK Handshake) */
 static void test_tcp_connection_teardown(void) {
     device_subsystem_init();
@@ -507,6 +597,7 @@ int main(void) {
     test_tcp_socket_lifecycle_and_binding();
     test_tcp_three_way_handshake();
     test_tcp_data_exchange_and_stream_buffering();
+    test_receive_window_and_retry();
     test_tcp_connection_teardown();
     test_tcp_reset_generation_and_processing();
     test_tcp_bad_checksum_and_malformed_drops();
