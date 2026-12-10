@@ -1,0 +1,601 @@
+# Published-main audit findings
+
+Scope: `a92b987b353db6fc8e9c8b90f7a4bbc8b4d0b27e`. IDs refer to grouped engineering findings. The numbered references are questions from the owner, and one finding can inform several questions. A classification applies to the observed behavior, not to every possible consequence listed in a question.
+
+## How to read the records
+
+For a source finding, reproduce the review by checking out the revision above and following the functions and lines in the order described. The expected contract and consequence, proposed correction, regression check and result are given for each record. **Implemented solution for every open record: none in Phase A.** A proposed check is not a passing test. Unless an individual result says otherwise, runtime reachability, concurrency and hardware effects remain unverified. See the [phase report](../docs/phase-reports/PHASE_REPORT_AUDIT_A.md) for executable commands and measurements and the [coverage register](COVERAGE.tsv) for the 380 individual questions.
+
+## VM01 · Confirmed defect · Critical
+
+- Owner items: 1-8,29-33,42,292. Status: OPEN.
+- Source: kernel/mm/vmm.c:315,322,328,348,375; kernel/include/zefite/mm/vmm.h:37,81; kernel/mm/aspace.c:26,85; kernel/kernel_main.c:131.
+- Functions or target: vmm_init, vmm_phys_to_virt, vmm_create_user_pml4, vmm_switch_pml4, aspace_init_subsystem.
+- Execution path, root cause and observed behavior: vmm_init publishes a root before mapping succeeds. It builds a 16 MiB low identity range, while the physical-address helper returns a high alias for later frames. Only vmm_switch_pml4 loads CR3. aspace_init_subsystem accepts the published root and a user root copies only the upper half.
+- Expected behavior and consequence: All live code, stacks, metadata and MMIO used after a switch must be mapped. Boot code and hardware must agree on the active root. A failed construction can be mistaken for a usable root.
+- Proposed action: Specify handoff mappings and ownership in the Phase B ADR. Construct privately, validate transition mappings, activate, then publish. Propagate failure to boot.
+- Regression check: Compare hardware CR3 to the advertised root and verify continued execution through a supported context switch. Exercise allocation failure before publication.
+- Result and limits: FAIL. Production QEMU reported kernel PML4 0x3000 and hardware CR3 0x0f801000 in both samples. User-root switching and allocation failure were source-reviewed only.
+
+## VM02 · Confirmed defect · High
+
+- Owner items: 9-11. Status: OPEN.
+- Source: kernel/mm/vmm.c:125,249,269,426,442.
+- Functions or target: vmm_virt_to_phys, vmm_unmap_page_unlocked, vmm_set_permissions, vmm_destroy_user_pml4.
+- Execution path, root cause and observed behavior: vmm_virt_to_phys recognizes a 2 MiB leaf. Other walks, including vmm_set_permissions, descend as if every directory were a table. The destruction branches release one base frame for a huge leaf.
+- Expected behavior and consequence: Walkers must agree on leaf size and ownership. With large leaves these operations can touch unrelated data or leak frames. The normal mapper builds 4 KiB leaves.
+- Proposed action: Share a level-aware walk and reject unsupported operations before mutation. Specify the allocation ownership of any supported huge mapping.
+- Regression check: Use synthetic page tables with each supported leaf size and assert permissions, translation and frame accounting.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## VM03 · Confirmed defect · Medium
+
+- Owner items: 12-13. Status: OPEN.
+- Source: kernel/mm/vmm.c:36,44,73,78,186.
+- Functions or target: get_or_create_table, vmm_map_page_unlocked, vmm_map_range.
+- Execution path, root cause and observed behavior: get_or_create_table links each successful allocation immediately. vmm_map_page_unlocked returns on subsequent allocation failure. Range rollback visits earlier mapped leaves and misses intermediate tables of the failing page.
+- Expected behavior and consequence: A failed mapping should restore its starting page-table state. Repeated allocation failures can consume table frames.
+- Proposed action: Track newly linked tables for the operation and release empty tables on unwind.
+- Regression check: Fail each intermediate allocation separately and compare the root and free-frame count before and after.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## VM04 · Potential defect · High
+
+- Owner items: 14-16. Status: OPEN.
+- Source: kernel/mm/vmm.c:177,181,184,201,205; kernel/include/zefite/mm/vmm.h:21.
+- Functions or target: vmm_map_range, vmm_unmap_range, vmm_map_page_unlocked.
+- Execution path, root cause and observed behavior: Range operations round lengths by addition and form per-page addresses without first validating the entire interval. PTE construction masks address bits instead of checking the CPU's supported physical width.
+- Expected behavior and consequence: An unrepresentable range must fail before any mapping changes. Reachability depends on the caller and CPU.
+- Proposed action: Validate rounded page counts, both half-open ranges and detected physical-address width before mutation.
+- Regression check: Boundary tests on the mapping contract should check rejection and unchanged page tables.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## VM05 · Confirmed defect · High
+
+- Owner items: 17-18,34-35. Status: OPEN.
+- Source: kernel/mm/vmm.c:201,211,219; kernel/mm/aspace.c:169,174,179,180.
+- Functions or target: vmm_unmap_range, aspace_unmap.
+- Execution path, root cause and observed behavior: aspace_unmap frees frames before removing translations. vmm_unmap_range discards individual results. The caller decrements mapped_pages using the requested range even if some pages were absent.
+- Expected behavior and consequence: Mapping removal and accounting must refer to mappings actually removed. A hole can conceal failure or reduce unrelated accounting.
+- Proposed action: Define the range contract, invalidate before frame reuse, and count successful removals under one ownership rule.
+- Regression check: Unmap resident, mixed and missing ranges and compare page-table state, ownership and mapped_pages.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## VM06 · Confirmed defect · Medium
+
+- Owner items: 36. Status: OPEN.
+- Source: kernel/mm/aspace.c:268,289,291,294.
+- Functions or target: aspace_set_permissions.
+- Execution path, root cause and observed behavior: aspace_set_permissions changes each page before checking the next. A later lookup failure leaves an already-modified prefix.
+- Expected behavior and consequence: Failure must preserve the documented protection contract. The caller cannot tell which earlier pages changed.
+- Proposed action: Preflight the whole range under the same exclusion or record old flags for rollback.
+- Regression check: A range with a missing final page should preserve the initial permissions on failure.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## VM07 · Confirmed defect · Medium
+
+- Owner items: 27. Status: OPEN.
+- Source: kernel/mm/vmm.c:328; kernel/mm/mmap.c:37.
+- Functions or target: vmm_init.
+- Execution path, root cause and observed behavior: vmm_init requests a present, writable identity mapping starting at VA zero, although the allocator reserves physical page zero.
+- Expected behavior and consequence: The constructed kernel root should guard null access. Runtime behavior under firmware CR3 is a separate question.
+- Proposed action: Exclude VA zero from the kernel root and document any early boot exception.
+- Regression check: Inspect the constructed PTE present bit directly. A zero translation result alone is ambiguous.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## PM01 · Confirmed defect · High
+
+- Owner items: 43-47,57. Status: OPEN.
+- Source: kernel/mm/pmm.c:27,57,122,229,240.
+- Functions or target: pmm_init_from_mmap, pmm_free_frame, pmm_free_frames, mark_frame_free_unlocked.
+- Execution path, root cause and observed behavior: pmm_init marks all frames used and selectively frees usable frames. pmm_free_frame clears the same bit for any in-range nonzero used frame. pmm_free_frames checks individual resulting indices but does not validate the complete range before mutation.
+- Expected behavior and consequence: Only live, allocator-owned frames may return to the pool. A reservation can be lost and partial releases can change accounting. Repeated free of an already clear bit does not decrement twice.
+- Proposed action: Represent eligibility separately from allocation, validate complete ranges first and define invalid-free reporting.
+- Regression check: Test reserved, allocated, already-free and partially invalid ranges. Compare allocator counts and reservation state.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## PM02 · False positive · Low
+
+- Owner items: 48. Status: CLOSED for this narrow claim. No correction required.
+- Source: kernel/mm/mmap.c:16,19,20,87; kernel/mm/pmm.c:83,110; tests/unit/mm/test_mmap.c:137.
+- Functions or target: emit_region, mmap_parse, pmm_init_from_mmap.
+- Execution path, root cause and observed behavior: mmap_parse emits usable spans rounded inward before pmm_init_from_mmap computes frame indices. Alignment is enforced at the producer of the production boot map.
+- Expected behavior and consequence: Only complete usable frames enter the free pool on this path.
+- Proposed action: Retain the producer contract.
+- Regression check: Existing page-alignment and overlapping-region host tests.
+- Result and limits: PASS for the host memory-map tests, including page alignment and overlap. This disposition is limited to normalized boot-map input.
+
+## PM03 · Performance concern · Medium
+
+- Owner items: 52-55. Status: OPEN.
+- Source: kernel/mm/pmm.c:88,153,189,199,225.
+- Functions or target: pmm_init_from_mmap, pmm_alloc_frame, pmm_alloc_frames.
+- Execution path, root cause and observed behavior: The bitmap spans the highest usable address. Contiguous allocation starts scanning at frame one with interrupts masked. Single-frame allocation already uses a search hint.
+- Expected behavior and consequence: Sparse maps and fragmented contiguous requests can increase memory and latency. No measured regression or replacement algorithm is established.
+- Proposed action: Measure bitmap bytes and worst interrupt-disabled time on representative maps before changing the allocator.
+- Regression check: Compare contiguous and single-frame requests on dense, sparse and fragmented maps.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## HP01 · Confirmed defect · High
+
+- Owner items: 59-61,65-68. Status: OPEN.
+- Source: kernel/mm/heap.c:40,51,78,89,128,137,151,227,261.
+- Functions or target: kmalloc_expand, heap_coalesce_block_unlocked, ptr_to_valid_block, kfree, krealloc.
+- Execution path, root cause and observed behavior: kmalloc_expand appends an arena to the block list without checking overlap or adjacency. Coalescing uses list neighbors, and pointer lookup uses global bounds and a magic value. krealloc does not require an allocated block.
+- Expected behavior and consequence: Coalescing must stay within contiguous storage. Only a live allocation may be resized. The current bookkeeping can claim a gap as usable heap.
+- Proposed action: Validate new extents before writing their headers, prove adjacency before merging, and validate live block membership.
+- Regression check: Use disjoint and overlapping test arenas. Check that allocations stay within one arena and resizing a freed allocation fails.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## HP02 · Confirmed defect · High
+
+- Owner items: 62-64. Status: OPEN.
+- Source: kernel/mm/heap.c:15,29,59,117,158,175,233.
+- Functions or target: align_memory_region, heap_split_block_unlocked, kmalloc, krealloc.
+- Execution path, root cause and observed behavior: Alignment, split thresholds and region ends use unchecked addition. An oversized request can have a much smaller rounded size.
+- Expected behavior and consequence: Every successful allocation must cover the full request. Overflow must leave the arena untouched.
+- Proposed action: Use checked addition and subtraction-based capacity comparisons in the shared allocator paths.
+- Regression check: Boundary tests for align, split and region end must check unchanged accounting.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## BT01 · Confirmed defect · High
+
+- Owner items: 70,290-291,293-295. Status: OPEN.
+- Source: kernel/kernel_main.c:58,117,148,157,180,442,455; kernel/mm/heap.c:100.
+- Functions or target: init_arch, init_memory, init_tasks, kernel_main, kmalloc_init.
+- Execution path, root cause and observed behavior: init_arch emits BOOT_OK before memory validation. init_memory skips heap setup on contiguous allocation failure and still returns success. kernel_main enters its polling/halt loop even when memory or task setup fails.
+- Expected behavior and consequence: Readiness must follow essential stages. Failure should identify the stage and stop before dependent work.
+- Proposed action: Separate entry and readiness signals, propagate mandatory initialization failures, and define a distinct failure stop.
+- Regression check: Boot normally and with controlled failed stages. Check the last stage, absence of readiness on failure, and event-loop entry.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## BT02 · Confirmed defect · High
+
+- Owner items: 126-127. Status: OPEN.
+- Source: kernel/arch/x86_64/boot.asm:12; kernel/arch/x86_64/pit.c:25; kernel/core/sync.c:35; kernel/kernel_main.c:455,461.
+- Functions or target: _start, pit_init, spinlock_irqrestore, kernel_main.
+- Execution path, root cause and observed behavior: _start clears IF. PIT setup unmasks its PIC line. Lock exit restores saved flags. The normal event loop executes HLT with no explicit global interrupt-enable step on this path.
+- Expected behavior and consequence: After safe initialization, timer interrupts must make observable progress and wake the idle CPU.
+- Proposed action: Define the first safe interrupt-enable point together with scheduler and IRQ entry prerequisites.
+- Regression check: Sample actual IF, halt state and progress after initialization in a disposable guest.
+- Result and limits: FAIL. Both post-initialization QEMU samples showed HLT=1, RFL=0x2, CPL=0 and the same RIP. Ordinary maskable interrupts could not wake that CPU.
+
+## SC01 · Confirmed defect · High
+
+- Owner items: 77-81,94-95,101-102,352. Status: OPEN.
+- Source: kernel/sched/sched.c:124,140,143,152,153,185,195; kernel/arch/x86_64/switch.asm:15; kernel/sched/thread.c:7.
+- Functions or target: sched_yield, sched_on_timer_tick, thread_switch_asm.
+- Execution path, root cause and observed behavior: sched_yield publishes next and ignores address-space switch status before restoring interrupt state on the old stack. The host branch omits the hardware operations. Timer-hook readers also bypass the setter locks.
+- Expected behavior and consequence: Current thread, stack and address space must describe one execution context. Conditional interrupt restoration creates a transition window when IF was set.
+- Proposed action: Specify the switch and IRQ-exit contract. Commit thread identity in the protected transition and handle failed address-space switches.
+- Regression check: Exercise actual switch-and-resume with a timer and verify stack owner, address space and flags at resumption.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## SC02 · Confirmed defect · High
+
+- Owner items: 82-85,96,163-166. Status: OPEN.
+- Source: kernel/sched/sched.c:42,70,132; kernel/sched/process.c:267,364,378; kernel/sched/thread.c:131.
+- Functions or target: sched_add_thread, sched_yield, process_exit, process_destroy, thread_destroy.
+- Execution path, root cause and observed behavior: Enqueue overwrites state without checking membership. Process exit marks threads terminated without dequeuing them. Selection marks the head running without a state check. Process destruction releases handles and address space without reclaiming its threads.
+- Expected behavior and consequence: An exited thread must never run again and its resources must outlive the last scheduler reference.
+- Proposed action: Give queues explicit membership, detach exiting threads, and defer stack reclamation until no CPU uses it.
+- Regression check: Test duplicate enqueue, exit while queued, and final resource counts after reap.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## SC03 · Confirmed defect · High
+
+- Owner items: 86-91,313. Status: OPEN.
+- Source: kernel/sched/thread.c:61,78,102,116,126; kernel/arch/x86_64/switch.asm:15,31; CMakeLists.txt:18.
+- Functions or target: thread_create, thread_switch_asm, thread_trampoline.
+- Execution path, root cause and observed behavior: A new thread restores eight GPRs and returns to a C trampoline at the aligned top of the allocation. The initial frame lacks normal C-entry alignment and caller home space. A small nonzero stack size is accepted. The switch saves no XMM state.
+- Expected behavior and consequence: New stacks must fit the bootstrap frame and obey the Microsoft x64 ABI. Nonvolatile state must survive a switch.
+- Proposed action: Specify minimum stack and initial frame, plus compiler and extended-state policy. Make stack-guard requirements explicit.
+- Regression check: Check assembly-to-C entry alignment, minimum-size rejection and preservation of nonvolatile register values.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## IR01 · Confirmed defect · High
+
+- Owner items: 105-106. Status: OPEN.
+- Source: kernel/arch/x86_64/pit.c:7; kernel/core/irq.c:124,129; kernel/core/timer.c:63; kernel/sched/sched.c:195.
+- Functions or target: irq_dispatch, pit_interrupt_handler, timer_on_tick, sched_on_timer_tick.
+- Execution path, root cause and observed behavior: irq_dispatch calls the handler before sending PIC EOI. PIT invokes the timer hook, which can switch away inside the handler.
+- Expected behavior and consequence: The controller must receive acknowledgement within the IRQ service contract. It can otherwise wait for the original thread to resume.
+- Proposed action: Defer rescheduling to an explicit IRQ-exit step after completing controller acknowledgement.
+- Regression check: Record handler, EOI and switch order with a runnable peer, then verify repeated hardware ticks.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## IR02 · Confirmed defect · High
+
+- Owner items: 107-113. Status: OPEN.
+- Source: kernel/core/timer.c:33,48,52,56,80,92,117,122,159.
+- Functions or target: timer_on_tick, timer_register_event, timer_cancel_event, timer_sleep_ms.
+- Execution path, root cause and observed behavior: timer_on_tick drops its lock for callbacks and resumes walking through the old event. One-shot nodes remain linked and registration can insert the same object again. Tick conversions and deadlines use unchecked arithmetic. Sleep spins.
+- Expected behavior and consequence: A callback must be able to cancel an event under a defined lifetime contract. Expired events should not keep unowned references.
+- Proposed action: Define event ownership and duplicate-registration semantics, detach due work safely, and check time arithmetic.
+- Regression check: Exercise ordinary cancellation, callback cancellation, re-registration, one-shot expiry and time boundaries.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## IR03 · Confirmed defect · High
+
+- Owner items: 115-117. Status: OPEN.
+- Source: kernel/arch/x86_64/interrupts.asm:12,39,46,111,135,162,181; CMakeLists.txt:18.
+- Functions or target: isr_common_stub, irq_common_stub.
+- Execution path, root cause and observed behavior: Long-mode hardware aligns the interrupted stack before building its frame. With five hardware slots and a normalized vector/error pair, 15 GPR pushes leave RSP aligned. Subtracting 40 then misaligns the pre-call stack. No CLD or extended-state save precedes C.
+- Expected behavior and consequence: Each IRQ/exception C call needs an aligned pre-call stack, home space, clear DF and a documented register-preservation policy. Prior ledger attribution to random interrupted-stack parity is unsupported.
+- Proposed action: Specify the frame and verify emitted assembly against the ABI. Couple extended-state handling with the compiler policy.
+- Regression check: Use a benign instrumented QEMU IRQ to observe C-entry alignment, DF and preserved state. Prior QEMU fault trace is a historical observation only.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## UA01 · Confirmed defect · Critical
+
+- Owner items: 128-131,133-139. Status: OPEN.
+- Source: kernel/syscall/uaccess.c:5,34,51,63,77,81,95; kernel/arch/x86_64/exceptions.c:51,60; kernel/mm/fault.c:6,94.
+- Functions or target: validate_user_ptr, validate_user_string, copy_from_user, copy_to_user, exception_handler, page_fault_dispatch.
+- Execution path, root cause and observed behavior: Range and alignment checks precede direct user-memory accesses. They do not establish mapping, effective write access or fault recovery. Unhandled exceptions reach kpanic_with_frame. No production registration of a recovery handler was found in the linked boot path.
+- Expected behavior and consequence: An invalid user buffer should give a bounded syscall error. An ordinary app fault must remain local to that process.
+- Proposed action: Define fault-safe copies and task fault handling together with page-table lifetime and privilege checks.
+- Regression check: Check inaccessible, cross-page and read-only buffers with isolated user tasks. A peer and the kernel must keep making progress.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## SY01 · Confirmed defect · High
+
+- Owner items: 140-145,150. Status: OPEN.
+- Source: kernel/arch/x86_64/syscall_entry.asm:11,22,41,47,78; kernel/arch/x86_64/tss.c:6,14; kernel/sched/sched.c:140.
+- Functions or target: syscall_entry_stub, tss_set_rsp0, sched_yield.
+- Execution path, root cause and observed behavior: Fast entry uses global saved-RSP and kernel-stack state. Sixteen pushes preserve the aligned initial top, then the 40-byte reservation misaligns the C call. The scheduler does not install a thread-specific entry stack. Return has no explicit canonical-RIP check.
+- Expected behavior and consequence: A syscall needs a valid current entry stack, ABI alignment and a safe return contract. Actual Ring 3 execution remains unverified.
+- Proposed action: Define active-stack publication and validated return in the architecture boundary.
+- Regression check: Inspect C entry and user return via a supported Ring 3 test and check stack ownership across switches.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## SY02 · Confirmed defect · High
+
+- Owner items: 151-156. Status: OPEN.
+- Source: kernel/syscall/syscall.c:58,70,72,85,101,107,138,151,181; kernel/sched/process.c:315.
+- Functions or target: sys_waitpid_handler, sys_mmap_handler, sys_mprotect_handler, sys_sleep_handler, process_wait.
+- Execution path, root cause and observed behavior: waitpid reaps before the final status copy. Memory-map selection uses a process-independent next address. Protection translation independently permits write and execute. Sleep yields until time advances. Dispatch prevalidates the numeric status range at kernel/syscall/syscall.c:1264, so this concern is about effective accessibility or a later copy failure.
+- Expected behavior and consequence: A failed status copy must preserve reaping semantics. Address selection and protection policy need an explicit per-process contract.
+- Proposed action: Separate wait observation from commit. Define free-region search, protection flags and W^X in the ABI decision.
+- Regression check: Check a failed status delivery followed by a valid wait and independent mmap sequences in two processes.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## PR01 · Confirmed defect · High
+
+- Owner items: 162,167-169,172,176,179-180. Status: OPEN.
+- Source: kernel/sched/process.c:65,119,135,139,149,153,179,184.
+- Functions or target: process_create, process_lookup, process_get_current.
+- Execution path, root cause and observed behavior: process_create publishes a table pointer before credentials, handles and address space finish initialization. process_lookup returns a borrowed pointer after unlocking. Parentless and missing-current paths also use privileged defaults.
+- Expected behavior and consequence: Only initialized live objects may be discoverable. Failure must not expose a partial PCB. Whether privileged defaults are reachable by users needs separate verification.
+- Proposed action: Publish only on successful completion and define retained lookup and trusted kernel bootstrap APIs.
+- Regression check: Observe visibility across failed creation and concurrent lookup/reap. Verify credentials at each legitimate entry.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## CP01 · Confirmed defect · Critical
+
+- Owner items: 181-187,190-193,203. Status: OPEN.
+- Source: kernel/syscall/capability.c:47,60,115,139,170,198; kernel/syscall/channel.c:96,126,160,189.
+- Functions or target: handle_table_clone, handle_lookup, handle_close, handle_revoke, channel_endpoint_close, channel_send.
+- Execution path, root cause and observed behavior: Handle cloning and queued transfer copy object pointers. Closing a channel handle destroys its endpoint. Lookup does not retain the object and stripping the last rights clears the entry without the close path.
+- Expected behavior and consequence: Each live handle, queued capability and in-flight use needs a lifetime reference. Closing one copy must preserve remaining owners.
+- Proposed action: Specify retain/release for each capability type, including queued and transient owners. Final revocation must release its reference.
+- Regression check: Exercise clone, transfer, close and revoke in different orders on the same object and verify final resource counts.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## CP02 · Confirmed defect · High
+
+- Owner items: 188-189,194-195,198,202. Status: OPEN.
+- Source: kernel/syscall/channel.c:136,137,217,226,231,235,254.
+- Functions or target: channel_recv, channel_send, handle_allocate.
+- Execution path, root cause and observed behavior: channel_recv copies the message and allocates handles one at a time. It consumes the queue entry and succeeds even if allocation failed. Polling waits yield, and send discards its flags.
+- Expected behavior and consequence: An undeliverable message must preserve queue and handle-table state or implement a documented partial-delivery contract.
+- Proposed action: Reserve destination capacity, commit the transfer atomically, and define supported flags and waiting semantics.
+- Regression check: Exhaust the receiver handle table, then free capacity and retry. Check queue order and all object counts.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## EX01 · Confirmed defect · High
+
+- Owner items: 204-216,223-225. Status: OPEN.
+- Source: kernel/mm/vmm.c:638,647,659,669,683,708,729,739,748; kernel/mm/fault.c:94.
+- Functions or target: vmm_demand_page_adaptive, vmm_demand_page_opt_rip.
+- Execution path, root cause and observed behavior: Both experimental demand paths mutate policy before allocation or mapping. A policy hit returns before checking residency. Replacement frees a victim without preserving contents and maps the new frame without clearing it. The ordinary aspace_alloc path separately clears frames.
+- Expected behavior and consequence: A failed fault must leave resident data and accounting intact. Fresh anonymous pages must be zeroed. Production fault-handler integration remains unproven.
+- Proposed action: Define backing, pinning, zeroing and rollback before enabling either policy for user faults.
+- Regression check: Use simulated allocation failures and known page contents. Verify real mappings separately from policy hit counters.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## EX02 · Confirmed defect · Medium
+
+- Owner items: 217-220,222. Status: OPEN.
+- Source: kernel/mm/fault.c:6,64,65,68; kernel/mm/replacement.c:86,90,92,193,199.
+- Functions or target: page_fault_dispatch, fifo_policy_reset, lru_policy_reset.
+- Execution path, root cause and observed behavior: Fault telemetry uses a global tracker and increments a synthetic clock. Reset clears the policy structure, including its held lock. Samples represent fault events across the tracker, not full memory-reference traces.
+- Expected behavior and consequence: Metrics need a defined population and clock. Mutual exclusion must survive reset.
+- Proposed action: Separate lock from resettable data and document or replace the simulated clock and global scope.
+- Regression check: Test resetting populated state and verify separate task telemetry and elapsed-time semantics.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## FS01 · Confirmed defect · Critical
+
+- Owner items: 229-231,239-241,254,257. Status: OPEN.
+- Source: kernel/fs/vfs.c:345,894,896,911,937,942; kernel/fs/ext2.c:53,60,163,166,173,179.
+- Functions or target: ext2_vfs_mount, ext2_mount, ext2_unmount, ext2_commit_metadata, ext2_vfs_unmount.
+- Execution path, root cause and observed behavior: The VFS adapter discards flags. On a writable device, ext2 mount and unmount issue metadata writes and ignore commit and flush failures. VFS checks on ordinary writes occur after the mount has already performed I/O.
+- Expected behavior and consequence: Read-only mount and unmount must issue zero writes, including metadata. A failed persistence operation must not report a clean unmount.
+- Proposed action: Carry effective read-only policy into the filesystem, gate every metadata path, and propagate writeback failures before releasing mount state.
+- Regression check: Count writes on writable disposable backing through a read-only mount/unmount. Inject failed commits and retain dirty state.
+- Result and limits: FAIL. The host observation using a writable RAM-backed virtual block device found changed backing bytes at both VFS_MNT_RDONLY mount and unmount. Commit/flush failure branches were source-reviewed only.
+
+## FS02 · Confirmed defect · Critical
+
+- Owner items: 232-238,251. Status: OPEN.
+- Source: kernel/fs/ext2.c:7,24,116,133,147,155,219,225,282,287,356; kernel/include/zefite/fs/bcache.h:7.
+- Functions or target: ext2_mount, ext2_read_raw_block, ext2_read_inode, ext2_write_inode, ext2_alloc_block, ext2_alloc_inode.
+- Execution path, root cause and observed behavior: Mount accepts logical block sizes larger than its scratch buffers. Descriptor copying truncates at one block. Inode stride and bitmap geometry lack bounds against the copy/index sizes. Unsupported layout features are not rejected here.
+- Expected behavior and consequence: Mount must validate every supported on-disk geometry before block copies or metadata access. Invalid layouts threaten kernel memory.
+- Proposed action: Explicitly restrict supported formats and verify logical sizes, inode extents, descriptor coverage, bitmap capacity and feature masks.
+- Regression check: Use disposable image fixtures and assert early rejection, zero writes and unchanged buffers for unsupported layouts.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## FS03 · Potential defect · High
+
+- Owner items: 242-244. Status: OPEN.
+- Source: kernel/fs/vfs.c:360,408,423,900,915.
+- Functions or target: vfs_unmount, ext2_vfs_mount.
+- Execution path, root cause and observed behavior: Unmount counts references before an unlocked driver callback. The ext2 pool claims a slot only after ext2_mount returns.
+- Expected behavior and consequence: Unmount must stop new reference acquisition and parallel mounts must not reuse a slot. Concurrent reachability needs a scheduling test.
+- Proposed action: Add an explicit mount lifecycle and reserve slots under the owning lock before filesystem calls.
+- Regression check: Interleave lookup with unmount and two mounts. Verify exclusive slot ownership and references.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## FS04 · Potential defect · High
+
+- Owner items: 249-250. Status: OPEN.
+- Source: kernel/drivers/part.c:9,19,24,28,32,44,45,50.
+- Functions or target: part_dev_read, part_dev_write.
+- Execution path, root cause and observed behavior: Partition read and write derive byte limits and parent offsets using unchecked addition and multiplication. Out-of-range requests near representation limits can defeat an arithmetic comparison.
+- Expected behavior and consequence: Only operations entirely inside the partition may reach its parent. Device geometry and caller constraints limit reachability.
+- Proposed action: Validate geometry and use subtraction-based range checks before delegating I/O.
+- Regression check: Test boundary geometry using a recording in-memory parent and assert no out-of-range delegation.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## NT01 · Confirmed defect · High
+
+- Owner items: 261-262,265,268-275. Status: OPEN.
+- Source: kernel/net/tcp.c:375,395,401,532,548,550,663,671,840; kernel/net/socket.c:319,331,339.
+- Functions or target: tcp_socket_send, tcp_process_segment, socket_accept.
+- Execution path, root cause and observed behavior: tcp_socket_send increments sequence and counters before the raw send returns. The listener itself changes connection state. Receive can advance by the entire segment after buffering only a prefix. The ISN counter starts at a fixed value. socket_accept later moves the established control block and tries to bind a new listener, ignoring bind/listen errors.
+- Expected behavior and consequence: TCP must account for bytes actually accepted or retained for retransmission. A listener should support independent connections. The current paths can lose stream data or impair subsequent connections.
+- Proposed action: Define child sockets, send/retransmit ownership, receive-window accounting and ISN generation against RFC 9293.
+- Regression check: Check ordinary lower-layer failures, a small receive buffer, retransmission and two independent clients.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## NT02 · Confirmed defect · High
+
+- Owner items: 263-264,276,278. Status: OPEN.
+- Source: kernel/net/tcp.c:123,128,146; kernel/net/ipv4.c:261,315,378,389,410.
+- Functions or target: tcp_build_segment, ipv4_build_packet, ipv4_parse_header, ipv4_dispatch_packet.
+- Execution path, root cause and observed behavior: Packet builders add headers before checking capacity and silently skip copying when a nonzero payload has a null pointer. The IPv4 receive path validates lengths and checksum but dispatches payload without reassembly or explicit fragment rejection.
+- Expected behavior and consequence: Reject inconsistent lengths and unsupported fragments before handing data to the next layer. Reachability of oversized lengths depends on each caller.
+- Proposed action: Use capacity-minus-header checks, validate pointer/length pairs and define an explicit fragment policy.
+- Regression check: Test normal empty payloads and rejected invalid lengths. Check fragment policy before transport dispatch.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## AR01 · Architectural gap · High
+
+- Owner items: 335-340,346-349. Status: OPEN.
+- Source: kernel/CMakeLists.txt:5,19,30,45; CMakeLists.txt:283,290,302,305,308; kernel/sched/service.c:44,104,118; kernel/kernel_main.c:442.
+- Functions or target: service_launch_locked, kernel_main, zefite_kernel_objects (CMake target).
+- Execution path, root cause and observed behavior: Both kernel images consume one privileged object set containing drivers, filesystems, networking, desktop, AI and installer code. Service launch takes a kernel function pointer and can report running without a runnable worker.
+- Expected behavior and consequence: PRD invariants 3, 4 and 13 and ADR-0002 require isolation and an independent core. Packaging a separate archive does not establish a privilege boundary.
+- Proposed action: Decide the privileged boundary after memory, entry, scheduling and capability prerequisites. Require an execution acknowledgement before publishing running state.
+- Regression check: Inspect the final link inventory, actual CPL and service liveness. Verify operation with optional services absent.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## TE01 · Architectural gap · High
+
+- Owner items: 351-355,358,369,380. Status: OPEN.
+- Source: kernel/include/zefite/arch/x86_64/cpu.h:6,17; kernel/include/zefite/mm/vmm.h:35,81; kernel/sched/sched.c:141,151; scripts/test_qemu_usb.ps1:110,114.
+- Functions or target: sched_yield, vmm_phys_to_virt, cpu_interrupts_enabled, test_qemu_usb.ps1.
+- Execution path, root cause and observed behavior: Host builds replace CPU state and paging operations. The USB smoke probe can stop as soon as early boot, live-root and optional framebuffer markers appear.
+- Expected behavior and consequence: Host tests can establish algorithms and contracts. Hardware switch, Ring 3, writable-media policy and post-boot liveness need independent proofs.
+- Proposed action: Keep host coverage and add independent post-boot observations to the QEMU acceptance harness.
+- Regression check: Compare host suite, smoke assertions, hardware register snapshot and time-separated guest progress.
+- Result and limits: The host suite and USB smoke passed while the later guest registers failed VM01 and BT02.
+
+## FP02 · False positive · Low
+
+- Owner items: 299. Status: CLOSED for this narrow claim. No correction required.
+- Source: kernel/arch/x86_64/uefi_entry.c:135,160,163,166; tests/unit/arch/test_uefi_entry.c:139,222,253.
+- Functions or target: zefite_efi_main.
+- Execution path, root cause and observed behavior: zefite_efi_main reacquires the map after a stale key and retries ExitBootServices. The host firmware fixture asserts two exits and the received normalized map.
+- Expected behavior and consequence: A stale-key retry exists for this path.
+- Proposed action: Retain the retry behavior and tests.
+- Regression check: Existing UEFI entry host fixture covers stale keys and post-attempt failure.
+- Result and limits: PASS for the registered host UEFI entry test, including the stale-key retry. Normal UEFI boot also reached the kernel in QEMU.
+
+## FP03 · False positive · Low
+
+- Owner items: Section 17. Status: CLOSED for this narrow claim. No correction required.
+- Source: kernel/live/usb_gpt.c:81,85,86,201,211.
+- Functions or target: gpt_write_utf16_name, gpt_format_live_layout.
+- Execution path, root cause and observed behavior: Cppcheck reports two possible reads past a literal in gpt_write_utf16_name. Both callers supply terminated literals and the loop condition stops at their terminators.
+- Expected behavior and consequence: Current callers cannot take the reported read past their strings.
+- Proposed action: Preserve the termination and capacity checks.
+- Regression check: Inspect both call sites and the loop bounds. The existing image builder exercises both names.
+- Result and limits: The two analyzer diagnostics share this unreachable read on the current callers. The deterministic image-generation run completed.
+
+## FP04 · False positive · Low
+
+- Owner items: Section 17. Status: CLOSED for this narrow claim. No correction required.
+- Source: kernel/installer/disk_inventory.c:184,188,198,204,208,210.
+- Functions or target: compute_free_extents, sort_partitions_by_lba.
+- Execution path, root cause and observed behavior: Cppcheck reports uninitialized sorted entries. compute_free_extents caps n, copies entries [0,n), and passes the same n to the insertion sort, which reads within that prefix.
+- Expected behavior and consequence: The reported uninitialized local slot is unreachable on this path.
+- Proposed action: Retain the common count for initialization and sorting.
+- Regression check: Compare the copy and sort loop bounds including zero and one partition.
+- Result and limits: The initialized-prefix argument rules out this analyzer warning. No executable reproduction was necessary.
+
+## VM08 · Architectural gap · High
+
+- Owner items: 19-26,28,37-41,104,160. Status: OPEN.
+- Source: kernel/mm/vmm.c:44,140,375,388,426,522; kernel/include/zefite/mm/vmm.h:60,70; kernel/mm/aspace.c:6,77,95,115; kernel/arch/x86_64/boundary.c:56.
+- Functions or target: vmm_create_user_pml4, vmm_destroy_user_pml4, vmm_get_page_flags, aspace_ref, aspace_unref, boundary_init.
+- Execution path, root cause and observed behavior: User roots share upper-level entries. Mapping installs caller-supplied frames, destruction can free user leaves, and aspace references protect the container rather than individual frames. TLB primitives act on the executing CPU. NX is defined, but the boundary initializer requests EFER.SCE only.
+- Expected behavior and consequence: User-root sharing, frame ownership, effective permissions and cross-CPU invalidation require a single documented contract before enabling SMP or relying on NX. Firmware state is machine-specific.
+- Proposed action: Define private versus shared mappings, lifetime and CPU feature enablement in an approved memory ADR.
+- Regression check: Verify effective access for each level and address space, local and remote invalidation before frame reuse, and disjoint task ownership in QEMU.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## PM04 · Potential defect · Medium
+
+- Owner items: 56. Status: OPEN.
+- Source: kernel/mm/pmm.c:14,57,65,169,230; tests/unit/fs/test_vfs_mount.c:42.
+- Functions or target: pmm_set_base_address, pmm_alloc_frame, pmm_free_frame.
+- Execution path, root cause and observed behavior: pmm_set_base_address changes address interpretation without checking for outstanding frames. The host fixture uses it during setup.
+- Expected behavior and consequence: Existing allocations must keep the same physical addresses. No production rebase call was established.
+- Proposed action: Constrain rebasing to initialization or expose it only in the test harness after checking consumers.
+- Regression check: Attempt a rebase across a live host allocation and compare frame identity and accounting.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## HP03 · Performance concern · Low
+
+- Owner items: 69,71-76. Status: OPEN.
+- Source: kernel/mm/heap.c:23,78,170,184,276,297; tests/unit/mm/test_heap.c:34,43,75; tests/stress/test_stress.c.
+- Functions or target: kmalloc, heap_coalesce_block_unlocked, kmalloc_get_block_count.
+- Execution path, root cause and observed behavior: kmalloc scans a single list under an IRQ-saving lock. Existing tests check alignment, payload preservation and some coalescing and stress behavior.
+- Expected behavior and consequence: Search latency, fragmentation and special alignments require workload evidence. The general heap contract alone does not promise DMA or page alignment.
+- Proposed action: Measure before choosing another allocator. Define any specialized alignment contract at the consumer.
+- Regression check: Measure live bytes, largest free extent and scan latency on controlled workloads. Baseline host tests cover only their own arena shapes.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## SC04 · Architectural gap · Medium
+
+- Owner items: 92-93,98-100,103,173. Status: OPEN.
+- Source: kernel/sched/sched.c:14,42,55,132; kernel/sched/thread.c:9,86; kernel/sched/process.c:284,323,346; kernel/syscall/channel.c:254.
+- Functions or target: idle_worker, enqueue_ready_locked, sched_yield, thread_create, process_wait, channel_recv.
+- Execution path, root cause and observed behavior: Ready selection is FIFO, the idle worker executes pause, TIDs increment without an exhaustion check, and process_wait returns zero for live children. Channel receive yields while waiting.
+- Expected behavior and consequence: Documented waiting and scheduling behavior must remain live. Real fairness, TID reuse and wake-up latency have not been demonstrated.
+- Proposed action: Specify blocking and wakeup semantics and ID wrap handling before expanding scheduling policy.
+- Regression check: Measure fairness and test no-ready, wakeup and ID exhaustion with working hardware ticks.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## IR04 · Architectural gap · Medium
+
+- Owner items: 114,296-297. Status: OPEN.
+- Source: kernel/core/timer.c:19,24,80; kernel/arch/x86_64/pit.c:12,18; kernel/include/zefite/arch/x86_64/pit.h:20; kernel/kernel_main.c:68,73.
+- Functions or target: timer_init, pit_init, pit_compute_divisor, timer_get_uptime_ms, init_arch.
+- Execution path, root cause and observed behavior: Boot selects the PIC before the APIC probe. PIT divides its clock using an integer divisor, while uptime uses the requested frequency.
+- Expected behavior and consequence: The documented controller and effective timer frequency must match the active hardware. Unsupported frequencies can accumulate timing error.
+- Proposed action: Define supported PIT frequencies and report the programmed rate. Gate APIC selection on actual implementation.
+- Regression check: Compare register programming and elapsed guest ticks against an independent time reference over a sustained run.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## FS05 · Potential defect · High
+
+- Owner items: 258-259,305,309-310. Status: OPEN.
+- Source: kernel/kernel_main.c:193,201,205,210,229,237,320,365; kernel/drivers/device.c:313; kernel/live/live_policy.c:59,69.
+- Functions or target: mount_legacy_root, init_storage_and_devices, live_policy_register_device, device_write.
+- Execution path, root cause and observed behavior: The legacy path classifies internal devices by fixed names. AHCI, NVMe and VirtIO write paths honor device flags, but that does not show every disk receives the policy. A software NIC fallback can also print a successful NIC initialization.
+- Expected behavior and consequence: Internal storage must default to the intended policy across discovery, attach and mount lifetimes. Boot messages should distinguish emulated software devices from a usable external link.
+- Proposed action: Classify devices by provenance and role before write access, and distinguish fallback availability from a verified hardware operation.
+- Regression check: Use disposable writable backends for each bus with write counters. A QEMU read-only attachment cannot establish guest-side enforcement.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## NT03 · Confirmed defect · Medium
+
+- Owner items: 280-281. Status: OPEN.
+- Source: kernel/net/dns.c:49,60,69,82,108; kernel/net/dhcp.c:46,51,280,369.
+- Functions or target: dns_decode_qname, dhcp_client_get_lease.
+- Execution path, root cause and observed behavior: dns_decode_qname checks compression depth and packet bounds, but reaching the end of a packet without a terminating root label can exit the loop successfully. DHCP records a lease duration and acquisition time, while its lease getter tests a valid flag.
+- Expected behavior and consequence: Truncated names should fail. Lease usability must follow expiry on the live client path.
+- Proposed action: Require a completed name terminator and trace lease expiry to an actual timer or expiry check.
+- Regression check: Unit-test name completion and lease expiry with a controlled clock. Full packet-parser fuzzing remains open.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## AR02 · Architectural gap · Low
+
+- Owner items: 344-345. Status: OPEN.
+- Source: kernel/core/device.c:1; kernel/drivers/device.c:1; kernel/core/fault.c:1; kernel/mm/fault.c:1; CMakeLists.txt:71,119.
+- Functions or target: device_unregister, page_fault_dispatch (parallel implementations).
+- Execution path, root cause and observed behavior: The published tree contains two extra C implementations for device/fault. Neither appears in the generated compile database. The production variants are drivers/device.c and mm/fault.c. The corresponding pairs have different Git blob IDs.
+- Expected behavior and consequence: Parallel, divergent implementations obscure which code is shipped and tested.
+- Proposed action: Review non-CMake consumers before any removal. Keep the compiled implementation authoritative in audits.
+- Regression check: Compare per-target compile database paths with git ls-files. Preserve the historical source checkout.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## BL01 · Architectural gap · Medium
+
+- Owner items: 311-312,314-318. Status: OPEN.
+- Source: CMakeLists.txt:18,21; kernel/CMakeLists.txt:21,45; kernel/arch/x86_64/switch.asm:15; kernel/arch/x86_64/syscall_entry.asm:48.
+- Functions or target: thread_switch_asm, syscall_entry_stub, zefite_kernel_objects (CMake target).
+- Execution path, root cause and observed behavior: The freestanding C flags explicitly disable stack protection. The actual compiled EFI image has executable and read-only PE sections, but the page-table permissions and stack-protector runtime are separate concerns.
+- Expected behavior and consequence: Stack protection, SIMD state and ABI rules require kernel-compatible implementations and binary verification.
+- Proposed action: Specify entropy, guard lifetime and a fault-safe panic handler before enabling canaries. Review machine code at all assembly entries.
+- Regression check: Inspect emitted code and section map and verify approved runtime guards in the guest.
+- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+
+## TE02 · False positive · Low
+
+- Owner items: 359-361,364,366. Status: CLOSED for this narrow claim. No correction required.
+- Source: .github/workflows/sanitizers-and-static-analysis.yml:29,35,67; tests/unit/drivers/test_storage_fault.c:121,184; tests/stress/test_stress.c:1.
+- Functions or target: test_bad_sector_fault_injection, test_transient_fault_injection, test_heap_stress.
+- Execution path, root cause and observed behavior: Published CI defines an ASan/UBSan build and a cppcheck invocation. The tree also contains real I/O-failure fixtures and allocator stress tests. The cppcheck job ends with || true.
+- Expected behavior and consequence: These facilities already exist. Availability does not prove a clean sanitizer run on this revision or coverage of every subsystem.
+- Proposed action: Retain existing jobs and fixtures. Distinguish advisory analyzer output from a gating check.
+- Regression check: The clean host suite exercised registered storage and stress tests. Review the separate local cppcheck XML; sanitizer jobs were not run here.
+- Result and limits: Registered CTest suite passed. Local cppcheck ran. ASan/UBSan runtime and CI status were not verified.
+
+## BL02 · Confirmed defect · Low
+
+- Owner items: Section 17. Status: OPEN.
+- Source: kernel/lib/image_builder.c:30,226,236; tests/unit/gp/test_gp_storage_ui.c:40,42.
+- Functions or target: image_builder_format_ext2 and GP storage test fixture.
+- Execution path, root cause and observed behavior: A fresh default build emits repeated warnings about an unused deterministic parameter plus a fixed-length byte fixture initialized from a longer terminated literal. The fixture hashes four explicit bytes.
+- Expected behavior and consequence: The prior warning-free baseline cannot be reproduced. No critical compiler error follows from these two diagnostics.
+- Proposed action: Make the formatter interface express who chooses the timestamp and express the fixture as explicit bytes. Preserve the test's payload.
+- Regression check: Rebuild from an empty directory and compare diagnostics per unique source site.
+- Result and limits: Clean build exited 0. There were 43 unused-parameter warnings and one fixed-length initializer warning.
+
+## FS06 · Potential defect · High
+
+- Owner items: 245-246. Status: OPEN.
+- Source: kernel/fs/vfs.c:590,613,629,631,638,657,661,663,669; kernel/syscall/capability.c:60.
+- Functions or target: vfs_read, vfs_write, vfs_seek, handle_table_clone.
+- Execution path, root cause and observed behavior: vfs_read and vfs_write use the current file offset across a driver call and then increment it. Seek and append change the same field. Cloned capabilities can share the file object.
+- Expected behavior and consequence: Concurrent operations on one file description need defined position and reference semantics. The current read-update pair is unsynchronized.
+- Proposed action: Serialize shared file position and retain the file throughout the operation.
+- Regression check: Interleave reads, append, seek and close on a shared file description using a RAM device.
+- Result and limits: Source verification only. The focused regression has not run.
+
+## NT04 · Architectural gap · Medium
+
+- Owner items: 279. Status: OPEN.
+- Source: kernel/net/arp.c:108,124,155,165; kernel/net/net.c.
+- Functions or target: arp_table_age.
+- Execution path, root cause and observed behavior: arp_table_age can expire entries, but the production kernel has no call site for this routine. Bounded capacity and replacement exist.
+- Expected behavior and consequence: An entry learned from the network should expire according to the active clock. Host calls to the helper do not age production entries.
+- Proposed action: Connect expiry to a live clock after timer liveness is established.
+- Regression check: Advance the guest timer and check that a learned neighbor expires without a test directly calling the ageing helper.
+- Result and limits: Source verification only. The focused regression has not run.
+
+## SV01 · Confirmed defect · High
+
+- Owner items: 339-340. Status: OPEN.
+- Source: kernel/sched/service.c:59,61,103,105,118; kernel/sched/process.c:147.
+- Functions or target: service_launch_locked, process_create.
+- Execution path, root cause and observed behavior: service_launch_locked can mark the service running when a requested worker could not be created. When the caller supplies an address space, process_create takes a further reference and successful launch retains the original one.
+- Expected behavior and consequence: A running service must have a runnable worker and an owner for each retained allocation.
+- Proposed action: Roll back failed starts across process, channel and thread creation. Transfer or release the temporary address-space reference.
+- Regression check: Force a failed worker allocation and verify service status, endpoint owners and free resources.
+- Result and limits: Source verification only. The focused regression has not run.
+
+## IR05 · Potential defect · Medium
+
+- Owner items: 121-122. Status: OPEN.
+- Source: kernel/core/irq.c:43,53,87,124.
+- Functions or target: irq_dispatch, irq_unregister_handler.
+- Execution path, root cause and observed behavior: Dispatch snapshots the handler under a lock and invokes it after dropping the lock. Unregister removes the slot without waiting for callbacks already selected.
+- Expected behavior and consequence: Removal alone does not establish quiescence. Whether this is a defect for a given caller depends on the handler lifetime and teardown contract.
+- Proposed action: Define and test whether unregister synchronizes with in-flight handlers before retiring callback state.
+- Regression check: Check registration, removal and device detach during an in-flight benign handler.
+- Result and limits: Source verification only. The focused regression has not run.
