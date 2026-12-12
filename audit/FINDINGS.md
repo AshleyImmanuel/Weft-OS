@@ -369,7 +369,8 @@ For a source finding, reproduce the review by checking out the revision above an
 - Proposed action: Define child sockets, send/retransmit ownership, receive-window accounting and ISN generation against RFC 9293.
 - Regression check: Check ordinary lower-layer failures, a small receive buffer, retransmission and two independent clients.
 - The receive-window defect is resolved on the development branch. A loopback regression checks cumulative ACKs, overlap, a closed and reopened window, and FIN ordering. [Receive-path report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT01_RECEIVE.md)
-- Stream data writes now commit sequence and counters after local acceptance. Host tests cover link-down and full-queue errors, retry, an ACK during dispatch and an overlapping close. NT01 stays open for sender retransmission, independent listener children and initial sequence numbers. [Send-accounting report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT01_SEND.md)
+- Stream data writes now commit sequence and counters after local acceptance. Host tests cover link-down and full-queue errors, retry, an ACK during dispatch and an overlapping close. [Send-accounting report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT01_SEND.md)
+- Stream listeners retain their bound endpoint across accepts. Loopback tests cover multiple pending clients, descriptor and transport capacity, local SYN-ACK failure, resets and listener close. NT01 remains open for retransmission, handshake recovery and initial sequence numbers. [Listener report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT01_LISTENER.md)
 
 ## NT02 · Confirmed defect · High
 

@@ -101,7 +101,8 @@ zefite_socket_t* socket_get_by_id(int id) {
 }
 
 /* Core Socket Creation */
-int socket_create(int domain, int type, int protocol, zefite_socket_t** out_sock) {
+static int socket_allocate(int domain, int type, int protocol, tcp_socket_t* listener,
+                           zefite_socket_t** out_sock) {
     if (!out_sock) {
         return -EINVAL;
     }
@@ -150,14 +151,25 @@ int socket_create(int domain, int type, int protocol, zefite_socket_t** out_sock
     sock->type = clean_type;
     sock->protocol = protocol;
     sock->nonblocking = nonblock;
-    sock->active = true;
-    sock->backlog = SOCKET_MAX_BACKLOG;
     spinlock_init(&sock->lock);
+
+    vfs_node_t* vnode = vfs_node_alloc();
+    if (!vnode) {
+        spinlock_release(&g_socket_lock);
+        return -ENOMEM;
+    }
+    int ferr = vfs_file_alloc(vnode, VFS_O_RDWR, &sock->vfile);
+    if (ferr != EOK) {
+        vfs_node_release(vnode);
+        spinlock_release(&g_socket_lock);
+        return ferr;
+    }
 
     /* Allocate underlying transport endpoint */
     int proto_rc = EOK;
     if (clean_type == SOCK_STREAM) {
-        proto_rc = tcp_socket_create(&sock->proto.tcp);
+        proto_rc = listener ? tcp_socket_accept(listener, &sock->proto.tcp)
+                            : tcp_socket_create(&sock->proto.tcp);
     } else if (clean_type == SOCK_DGRAM) {
         proto_rc = udp_socket_create(&sock->proto.udp);
     } else if (clean_type == SOCK_RAW) {
@@ -167,22 +179,10 @@ int socket_create(int domain, int type, int protocol, zefite_socket_t** out_sock
     }
 
     if (proto_rc != EOK) {
-        sock->active = false;
+        vfs_close(sock->vfile);
+        sock->vfile = NULL;
         spinlock_release(&g_socket_lock);
         return proto_rc;
-    }
-
-    /* Allocate associated VFS vnode and open file session */
-    vfs_node_t* vnode = vfs_node_alloc();
-    if (!vnode) {
-        if (clean_type == SOCK_STREAM) {
-            tcp_socket_close(sock->proto.tcp);
-        } else if (clean_type == SOCK_DGRAM) {
-            udp_socket_close(sock->proto.udp);
-        }
-        sock->active = false;
-        spinlock_release(&g_socket_lock);
-        return -ENOMEM;
     }
 
     vnode->type = VFS_NODE_SOCKET;
@@ -192,24 +192,15 @@ int socket_create(int domain, int type, int protocol, zefite_socket_t** out_sock
     kstrlcpy(vnode->name, "socket", VFS_NAME_MAX);
     sock->vnode = vnode;
 
-    int ferr = vfs_file_alloc(vnode, VFS_O_RDWR, &sock->vfile);
-    if (ferr != EOK) {
-        vfs_node_release(vnode);
-        sock->vnode = NULL;
-        if (clean_type == SOCK_STREAM) {
-            tcp_socket_close(sock->proto.tcp);
-        } else if (clean_type == SOCK_DGRAM) {
-            udp_socket_close(sock->proto.udp);
-        }
-        sock->active = false;
-        spinlock_release(&g_socket_lock);
-        return ferr;
-    }
-
+    sock->active = true;
     spinlock_release(&g_socket_lock);
 
     *out_sock = sock;
     return EOK;
+}
+
+int socket_create(int domain, int type, int protocol, zefite_socket_t** out_sock) {
+    return socket_allocate(domain, type, protocol, NULL, out_sock);
 }
 
 /* Bind Socket to Local Address and Port */
@@ -291,8 +282,8 @@ int socket_listen(zefite_socket_t* sock, int backlog) {
         return -EINVAL;
     }
 
-    sock->backlog = (backlog > 0 && backlog <= SOCKET_MAX_BACKLOG) ? backlog : SOCKET_MAX_BACKLOG;
-    return tcp_socket_listen(sock->proto.tcp);
+    size_t depth = (backlog > 0 && backlog <= SOCKET_MAX_BACKLOG) ? (size_t)backlog : SOCKET_MAX_BACKLOG;
+    return tcp_socket_listen_backlog(sock->proto.tcp, depth);
 }
 
 /* Accept Inbound Connection on Listening Stream Socket */
@@ -306,46 +297,17 @@ int socket_accept(zefite_socket_t* sock, struct sockaddr* cli_addr, socklen_t* a
         return -EOPNOTSUPP;
     }
 
-    /* Verify listening socket state */
     spinlock_acquire(&sock->lock);
-    tcp_socket_t* tcp = sock->proto.tcp;
-
-    if (tcp->state != TCP_STATE_ESTABLISHED) {
+    if (!tcp_socket_accept_ready(sock->proto.tcp)) {
         spinlock_release(&sock->lock);
         return -EAGAIN;
     }
-
-    /* Create new socket descriptor to host the accepted connection */
     zefite_socket_t* client_sock = NULL;
-    int rc = socket_create(sock->domain, sock->type, sock->protocol, &client_sock);
-    if (rc != EOK) {
-        spinlock_release(&sock->lock);
-        return rc;
-    }
-
-    /* Release initial placeholder TCB on client socket and transfer established TCB */
-    if (client_sock->proto.tcp) {
-        tcp_socket_close(client_sock->proto.tcp);
-    }
-    client_sock->proto.tcp = tcp;
-
-    /* Extract peer connection details */
-    uint32_t peer_ip = tcp->remote_ip;
-    uint16_t peer_port = tcp->remote_port;
-    uint32_t local_ip = tcp->local_ip;
-    uint16_t local_port = tcp->local_port;
-
-    /* Re-instantiate a fresh listening socket endpoint on the parent socket */
-    tcp_socket_t* new_listener_tcp = NULL;
-    rc = tcp_socket_create(&new_listener_tcp);
-    if (rc == EOK) {
-        tcp_socket_bind(new_listener_tcp, local_ip, local_port);
-        tcp_socket_listen(new_listener_tcp);
-        sock->proto.tcp = new_listener_tcp;
-    } else {
-        sock->proto.tcp = NULL;
-    }
+    int rc = socket_allocate(sock->domain, sock->type, sock->protocol, sock->proto.tcp, &client_sock);
     spinlock_release(&sock->lock);
+    if (rc != EOK) return rc;
+    uint32_t peer_ip = client_sock->proto.tcp->remote_ip;
+    uint16_t peer_port = client_sock->proto.tcp->remote_port;
 
     /* Populate client address output */
     if (cli_addr && addrlen && *addrlen >= sizeof(struct sockaddr_in)) {
@@ -571,6 +533,7 @@ int socket_shutdown(zefite_socket_t* sock, int how) {
         return -EINVAL;
     }
     if (sock->type == SOCK_STREAM && sock->proto.tcp) {
+        if (sock->proto.tcp->state == TCP_STATE_LISTEN) return -ENOTCONN;
         if (how == SHUT_WR || how == SHUT_RDWR) {
             return tcp_socket_close(sock->proto.tcp);
         }
@@ -626,7 +589,7 @@ int socket_poll(zefite_socket_t* sock, int16_t events, int16_t* revents) {
     if (sock->type == SOCK_STREAM && sock->proto.tcp) {
         tcp_socket_t* tcp = sock->proto.tcp;
         if (tcp->state == TCP_STATE_LISTEN) {
-            if (tcp->state == TCP_STATE_ESTABLISHED || sock->pending_count > 0) {
+            if (tcp_socket_accept_ready(tcp)) {
                 rev |= POLLIN;
             }
         } else if (tcp->state == TCP_STATE_ESTABLISHED) {

@@ -13,6 +13,7 @@
 #define TCP_HEADER_MAX_LEN          (TCP_HEADER_MIN_LEN + TCP_MAX_OPTIONS_LEN)
 #define TCP_DEFAULT_MSS             1460U  /* Ethernet MTU 1500 - 20 IP - 20 TCP */
 #define TCP_MAX_SOCKETS             32
+#define TCP_MAX_BACKLOG             8
 #define TCP_RX_BUFFER_SIZE          8192
 #define TCP_DEFAULT_WINDOW          TCP_RX_BUFFER_SIZE
 #define TCP_EPHEMERAL_PORT_MIN      49152U
@@ -91,6 +92,15 @@ typedef struct tcp_socket {
     uint16_t            remote_port;    /* Connected peer port (host byte order) */
     uint32_t            remote_ip;      /* Connected peer IPv4 (network byte order) */
     bool                active;         /* Allocation flag */
+
+    /* The table lock protects pending ownership and ingress references. */
+    struct tcp_socket*  parent;
+    struct tcp_socket*  pending[TCP_MAX_BACKLOG];
+    size_t              pending_count;
+    size_t              backlog;
+    unsigned            ingress_refs;
+    bool                accept_ready;
+    bool                retired;
 
     /* Send Sequence Variables (RFC 793 Section 3.2) */
     uint32_t            snd_una;        /* Oldest unacknowledged sequence number */
@@ -187,6 +197,9 @@ int tcp_send_rst(uint32_t src_ip,
 int tcp_socket_create(tcp_socket_t** out_sock);
 int tcp_socket_bind(tcp_socket_t* sock, uint32_t local_ip, uint16_t local_port);
 int tcp_socket_listen(tcp_socket_t* sock);
+int tcp_socket_listen_backlog(tcp_socket_t* sock, size_t backlog);
+bool tcp_socket_accept_ready(tcp_socket_t* listener);
+int tcp_socket_accept(tcp_socket_t* listener, tcp_socket_t** out_child);
 int tcp_socket_connect(tcp_socket_t* sock, uint32_t remote_ip, uint16_t remote_port);
 int tcp_socket_close(tcp_socket_t* sock);
 int tcp_socket_send(tcp_socket_t* sock, const void* data, size_t len);

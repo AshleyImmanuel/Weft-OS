@@ -80,7 +80,7 @@ typedef uint16_t in_port_t;
 
 /* Maximum Resource Limits */
 #define SOCKET_MAX_TABLE    64
-#define SOCKET_MAX_BACKLOG  8
+#define SOCKET_MAX_BACKLOG  TCP_MAX_BACKLOG
 
 /* Generic IPv4 Address Container (Network Byte Order) */
 struct in_addr {
@@ -127,7 +127,6 @@ typedef struct zefite_socket {
     bool                 stream_sending; /* Pins descriptor storage across TCP dispatch. */
     bool                 nonblocking;   /* Non-blocking mode flag */
     int                  error;         /* Last recorded SO_ERROR */
-    int                  backlog;       /* Listen backlog depth */
     uint32_t             rcvtimeo_ms;   /* Receive timeout in milliseconds */
     uint32_t             sndtimeo_ms;   /* Send timeout in milliseconds */
     bool                 reuseaddr;     /* SO_REUSEADDR flag */
@@ -142,10 +141,6 @@ typedef struct zefite_socket {
             net_queue_t  rx_queue;      /* Inbound datagram queue */
         } raw;
     } proto;
-
-    /* Accept Queue for Listening Stream Sockets */
-    struct zefite_socket* pending_conns[SOCKET_MAX_BACKLOG];
-    size_t               pending_count;
 
     /* Associated VFS Nodes */
     vfs_node_t*          vnode;         /* VFS node (type VFS_NODE_SOCKET) */

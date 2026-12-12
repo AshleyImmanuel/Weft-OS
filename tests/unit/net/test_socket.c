@@ -410,7 +410,9 @@ static void test_tcp_socket_handshake_and_stream_transfer(void) {
     TEST_ASSERT(rc == EOK);
 
     TEST_ASSERT(s_cli->proto.tcp->state == TCP_STATE_ESTABLISHED);
-    TEST_ASSERT(s_listen->proto.tcp->state == TCP_STATE_ESTABLISHED);
+    TEST_ASSERT(s_listen->proto.tcp->state == TCP_STATE_LISTEN);
+    int16_t events;
+    TEST_ASSERT(socket_poll(s_listen, POLLIN | POLLOUT, &events) == EOK && events == POLLIN);
 
     /* Server accepts connection */
     struct sockaddr_in peer_addr;
@@ -424,9 +426,10 @@ static void test_tcp_socket_handshake_and_stream_transfer(void) {
     TEST_ASSERT(net_ntohs(peer_addr.sin_port) == 54321);
     TEST_ASSERT(peer_addr.sin_addr.s_addr == net_ipv4(127, 0, 0, 1));
 
-    /* Verify listening socket returned to TCP_STATE_LISTEN */
+    /* Accept leaves the listening endpoint on its original port. */
     TEST_ASSERT(s_listen->proto.tcp != NULL);
     TEST_ASSERT(s_listen->proto.tcp->state == TCP_STATE_LISTEN);
+    TEST_ASSERT(s_listen->proto.tcp->local_port == 8080);
     check_stream_send_retry(&lo_dev, s_cli, s_accepted);
 
     /* Send stream data from client to accepted server socket */
@@ -486,6 +489,133 @@ static void test_tcp_socket_handshake_and_stream_transfer(void) {
     TEST_ASSERT(rc == EOK);
 
     printf("[PASS] test_tcp_socket_handshake_and_stream_transfer\n");
+}
+
+static void pump_packets(net_device_t* dev, size_t count) {
+    for (size_t i = 0; i < count; i++) TEST_ASSERT(pump_loopback(dev) == EOK);
+}
+
+static int reject_syn_ack(net_device_t* dev, const void* frame, size_t len) {
+    (void)frame;
+    (void)len;
+    dev->net_ops = loopback_get_ops();
+    return -ENOBUFS;
+}
+
+static void test_tcp_listener_backlog(void) {
+    device_subsystem_init();
+    eth_registry_init(eth_get_default_registry());
+    net_device_t lo;
+    TEST_ASSERT(loopback_init(&lo) == EOK);
+    ipv4_init();
+    tcp_init();
+    vfs_init();
+    socket_subsystem_init();
+
+    struct sockaddr_in address = { .sin_family = AF_INET, .sin_port = net_htons(8081) };
+    zefite_socket_t* listener;
+    TEST_ASSERT(socket_create(AF_INET, SOCK_STREAM, 0, &listener) == EOK);
+    TEST_ASSERT(socket_bind(listener, (struct sockaddr*)&address, sizeof(address)) == EOK);
+    TEST_ASSERT(socket_listen(listener, 2) == EOK);
+    address.sin_addr.s_addr = net_ipv4(127, 0, 0, 1);
+
+    zefite_socket_t* failed;
+    TEST_ASSERT(socket_create(AF_INET, SOCK_STREAM, 0, &failed) == EOK);
+    TEST_ASSERT(socket_connect(failed, (struct sockaddr*)&address, sizeof(address)) == EOK);
+    net_device_ops_t ops = *loopback_get_ops();
+    ops.transmit = reject_syn_ack;
+    lo.net_ops = &ops;
+    TEST_ASSERT(pump_loopback(&lo) == -ENOBUFS);
+    TEST_ASSERT(socket_close(failed) == EOK);
+
+    /* Reset before and after handshake completion must release the pending slot. */
+    for (int complete = 0; complete <= 1; complete++) {
+        TEST_ASSERT(socket_create(AF_INET, SOCK_STREAM, 0, &failed) == EOK);
+        TEST_ASSERT(socket_connect(failed, (struct sockaddr*)&address, sizeof(address)) == EOK);
+        pump_packets(&lo, complete ? 3 : 1);
+        tcp_socket_t* peer = failed->proto.tcp;
+        net_pkt_t reset;
+        TEST_ASSERT(tcp_build_segment(&reset, peer->local_ip, peer->remote_ip, peer->local_port,
+                                      peer->remote_port, peer->snd_nxt, 0, TCP_FLAG_RST,
+                                      0, NULL, 0) == EOK);
+        ipv4_header_t ip = { .src_ip = peer->local_ip, .dest_ip = peer->remote_ip };
+        TEST_ASSERT(tcp_rx_handler(&lo, &ip, reset.data, reset.length) == EOK);
+        TEST_ASSERT(!tcp_socket_accept_ready(listener->proto.tcp));
+        if (!complete) pump_packets(&lo, 3);
+        TEST_ASSERT(socket_close(failed) == EOK);
+        if (complete) pump_packets(&lo, 2);
+    }
+
+    zefite_socket_t* clients[3];
+    for (size_t i = 0; i < 3; i++) {
+        TEST_ASSERT(socket_create(AF_INET, SOCK_STREAM, 0, &clients[i]) == EOK);
+        TEST_ASSERT(socket_connect(clients[i], (struct sockaddr*)&address, sizeof(address)) == EOK);
+    }
+    pump_packets(&lo, 3);
+    int16_t events;
+    zefite_socket_t* child;
+    TEST_ASSERT(socket_poll(listener, POLLIN | POLLOUT, &events) == EOK && events == 0);
+    TEST_ASSERT(socket_accept(listener, NULL, NULL, &child) == -EAGAIN && child == NULL);
+    pump_packets(&lo, 4);
+    TEST_ASSERT(clients[2]->proto.tcp->state == TCP_STATE_SYN_SENT && lo.rx_queue.count == 0);
+    TEST_ASSERT(socket_poll(listener, POLLIN | POLLOUT, &events) == EOK && events == POLLIN);
+
+    size_t bytes;
+    TEST_ASSERT(socket_send(clients[1], "B", 1, 0, &bytes) == EOK && bytes == 1);
+    TEST_ASSERT(socket_send(clients[0], "A", 1, 0, &bytes) == EOK && bytes == 1);
+    pump_packets(&lo, 4);
+    TEST_ASSERT(socket_shutdown(clients[1], SHUT_WR) == EOK);
+    pump_packets(&lo, 2);
+
+    /* Descriptor pressure must leave both completed handshakes queued for retry. */
+    zefite_socket_t* fillers[SOCKET_MAX_TABLE - 4];
+    for (size_t i = 0; i < sizeof(fillers) / sizeof(*fillers); i++)
+        TEST_ASSERT(socket_create(AF_INET, SOCK_RAW, IPPROTO_ICMP, &fillers[i]) == EOK);
+    TEST_ASSERT(socket_accept(listener, NULL, NULL, &child) == -ENFILE && child == NULL);
+    for (size_t i = 0; i < sizeof(fillers) / sizeof(*fillers); i++)
+        TEST_ASSERT(vfs_close(fillers[i]->vfile) == EOK);
+
+    /* Accept must succeed even when there is no free TCP control block. */
+    tcp_socket_t* reserved[TCP_MAX_SOCKETS];
+    size_t count = 0;
+    tcp_socket_t* spare;
+    while (tcp_socket_create(&spare) == EOK) reserved[count++] = spare;
+    TEST_ASSERT(count == TCP_MAX_SOCKETS - 6);
+    zefite_socket_t* accepted[2];
+    for (size_t i = 0; i < 2; i++) {
+        struct sockaddr_in peer;
+        socklen_t length = sizeof(peer);
+        TEST_ASSERT(socket_accept(listener, (struct sockaddr*)&peer, &length, &accepted[i]) == EOK);
+        TEST_ASSERT(net_ntohs(peer.sin_port) == clients[i]->proto.tcp->local_port);
+        TEST_ASSERT(accepted[i]->proto.tcp->local_ip == address.sin_addr.s_addr);
+        char value;
+        TEST_ASSERT(socket_recv(accepted[i], &value, 1, 0, &bytes) == EOK);
+        TEST_ASSERT(bytes == 1 && value == "AB"[i]);
+    }
+    TEST_ASSERT(socket_poll(listener, POLLIN, &events) == EOK && events == 0);
+    TEST_ASSERT(socket_accept(listener, NULL, NULL, &child) == -EAGAIN && child == NULL);
+    for (size_t i = 0; i < count; i++) TEST_ASSERT(tcp_socket_close(reserved[i]) == EOK);
+
+    /* A new completed handshake and a half-open both belong to the listener. */
+    zefite_socket_t* later[2];
+    for (size_t i = 0; i < 2; i++) {
+        TEST_ASSERT(socket_create(AF_INET, SOCK_STREAM, 0, &later[i]) == EOK);
+        TEST_ASSERT(socket_connect(later[i], (struct sockaddr*)&address, sizeof(address)) == EOK);
+        pump_packets(&lo, i == 0 ? 3 : 1);
+    }
+    TEST_ASSERT(socket_poll(listener, POLLIN, &events) == EOK && events == POLLIN);
+    TEST_ASSERT(socket_close(listener) == EOK);
+    count = 0;
+    while (tcp_socket_create(&spare) == EOK) reserved[count++] = spare;
+    TEST_ASSERT(count == TCP_MAX_SOCKETS - 7);
+    for (size_t i = 0; i < count; i++) TEST_ASSERT(tcp_socket_close(reserved[i]) == EOK);
+    pump_packets(&lo, 3); /* Outstanding SYN-ACK, final ACK, then closed-port reset. */
+    TEST_ASSERT(socket_send(clients[0], "C", 1, 0, &bytes) == EOK);
+    pump_packets(&lo, 2);
+    char value;
+    TEST_ASSERT(socket_recv(accepted[0], &value, 1, 0, &bytes) == EOK && bytes == 1 && value == 'C');
+    TEST_ASSERT(socket_recv(accepted[1], &value, 1, 0, &bytes) == EOK && bytes == 0);
+    printf("[PASS] test_tcp_listener_backlog\n");
 }
 
 /* 5. Transparent Virtual Filesystem (VFS) Integration */
@@ -782,13 +912,14 @@ int main(void) {
     test_socket_options();
     test_udp_socket_communication_loopback();
     test_tcp_socket_handshake_and_stream_transfer();
+    test_tcp_listener_backlog();
     test_vfs_file_descriptor_integration();
     test_socket_event_polling();
     test_syscall_abi_socket_dispatch();
     test_raw_socket_layer();
 
     printf("==============================================================================\n");
-    printf("ALL 8 SOCKET UNIT TEST SUITES PASSED (100%% Success Rate)\n");
+    printf("ALL 9 SOCKET UNIT TEST SUITES PASSED (100%% Success Rate)\n");
     printf("==============================================================================\n");
     return 0;
 }

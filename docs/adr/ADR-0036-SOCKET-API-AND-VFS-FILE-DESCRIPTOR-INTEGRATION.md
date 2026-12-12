@@ -116,13 +116,11 @@ To satisfy POSIX "everything is a file" semantics while maintaining Zefite OS ca
 
 ### 3.4 Connection Handling and Accept Semantics
 
-For connection-oriented stream sockets (`SOCK_STREAM`):
-1. **`socket_listen(sock, backlog)`**: Configures the socket for incoming connection acceptance and marks the underlying TCP socket state as `TCP_STATE_LISTEN`.
-2. **Incoming Connection Processing**: When an incoming three-way handshake completes on the listening endpoint:
-   - `socket_accept(listen_sock, ...)` creates a new child socket (`client_sock`) allocated from `g_socket_table`.
-   - The established connection control block is transferred to `client_sock`.
-   - A fresh `tcp_socket_t` is allocated and bound to `listen_sock`, returning `listen_sock` immediately to `TCP_STATE_LISTEN` to accept subsequent connections.
-   - The client's remote address and port are written to the caller's `struct sockaddr_in`.
+A stream listener keeps its original TCP endpoint and bound address through every accept. TCP reserves one child control block per incoming connection. For a wildcard bind, each child records the local destination address from the SYN. Packets for that four-tuple go to the child while new peers can still reach the listener.
+
+The backlog counts half-open and completed, unaccepted children together. The socket API accepts depths 1 through `SOCKET_MAX_BACKLOG` (8) and uses 8 for other values. When the backlog or TCP table is full, TCP drops the new SYN. A rejected local SYN-ACK submission or a peer reset releases the pending slot.
+
+A completed handshake makes the listener readable. Accept takes the oldest arrival that has completed its handshake, including a peer that has already half-closed. An empty queue returns `-EAGAIN`. The descriptor and VFS resources are reserved before TCP transfers ownership, so an allocation error leaves the connection available for retry. Closing the listener discards its pending children. Previously accepted descriptors retain their streams.
 
 ### 3.5 Event Polling Engine
 
