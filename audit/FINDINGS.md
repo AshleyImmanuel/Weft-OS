@@ -6,6 +6,18 @@ Scope: `a92b987b353db6fc8e9c8b90f7a4bbc8b4d0b27e`. IDs refer to grouped engineer
 
 For a source finding, reproduce the review by checking out the revision above and following the functions and lines in the order described. The expected contract and consequence, proposed correction, regression check and result are given for each record. **Implemented solution for every open record: none in Phase A.** A proposed check is not a passing test. Unless an individual result says otherwise, runtime reachability, concurrency and hardware effects remain unverified. See the [phase report](../docs/phase-reports/PHASE_REPORT_AUDIT_A.md) for executable commands and measurements and the [coverage register](COVERAGE.tsv) for the 380 individual questions.
 
+### Earlier ledger identifiers
+
+The development checkout used these identifiers for its review of `a92b987`. Use the published finding for the disposition and verification record.
+
+| Earlier ID | Subject | Published ID |
+|---|---|---|
+| ZEF-A-001 | Interrupt entry ABI | IR03 |
+| ZEF-A-002 | Active page-table root | VM01 |
+| ZEF-A-003 | Large-page operations and unmap errors | VM02, VM05 |
+| ZEF-A-004 | Null page mapping | VM07 |
+| ZEF-A-005 | Range arithmetic and physical address width | VM04 |
+
 ## VM01 · Confirmed defect · Critical
 
 - Owner items: 1-8,29-33,42,292. Status: OPEN.
