@@ -26,40 +26,6 @@ zefite_add_e2e_test(
     "${CMAKE_CURRENT_SOURCE_DIR}/e2e_tests_u14_foundation.c"
 )
 
-# Header-gated Stage I (I01-I12) AI Platform E2E suite
-set(_e2e_stage_i_headers
-    ai_policy.h
-    ai_tool_registry.h
-    ai_perm_engine.h
-    ai_audit.h
-    ai_provider.h
-    ai_cloud_adapter.h
-    ai_local_adapter.h
-    ai_task_router.h
-    ai_secret_store.h
-    ai_settings_ui.h
-    ai_actions.h
-)
-
-set(_e2e_missing_ai_headers "")
-foreach(_hdr IN LISTS _e2e_stage_i_headers)
-    if(NOT EXISTS "${ZEFITE_ROOT_DIR}/kernel/include/zefite/ai/${_hdr}")
-        list(APPEND _e2e_missing_ai_headers "${_hdr}")
-    endif()
-endforeach()
-
-file(GLOB _e2e_ai_sources "${ZEFITE_ROOT_DIR}/kernel/ai/*.c")
-
-if(NOT _e2e_missing_ai_headers AND _e2e_ai_sources)
-    zefite_add_e2e_test(
-        e2e_tests_stage_i_ai
-        "${CMAKE_CURRENT_SOURCE_DIR}/e2e_tests_stage_i.c"
-        ${_e2e_ai_sources}
-    )
-else()
-    message(STATUS "[e2e] Stage I target e2e_tests_stage_i_ai gated; missing headers: ${_e2e_missing_ai_headers}")
-endif()
-
 # Header-gated Stage K/L (H01-H12, R01-R14) Live USB, HW Matrix, Installer & BootMgr E2E suite
 set(_e2e_stage_kl_headers
     "live/live_boot.h"

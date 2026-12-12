@@ -45,10 +45,6 @@ int pkg_accounting_measure(const pkg_txn_store_t *store,
                 out_report->driver_ext_pack_bytes += sz;
                 out_report->optional_capability_count++;
                 break;
-            case CAP_PACK_AI_PLATFORM:
-                out_report->ai_platform_pack_bytes += sz;
-                out_report->optional_capability_count++;
-                break;
             default:
                 out_report->optional_pack_bytes += sz;
                 out_report->optional_capability_count++;
@@ -89,10 +85,9 @@ int pkg_accounting_measure(const pkg_txn_store_t *store,
 
     out_report->all_optional_packs_total_bytes =
         out_report->optional_pack_bytes +
-        out_report->driver_ext_pack_bytes +
-        out_report->ai_platform_pack_bytes;
+        out_report->driver_ext_pack_bytes;
 
-    /* Clean GP base measurement excludes optional packs, AI pack, and cache. */
+    /* Clean GP base measurement excludes optional packs and cache. */
     out_report->gp_clean_installed_total_bytes =
         out_report->gp_base_declared_bytes + out_report->image_allocated_bytes;
 
@@ -123,12 +118,12 @@ int pkg_accounting_format_report(const pkg_footprint_report_t *report,
         return -EINVAL;
     }
     ksnprintf(out_buf, buf_cap,
-              "GP_BASE=%lluB (img_alloc=%lluB kern=%lluB) OPTIONAL=%lluB AI=%lluB CACHE=%lluB",
+              "GP_BASE=%lluB (img_alloc=%lluB kern=%lluB) OPTIONAL=%lluB DRV_EXT=%lluB CACHE=%lluB",
               (unsigned long long)report->gp_clean_installed_total_bytes,
               (unsigned long long)report->image_allocated_bytes,
               (unsigned long long)report->image_actual_kernel_bytes,
               (unsigned long long)report->optional_pack_bytes,
-              (unsigned long long)report->ai_platform_pack_bytes,
+              (unsigned long long)report->driver_ext_pack_bytes,
               (unsigned long long)report->repo_cache_payload_bytes);
     return 0;
 }

@@ -21,7 +21,7 @@ int gp_mode_sync_from_store(gp_mode_profile_t *prof,
     }
 
     prof->gp_mode_enabled = true;
-    prof->ai_pack_installed = false;
+    prof->active_profile = GP_PROFILE_GENERAL_PURPOSE;
     prof->base_pkg_count = 0;
     prof->optional_pkg_count = 0;
 
@@ -35,26 +35,14 @@ int gp_mode_sync_from_store(gp_mode_profile_t *prof,
             case CAP_PACK_MODE:
                 prof->base_pkg_count++;
                 break;
-            case CAP_PACK_AI_PLATFORM:
-                prof->ai_pack_installed = true;
-                prof->optional_pkg_count++;
-                break;
             default:
                 prof->optional_pkg_count++;
                 break;
         }
     }
 
-    if (!prof->ai_pack_installed) {
-        prof->ai_platform_active = false;
-        if (prof->active_profile == GP_PROFILE_AI_ASSISTED) {
-            prof->active_profile = GP_PROFILE_GENERAL_PURPOSE;
-        }
-    }
-
     if (settings) {
         settings->caps.general_purpose_enabled = true;
-        settings_set_ai_platform(settings, prof->ai_platform_active);
     }
     return 0;
 }
@@ -75,8 +63,8 @@ int gp_mode_verify_clean_install(const gp_mode_profile_t *prof,
         if (!inst->active) {
             continue;
         }
-        if (inst->manifest.pack_class == CAP_PACK_AI_PLATFORM) {
-            /* Clean GP install must never silently pre-install optional AI pack. */
+        if (inst->manifest.pack_class != CAP_PACK_BASE && inst->manifest.pack_class != CAP_PACK_MODE) {
+            /* Clean GP install must never silently pre-install optional packs. */
             return -EEXIST;
         }
     }
@@ -97,22 +85,8 @@ int gp_mode_request_switch(gp_mode_profile_t *prof,
 
     if (target == GP_PROFILE_GENERAL_PURPOSE) {
         prof->active_profile = GP_PROFILE_GENERAL_PURPOSE;
-        prof->ai_platform_active = false;
         kstrlcpy(prof->status_banner, "General Purpose Mode (Default Active)", sizeof(prof->status_banner));
-    } else if (target == GP_PROFILE_AI_ASSISTED) {
-        if (!prof->ai_pack_installed) {
-            kstrlcpy(prof->status_banner, "AI platform pack not installed", sizeof(prof->status_banner));
-            return -ENOENT;
-        }
-        prof->active_profile = GP_PROFILE_AI_ASSISTED;
-        prof->ai_platform_active = true;
-        kstrlcpy(prof->status_banner, "AI Assisted Mode Active", sizeof(prof->status_banner));
-    } else {
-        return -EINVAL;
+        return 0;
     }
-
-    if (settings) {
-        settings_set_ai_platform(settings, prof->ai_platform_active);
-    }
-    return 0;
+    return -ENOTSUP;
 }

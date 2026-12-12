@@ -20,7 +20,6 @@ Version 1.0 | 15 October 2026
 - Display server, window compositor, font rasterization, and desktop shell.
 - Device discovery, hotplug manager, and service supervisor.
 - Package manager, update engine, and recovery daemon.
-- AI action broker, permission prompt engine, and model adapters.
 - User applications and terminal shells.
 
 Moving any user-space service into kernel space requires an approved Architecture Decision Record (ADR) demonstrating measurable performance benefits without unacceptable security compromise.
@@ -82,8 +81,3 @@ Weft OS adopts an industry-standard, tier-appropriate language strategy aligned 
 - Compositor directly controls the graphical framebuffer.
 - Usability presets (Windows, macOS, Ubuntu) are presentation-layer themes and keybinding maps over the same window-management IPC APIs.
 - Modifier key remapping engine decouples physical hardware keys from system modifiers.
-
-### 3.7 AI Action Broker
-- AI agents submit typed action requests (e.g., `File.Read`, `Network.Request`) to the user-space AI broker.
-- Broker validates caller identity, checks security policy, and prompts user through system UI when permissions are required.
-- Zero backdoors: AI operates strictly through the same APIs available to regular unprivileged applications.

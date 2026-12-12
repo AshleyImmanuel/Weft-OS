@@ -1,6 +1,6 @@
 # ADR-0087: AI Risk-Class Permission Engine and Segment-Bounded Scope Enforcement
 
-- Status: Accepted (Stage I / Phase I03)
+- Status: Superseded by [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md) on 12 December 2026.
 - Date: 2026-11-26
 - Owner: Zefite OS Architecture
 - Related phase and requirements: Phase I03, Master Plan I03, `docs/security/THREAT_MODEL_AI.md` (`T4`)

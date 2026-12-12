@@ -20,11 +20,11 @@ int main(void) {
     assert(pkg_txn_store_init(store, CAP_ARCH_X86_64, &host_os) == 0);
     assert(gp_files_ui_init(files, "alice") == 0);
 
-    /* Add base package, app, and optional AI pack with known sizes */
+    /* Add base package, app, and driver extension pack with known sizes */
     const struct { const char *id; cap_manifest_pack_class_t pc; uint64_t sz; const char *f; } items[3] = {
         { "org.zefite.base", CAP_PACK_BASE, 102400ULL, "/sbin/init" },
         { "org.zefite.editor", CAP_PACK_OPTIONAL, 40960ULL, "/usr/bin/edit" },
-        { "org.zefite.ai", CAP_PACK_AI_PLATFORM, 81920ULL, "/opt/ai/d" }
+        { "org.zefite.drvext", CAP_PACK_DRIVER_EXT, 81920ULL, "/opt/drv/ext" }
     };
     pkg_txn_options_t iopts = { .current_epoch = 1750000100ULL, .auto_recover_on_failure = true };
     pkg_txn_result_t res;
@@ -37,7 +37,7 @@ int main(void) {
         b.manifest.installed_size_bytes = items[i].sz;
         b.manifest.staging_size_bytes = 4;
         if (items[i].pc == CAP_PACK_BASE) b.manifest.removal.behavior = CAP_REMOVAL_PROTECTED_BASE;
-        const uint8_t d[4] = "CODE";
+        const uint8_t d[4] = { 'C', 'O', 'D', 'E' };
         uint8_t h[SHA256_DIGEST_SIZE];
         sha256_hash(d, 4, h);
         assert(cap_manifest_add_file(&b.manifest, items[i].f, CAP_FILE_BINARY, 4, 0755, h, false) == 0);

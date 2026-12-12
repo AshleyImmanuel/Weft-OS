@@ -21,7 +21,6 @@ int settings_init(settings_app_t *app) {
     app->a11y.focus_border_width = 2;
 
     app->caps.general_purpose_enabled = true;
-    app->caps.ai_platform_enabled = false;
 
     app->current_tab = SETTINGS_TAB_PRESETS;
     app->selected_option = 0;
@@ -118,15 +117,6 @@ int settings_set_a11y(settings_app_t *app, bool high_contrast, bool large_text, 
     if (high_contrast) {
         settings_set_theme(app, THEME_PRESET_HIGH_CONTRAST);
     }
-    return 0;
-}
-
-int settings_set_ai_platform(settings_app_t *app, bool enabled) {
-    if (!app) {
-        return -EINVAL;
-    }
-
-    app->caps.ai_platform_enabled = enabled;
     return 0;
 }
 
@@ -399,11 +389,6 @@ int settings_render(settings_app_t *app, surface_t *target) {
             content_y += 32;
 
             surface_draw_string(target, content_x + 4, content_y, "[X] General Purpose Mode (Baseline: Active)", font, app->text_color, 0, true, NULL);
-            content_y += 24;
-
-            char buf[64];
-            ksnprintf(buf, sizeof(buf), "[%c] AI Assistance Platform (Optional Pack)", app->caps.ai_platform_enabled ? 'X' : ' ');
-            surface_draw_string(target, content_x + 4, content_y, buf, font, app->text_color, 0, true, NULL);
             content_y += 28;
 
             if (app->cap_ui_view && app->cap_ui_view->item_count > 0) {

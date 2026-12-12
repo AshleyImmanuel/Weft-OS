@@ -1,7 +1,7 @@
 # ADR-0096: AI Platform Milestone Freeze Gate (I12)
 
 ## Status
-Accepted
+Superseded by [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md) on 12 December 2026.
 
 ## Context
 Stage I concludes with a milestone freeze gate validating that the optional AI pack stays within its provisional 2 GiB budget (excluding model weights) and passes all usability checks.

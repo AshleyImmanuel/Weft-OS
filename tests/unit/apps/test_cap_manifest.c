@@ -119,6 +119,19 @@ static void test_valid_manifests_and_host_compat(void) {
     assert(cap_manifest_seal_digest(&devtools) == 0);
     assert(cap_manifest_validate_against_host(&devtools, CAP_ARCH_X86_64, &host_ver, &res) == -EPROTONOSUPPORT);
 
+    /* Signed manifests and repository indexes encode the driver class as 4. */
+    assert(CAP_PACK_DRIVER_EXT == 4);
+    devtools.pack_class = (cap_manifest_pack_class_t)4;
+    assert(cap_manifest_seal_digest(&devtools) == 0);
+    assert(cap_manifest_validate(&devtools, &res) == 0);
+    devtools.pack_class = (cap_manifest_pack_class_t)3;
+    assert(cap_manifest_seal_digest(&devtools) == 0);
+    assert(cap_manifest_validate(&devtools, &res) == -EINVAL);
+    devtools.pack_class = CAP_PACK_OPTIONAL;
+    devtools.permissions.scopes |= (1U << 7);
+    assert(cap_manifest_seal_digest(&devtools) == 0);
+    assert(cap_manifest_validate(&devtools, &res) == -EINVAL);
+
     /* Base pack with protected removal */
     cap_manifest_t base;
     assert(cap_manifest_init_defaults(&base, "org.zefite.base.core",
@@ -375,20 +388,20 @@ static void test_kv_parser_valid_and_malformed(void) {
     /* Build canonical digest for a manifest we will serialize as key=value text */
     cap_manifest_t expected;
     assert(cap_manifest_init_defaults(&expected,
-                                      "org.zefite.ai.broker",
-                                      "AI Action Broker",
+                                      "org.zefite.media.suite",
+                                      "Media Suite",
                                       "org.zefite.official") == 0);
-    strncpy(expected.description, "Permission-gated AI action broker",
+    strncpy(expected.description, "Optional sandboxed media suite",
             sizeof(expected.description) - 1);
     app_contract_version_init(&expected.version, 1, 1, 0);
     app_contract_version_init(&expected.min_os_version, 1, 0, 0);
-    expected.pack_class = CAP_PACK_AI_PLATFORM;
+    expected.pack_class = CAP_PACK_OPTIONAL;
     expected.supported_archs = CAP_ARCH_X86_64 | CAP_ARCH_ARM64;
     expected.update_channel = CAP_CHANNEL_BETA;
     expected.download_size_bytes = 512000;
     expected.installed_size_bytes = 1024000;
     expected.staging_size_bytes = 512000;
-    expected.permissions.scopes = CAP_PERM_IPC | CAP_PERM_AI_BROKER;
+    expected.permissions.scopes = CAP_PERM_IPC | CAP_PERM_DISPLAY;
     expected.permissions.cap_rights_mask = CAP_RIGHT_READ | CAP_RIGHT_WRITE;
 
     cap_version_constraint_t vc;
@@ -399,13 +412,13 @@ static void test_kv_parser_valid_and_malformed(void) {
                                        CAP_DEP_REQUIRED_RUNTIME, &vc) == 0);
 
     uint8_t fhash[SHA256_DIGEST_SIZE];
-    fill_test_sha256(fhash, "ai-broker-bin");
+    fill_test_sha256(fhash, "media-suite-bin");
     char fhash_hex[SHA256_HEX_STRING_SIZE];
     sha256_to_hex(fhash, fhash_hex);
 
-    assert(cap_manifest_add_service(&expected, "zefite-aibroker", "/usr/bin/zefite-aibroker",
+    assert(cap_manifest_add_service(&expected, "zefite-mediasvc", "/usr/bin/zefite-mediasvc",
                                     CAP_SVC_START_ON_DEMAND, APP_RESTART_ON_FAILURE, 5, 5) == 0);
-    assert(cap_manifest_add_file(&expected, "/usr/bin/zefite-aibroker", CAP_FILE_BINARY,
+    assert(cap_manifest_add_file(&expected, "/usr/bin/zefite-mediasvc", CAP_FILE_BINARY,
                                  262144, 0755, fhash, false) == 0);
 
     expected.removal.behavior = CAP_REMOVAL_STANDARD;
@@ -415,15 +428,15 @@ static void test_kv_parser_valid_and_malformed(void) {
 
     expected.recovery.rollback_strategy = CAP_ROLLBACK_DISABLE_FEATURE;
     expected.recovery.health_check_kind = CAP_HEALTH_IPC_ENDPOINT;
-    strncpy(expected.recovery.health_target, "org.zefite.ai.broker.ctl",
+    strncpy(expected.recovery.health_target, "org.zefite.media.suite.ctl",
             sizeof(expected.recovery.health_target) - 1);
     expected.recovery.health_timeout_ms = 2500;
     expected.recovery.checkpoint_required = true;
-    strncpy(expected.recovery.recovery_instructions, "Disable AI broker pack",
+    strncpy(expected.recovery.recovery_instructions, "Disable media suite pack",
             sizeof(expected.recovery.recovery_instructions) - 1);
 
     expected.signature.algorithm = CAP_SIG_ALG_ED25519;
-    strncpy(expected.signature.key_id, "ai-key-01", sizeof(expected.signature.key_id) - 1);
+    strncpy(expected.signature.key_id, "media-key-01", sizeof(expected.signature.key_id) - 1);
     expected.signature.timestamp_epoch = 1792400123ULL;
     expected.signature.signature_len = 8;
     for (int i = 0; i < 8; i++) expected.signature.signature[i] = (uint8_t)(0x11 * (i + 1));
@@ -435,25 +448,25 @@ static void test_kv_parser_valid_and_malformed(void) {
     char kv_buf[4096];
     int written = snprintf(kv_buf, sizeof(kv_buf),
         "# Zefite Capability Manifest\n"
-        "cap_id=org.zefite.ai.broker\n"
-        "display_name=AI Action Broker\n"
-        "description=Permission-gated AI action broker\n"
+        "cap_id=org.zefite.media.suite\n"
+        "display_name=Media Suite\n"
+        "description=Optional sandboxed media suite\n"
         "version=1.1.0\n"
         "min_os_version=1.0.0\n"
-        "pack_class=ai\n"
+        "pack_class=optional\n"
         "archs=x86_64,arm64\n"
         "channel=beta\n"
         "download_size=512000\n"
         "installed_size=1024000\n"
         "staging_size=512000\n"
-        "perm_scopes=ipc,ai_broker\n"
+        "perm_scopes=ipc,display\n"
         "perm_rights=0x03\n"
         "dep=required|org.zefite.base.core|>=1.0.0\n"
-        "service=zefite-aibroker|/usr/bin/zefite-aibroker|on_demand|on_failure|5|5\n"
-        "file=/usr/bin/zefite-aibroker|binary|262144|0755|%s|0\n"
+        "service=zefite-mediasvc|/usr/bin/zefite-mediasvc|on_demand|on_failure|5|5\n"
+        "file=/usr/bin/zefite-mediasvc|binary|262144|0755|%s|0\n"
         "removal=standard|1|0|1||\n"
-        "recovery=disable_feature|ipc_endpoint|org.zefite.ai.broker.ctl|2500|1|Disable AI broker pack\n"
-        "sig=ed25519|org.zefite.official|ai-key-01|1792400123|1122334455667788\n"
+        "recovery=disable_feature|ipc_endpoint|org.zefite.media.suite.ctl|2500|1|Disable media suite pack\n"
+        "sig=ed25519|org.zefite.official|media-key-01|1792400123|1122334455667788\n"
         "digest=%s\n",
         fhash_hex, digest_hex);
     assert(written > 0 && (size_t)written < sizeof(kv_buf));
@@ -462,12 +475,15 @@ static void test_kv_parser_valid_and_malformed(void) {
     cap_manifest_validation_result_t res;
     int rc = cap_manifest_parse_kv(&parsed, kv_buf, (size_t)written, &res);
     assert(rc == 0);
-    assert(strcmp(parsed.cap_id, "org.zefite.ai.broker") == 0);
+    assert(strcmp(parsed.cap_id, "org.zefite.media.suite") == 0);
     assert(parsed.dep_count == 1);
     assert(parsed.service_count == 1);
     assert(parsed.file_count == 1);
 
     /* Malformed parser inputs */
+    const char *retired_class = "pack_class=ai\n";
+    assert(cap_manifest_parse_kv(&parsed, retired_class, strlen(retired_class), &res) == -EINVAL);
+
     const char *bad_unknown_key = "cap_id=org.zefite.x\nrogue_field=123\n";
     assert(cap_manifest_parse_kv(&parsed, bad_unknown_key, strlen(bad_unknown_key), &res) == -EINVAL);
 

@@ -1,7 +1,7 @@
 # ADR-0094: AI GUI Controls and Independent Removability (I10)
 
 ## Status
-Accepted
+Superseded by [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md) on 12 December 2026.
 
 ## Context
 Users must be able to enable/disable the AI platform, toggle local-only mode, inspect registered providers, and remove AI cleanly without impacting core OS functionality.

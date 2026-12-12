@@ -575,7 +575,7 @@ static void test_kl_nogate_01_clean_gp_and_no_cyber(void) {
     E2E_ASSERT_EQ_INT(0, gp_mode_verify_clean_install(&prof, store));
     E2E_ASSERT_EQ_INT(GP_PROFILE_GENERAL_PURPOSE, prof.active_profile);
     E2E_ASSERT(prof.gp_mode_enabled == true);
-    E2E_ASSERT(prof.ai_pack_installed == false);
+    E2E_ASSERT_EQ_INT(0, (int)prof.optional_pkg_count);
     E2E_ASSERT_NO_EMOJI(prof.status_banner);
 
     image_manifest_info_t img_info;

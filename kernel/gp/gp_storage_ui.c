@@ -21,8 +21,7 @@ int gp_storage_ui_measure(const pkg_txn_store_t *store,
     out_view->total_capacity_bytes = volume_capacity_bytes;
     out_view->system_bytes = fp.gp_base_declared_bytes + fp.image_actual_kernel_bytes;
     out_view->apps_bytes = fp.optional_pack_bytes;
-    out_view->optional_packs_bytes = fp.driver_ext_pack_bytes +
-                                     fp.ai_platform_pack_bytes;
+    out_view->optional_packs_bytes = fp.driver_ext_pack_bytes;
     out_view->user_data_bytes = files_ui ? gp_files_ui_total_user_bytes(files_ui) : 0ULL;
     out_view->cache_and_staging_bytes = fp.repo_cache_payload_bytes + fp.txn_staging_overhead_bytes;
 

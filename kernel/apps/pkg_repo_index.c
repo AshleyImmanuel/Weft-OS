@@ -196,7 +196,7 @@ static int validate_entry(const pkg_repo_index_t *index,
     if (e->min_os_version.major == 0 && e->min_os_version.minor == 0 && e->min_os_version.patch == 0) {
         return cap_manifest_fail_validation(diag, -EINVAL, "index.entry.min_os_version", "zero min OS version");
     }
-    if (e->pack_class < CAP_PACK_BASE || e->pack_class > CAP_PACK_DRIVER_EXT) {
+    if (!cap_manifest_pack_class_supported(e->pack_class)) {
         return cap_manifest_fail_validation(diag, -EINVAL, "index.entry.pack_class", "invalid pack class");
     }
     if (e->supported_archs == CAP_ARCH_NONE || (e->supported_archs & ~CAP_ARCH_ANY) != 0) {
@@ -549,7 +549,7 @@ static int parse_pkg_line(pkg_repo_index_t *index, char *line) {
         parse_u64_dec(parts[10], &e.staging_size_bytes) != 0) {
         return -EINVAL;
     }
-    if (pclass > CAP_PACK_DRIVER_EXT || archs > UINT32_MAX) {
+    if (!cap_manifest_pack_class_supported(pclass) || archs > UINT32_MAX) {
         return -EINVAL;
     }
     e.pack_class = (cap_manifest_pack_class_t)pclass;

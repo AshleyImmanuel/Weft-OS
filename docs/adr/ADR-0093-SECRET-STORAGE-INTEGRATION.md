@@ -1,7 +1,7 @@
 # ADR-0093: Interim Secret Storage Integration (I09)
 
 ## Status
-Accepted
+Superseded by [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md) on 12 December 2026.
 
 ## Context
 AI provider credentials require access-controlled, lockable storage in kernel memory with UID ownership checks, TTL expiration, and SHA-256 integrity digests, avoiding plaintext secrets in logs, configs, or source.

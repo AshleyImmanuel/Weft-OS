@@ -76,7 +76,6 @@ static void test_settings_init_and_defaults(void) {
     TEST_ASSERT(app.a11y.reduced_motion == false);
     TEST_ASSERT(app.a11y.focus_border_width == 2);
     TEST_ASSERT(app.caps.general_purpose_enabled == true);
-    TEST_ASSERT(app.caps.ai_platform_enabled == false);
 }
 
 /* 2. Settings Tab Navigation */
@@ -185,16 +184,11 @@ static void test_settings_accessibility_toggles(void) {
     TEST_ASSERT(app.active_theme == THEME_PRESET_HIGH_CONTRAST);
 }
 
-/* 8. Capability Mode Toggles */
+/* 8. Capability Mode Defaults */
 static void test_settings_capability_mode_toggles(void) {
     settings_app_t app;
     TEST_ASSERT(settings_init(&app) == 0);
-
-    TEST_ASSERT(settings_set_ai_platform(&app, true) == 0);
-    TEST_ASSERT(app.caps.ai_platform_enabled == true);
-
-    TEST_ASSERT(settings_set_ai_platform(&app, false) == 0);
-    TEST_ASSERT(app.caps.ai_platform_enabled == false);
+    TEST_ASSERT(app.caps.general_purpose_enabled == true);
 }
 
 /* 9. Live System Synchronization */

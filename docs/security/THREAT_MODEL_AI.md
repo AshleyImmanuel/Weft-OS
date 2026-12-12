@@ -1,5 +1,7 @@
 # Zefite OS AI Assistance Platform Threat Model (`THREAT_MODEL_AI`)
 
+Historical threat model for the retired platform. [Retirement decision](../adr/ADR-0136-RETIRE-AI-PLATFORM.md)
+
 ## 1. Document Metadata and Scope
 - Version: 1.0
 - Date: 2026-11-26

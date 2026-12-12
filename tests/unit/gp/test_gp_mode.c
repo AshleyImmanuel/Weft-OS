@@ -51,31 +51,31 @@ int main(void) {
     assert(gp_mode_init_default(&prof) == 0);
 
     const uint8_t base_bin[] = "ZEFITE_GP_CORE";
-    const uint8_t ai_bin[] = "AI_PLATFORM_OPTIONAL";
-    pkg_archive_bundle_t b_base, b_ai;
+    const uint8_t opt_bin[] = "OPTIONAL_PACK_V1";
+    pkg_archive_bundle_t b_base, b_opt;
     build_test_pkg(&b_base, "org.zefite.gp.base", CAP_PACK_BASE, "/sbin/init",
                    base_bin, sizeof(base_bin) - 1, seed, pk);
-    build_test_pkg(&b_ai, "org.zefite.ai.platform", CAP_PACK_AI_PLATFORM, "/opt/ai/broker",
-                   ai_bin, sizeof(ai_bin) - 1, seed, pk);
+    build_test_pkg(&b_opt, "org.zefite.opt.tools", CAP_PACK_OPTIONAL, "/opt/tools/bin",
+                   opt_bin, sizeof(opt_bin) - 1, seed, pk);
 
     pkg_txn_options_t iopts = { .current_epoch = 1750000100ULL, .auto_recover_on_failure = true };
     pkg_txn_result_t res;
     assert(pkg_resolver_add_candidate(&store->universe, &b_base.manifest) == 0);
     assert(pkg_txn_apply_install(store, &trust, "org.zefite.gp.base", NULL, &b_base, 1, &iopts, &res) == 0);
 
-    /* Clean GP state: GP enabled, optional AI pack absent */
+    /* Clean GP state: GP enabled, no optional pack preinstalled */
     assert(gp_mode_sync_from_store(&prof, store, &settings) == 0);
     assert(gp_mode_verify_clean_install(&prof, store) == 0);
     assert(settings.caps.general_purpose_enabled == true);
-    assert(settings.caps.ai_platform_enabled == false);
-    assert(gp_mode_request_switch(&prof, store, &settings, GP_PROFILE_AI_ASSISTED) == -ENOENT);
+    assert(gp_mode_request_switch(&prof, store, &settings, GP_PROFILE_GENERAL_PURPOSE) == 0);
+    assert(gp_mode_request_switch(&prof, store, &settings, (gp_active_profile_t)99) == -ENOTSUP);
 
-    /* If AI pack present, verify_clean_install rejects silent preinstall claim */
-    assert(pkg_resolver_add_candidate(&store->universe, &b_ai.manifest) == 0);
-    assert(pkg_txn_apply_install(store, &trust, "org.zefite.ai.platform", NULL, &b_ai, 1, &iopts, &res) == 0);
+    /* If optional pack present, verify_clean_install rejects silent preinstall claim */
+    assert(pkg_resolver_add_candidate(&store->universe, &b_opt.manifest) == 0);
+    assert(pkg_txn_apply_install(store, &trust, "org.zefite.opt.tools", NULL, &b_opt, 1, &iopts, &res) == 0);
     assert(gp_mode_verify_clean_install(&prof, store) == -EEXIST);
-    assert(gp_mode_request_switch(&prof, store, &settings, GP_PROFILE_AI_ASSISTED) == 0);
-    assert(settings.caps.ai_platform_enabled == true);
+    assert(gp_mode_sync_from_store(&prof, store, &settings) == 0);
+    assert(prof.optional_pkg_count == 1U);
 
     free(store);
     printf("[test_gp_mode] ALL TESTS PASSED (1/1 suites)\n");

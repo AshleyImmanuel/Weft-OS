@@ -14,7 +14,7 @@ This document summarizes the 11 staged phase groups governing Weft OS and Zefite
 | **Phase G** | G01–G16 | Framebuffer, Compositor, Input Pipeline, Desktop Shell | <= 4 GiB | Integrated |
 | **Phase A** | A01–A15 | Native Application Contract, Capability Sandbox, Package Manager | <= 5 GiB | Integrated |
 | **Phase U** | U01–U14 | General Purpose Usability, Account/Settings UI, Clean Footprint | <= 30 GB (Target <= 10 GiB) | Integrated |
-| **Phase I** | I01–I12 | Optional AI Platform (Broker, Permission Engine, Adapters) | Separately measured (Target <= 2 GiB) | Integrated |
+| **Phase I** | I01–I12 | AI platform | Historical | Retired 12 December 2026 under ADR-0136 |
 | **Phase H** | H01–H12 | USB Live Boot, Hardware Matrix, Non-Destructive Media | Fits measured GP budget | Implemented and Integrated (Host-Verified; QEMU/Physical Pending) |
 | **Phase R** | R01–R14 | Dual-Boot Installer, Partition Simulator, Release Candidate | Standard install <= 30 GB | Implemented and Integrated (Host-Verified; QEMU/Physical Pending) |
 

@@ -1,7 +1,7 @@
 # ADR-0091: Local Model Adapter and No-Cloud-Fallback Invariant (I07)
 
 ## Status
-Accepted
+Superseded by [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md) on 12 December 2026.
 
 ## Context
 Local-only mode requires that local inference requests never silently fall back to cloud providers when the local runtime is unavailable or a model is not loaded.

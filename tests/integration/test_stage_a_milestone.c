@@ -91,9 +91,8 @@ static void test_stage_a_full_milestone_pipeline(void) {
     pkg_txn_store_t *store = (pkg_txn_store_t *)calloc(1, sizeof(pkg_txn_store_t));
     pkg_repo_cache_t *cache = (pkg_repo_cache_t *)calloc(1, sizeof(pkg_repo_cache_t));
     cap_ui_state_t *ui = (cap_ui_state_t *)calloc(1, sizeof(cap_ui_state_t));
-    ai_broker_t *broker = (ai_broker_t *)calloc(1, sizeof(ai_broker_t));
     app_sandbox_ctx_t *sb = (app_sandbox_ctx_t *)calloc(1, sizeof(app_sandbox_ctx_t));
-    assert(store && cache && ui && broker && sb);
+    assert(store && cache && ui && sb);
 
     assert(pkg_txn_store_init(store, CAP_ARCH_X86_64, &host_os) == 0);
     assert(pkg_repo_cache_init(cache, "https://pkg.zefite.org/stable", 3600) == 0);
@@ -107,9 +106,8 @@ static void test_stage_a_full_milestone_pipeline(void) {
     const uint8_t app_bin[] = "WORKSPACE_SUITE_V1";
     const uint8_t app_cfg[] = "WORKSPACE_USER_DATA=1";
     const uint8_t app_bin_v2[] = "WORKSPACE_SUITE_V2_PATCHED";
-    const uint8_t ai_bin[] = "AI_PLATFORM_ADAPTER_V1";
 
-    pkg_archive_bundle_t b_base, b_shared, b_app1, b_app2, b_ai;
+    pkg_archive_bundle_t b_base, b_shared, b_app1, b_app2;
     build_pkg(&b_base, "org.zefite.gp.base", CAP_PACK_BASE, 1, NULL,
               "/sbin/zefite-init", base_bin, sizeof(base_bin) - 1, NULL, NULL, 0, seed, pk);
     build_pkg(&b_shared, "org.zefite.shared.tls", CAP_PACK_OPTIONAL, 1, NULL,
@@ -120,8 +118,6 @@ static void test_stage_a_full_milestone_pipeline(void) {
     build_pkg(&b_app2, "org.zefite.app.suite", CAP_PACK_OPTIONAL, 2, "org.zefite.shared.tls",
               "/usr/bin/zsuite", app_bin_v2, sizeof(app_bin_v2) - 1,
               "/var/lib/zefite/prefs.cfg", app_cfg, sizeof(app_cfg) - 1, seed, pk);
-    build_pkg(&b_ai, "org.zefite.ai.platform", CAP_PACK_AI_PLATFORM, 1, NULL,
-              "/opt/zefite/aibrokerd", ai_bin, sizeof(ai_bin) - 1, NULL, NULL, 0, seed, pk);
 
     /* A02/A05/A06/A07: Manifest KV parsing, host validation, candidate resolution & install */
     cap_manifest_t kv_src;
@@ -168,7 +164,6 @@ static void test_stage_a_full_milestone_pipeline(void) {
     assert(pkg_resolver_add_candidate(&store->universe, &b_base.manifest) == 0);
     assert(pkg_resolver_add_candidate(&store->universe, &b_shared.manifest) == 0);
     assert(pkg_resolver_add_candidate(&store->universe, &b_app1.manifest) == 0);
-    assert(pkg_resolver_add_candidate(&store->universe, &b_ai.manifest) == 0);
 
     pkg_txn_options_t iopts = { .current_epoch = 1750000100ULL, .auto_recover_on_failure = true };
     pkg_txn_result_t res;
@@ -210,35 +205,14 @@ static void test_stage_a_full_milestone_pipeline(void) {
                                    &b_app2, 1, &iopts, &res) == 0);
     assert(mgr.total_updates_applied == 1);
 
-    /* A10/A11/A12: Sandbox + UI + AI broker checks */
+    /* A10/A11: Sandbox + Capability UI checks */
     assert(cap_ui_sync(ui, &settings, store, cache) == 0);
     assert(settings.caps.general_purpose_enabled == true);
-    assert(settings.caps.ai_platform_enabled == false);
-    assert(cap_ui_request_mode_toggle(ui, &settings, store, CAP_PACK_AI_PLATFORM, true) == -ENOENT);
 
     assert(app_sandbox_create(sb, 77, &b_app2.manifest) == 0);
     assert(app_sandbox_broker_fs(sb, "/etc/zefite/suite.conf", CAP_RIGHT_READ, NULL) == 0);
     assert(app_sandbox_broker_raw_kernel_addr(sb, 0xFFFF880000000000ULL) == -EPERM);
     app_sandbox_destroy(sb);
-
-    /* Install AI pack, activate broker, verify typed operation and shell block */
-    assert(cap_ui_execute_install(ui, &settings, store, &trust, cache,
-                                  "org.zefite.ai.platform", &b_ai, 1, &iopts, &res) == 0);
-    assert(settings.caps.ai_platform_enabled == true);
-
-    uint8_t key[32];
-    memset(key, 0x33, sizeof(key));
-    assert(ai_broker_init(broker, key, settings.caps.ai_platform_enabled) == 0);
-    ai_scoped_token_t tok;
-    assert(ai_broker_issue_token(broker, 1750000200ULL, 120,
-                                 AI_ACT_BIT(AI_ACT_READ_SETTING), "*", 1, &tok) == 0);
-    ai_action_request_t req = {
-        .action = AI_ACT_READ_SETTING,
-        .token_id = tok.token_id,
-        .current_epoch = 1750000210ULL
-    };
-    ai_action_response_t resp;
-    assert(ai_broker_execute(broker, &tok, &req, store, &settings, &resp) == 0);
 
     /* A08: Removal preserves user data and verifies shared/consistency state */
     pkg_txn_remove_options_t ropts = { .prune_unused_deps = true, .auto_recover_on_failure = true };
@@ -254,7 +228,6 @@ static void test_stage_a_full_milestone_pipeline(void) {
     assert(pkg_accounting_verify_clean_gp_budget(&fp, 0) == 0);
 
     free(sb);
-    free(broker);
     free(ui);
     free(cache);
     free(store);

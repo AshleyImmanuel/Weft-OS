@@ -30,12 +30,10 @@ jobs:
       - name: Build security-critical targets
         run: |
           cmake --build build --target \
+            unit_tests_cap_manifest \
+            unit_tests_pkg_repo \
             unit_tests_pkg_signature \
             unit_tests_app_sandbox \
-            unit_tests_ai_policy \
-            unit_tests_ai_perm_engine \
-            unit_tests_ai_audit \
-            unit_tests_ai_secret_store \
             unit_tests_usb_guard \
             unit_tests_live_policy_and_recovery \
             unit_tests_hw_storage_guard \
@@ -49,7 +47,7 @@ jobs:
       - name: Execute security boundary test suite
         run: |
           ctest --test-dir build --output-on-failure -R \
-            "unit_tests_(pkg_signature|app_sandbox|ai_policy|ai_perm_engine|ai_audit|ai_secret_store|usb_guard|live_policy_and_recovery|hw_storage_guard|hw_diag_log|disk_inventory|backup_gate|installer_txn)|e2e_tests_stage_kl"
+            "unit_tests_(pkg_signature|app_sandbox|cap_manifest|pkg_repo|usb_guard|live_policy_and_recovery|hw_storage_guard|hw_diag_log|disk_inventory|backup_gate|installer_txn)|e2e_tests_stage_kl"
 
   repo-hygiene-and-secrets:
     name: Repository Hygiene, Size Budgets & Secret Scan

@@ -1,7 +1,7 @@
 # ADR-0095: AI Usability Scenario Smoke Test (I11)
 
 ## Status
-Accepted
+Superseded by [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md) on 12 December 2026.
 
 ## Context
 Stage I requires an end-to-end smoke test verifying that all AI platform subsystems initialize coherently, interoperate, and uphold removability.

@@ -80,7 +80,6 @@
 #include "zefite/apps/pkg_update.h"
 #include "zefite/apps/app_sandbox.h"
 #include "zefite/apps/cap_ui.h"
-#include "zefite/apps/ai_broker.h"
 #include "zefite/apps/pkg_accounting.h"
 
 /* General Purpose Mode & UI Subsystem */
@@ -94,19 +93,5 @@
 #include "zefite/gp/gp_launcher_ui.h"
 #include "zefite/gp/gp_storage_ui.h"
 #include "zefite/gp/gp_recovery_ui.h"
-
-/* AI Platform Subsystem (Stage I) */
-#include "zefite/ai/ai_policy.h"
-#include "zefite/ai/ai_tool_registry.h"
-#include "zefite/ai/ai_perm_engine.h"
-#include "zefite/ai/ai_audit.h"
-#include "zefite/ai/ai_provider.h"
-#include "zefite/ai/ai_cloud_adapter.h"
-#include "zefite/ai/ai_local_adapter.h"
-#include "zefite/ai/ai_model_select.h"
-#include "zefite/ai/ai_secret_store.h"
-#include "zefite/ai/ai_gui_controls.h"
-#include "zefite/ai/ai_usability.h"
-#include "zefite/ai/ai_milestone.h"
 
 #endif /* ZEFITE_KERNEL_H */

@@ -34,9 +34,13 @@ typedef enum cap_manifest_pack_class {
     CAP_PACK_BASE = 0,       /* Core General Purpose OS component (protected) */
     CAP_PACK_OPTIONAL,       /* Standard optional application or feature pack */
     CAP_PACK_MODE,           /* Top-level OS mode profile */
-    CAP_PACK_AI_PLATFORM,    /* Optional AI broker/adapter pack */
-    CAP_PACK_DRIVER_EXT      /* Hardware/driver extension capability */
+    CAP_PACK_DRIVER_EXT = 4  /* Value 3 is reserved for retired AI packages. */
 } cap_manifest_pack_class_t;
+
+static inline bool cap_manifest_pack_class_supported(uint64_t value) {
+    return value == CAP_PACK_BASE || value == CAP_PACK_OPTIONAL ||
+           value == CAP_PACK_MODE || value == CAP_PACK_DRIVER_EXT;
+}
 
 /* Supported Hardware Architectures (Bitmask) */
 typedef enum cap_manifest_arch {
@@ -97,8 +101,7 @@ typedef enum cap_perm_scope {
     CAP_PERM_ADMIN      = (1U << 4),
     CAP_PERM_IPC        = (1U << 5),
     CAP_PERM_DISPLAY    = (1U << 6),
-    CAP_PERM_AI_BROKER  = (1U << 7),
-    CAP_PERM_ALL_MASK   = 0x000000FFU
+    CAP_PERM_ALL_MASK   = 0x0000007FU
 } cap_perm_scope_t;
 
 /* Declared Permissions Specification */

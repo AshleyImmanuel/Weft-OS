@@ -694,7 +694,7 @@ int cap_manifest_validate(const cap_manifest_t *manifest,
         return cap_manifest_fail_validation(out_result, -EINVAL, "min_os_version",
                                             "minimum OS version must be valid and non-zero");
     }
-    if (manifest->pack_class < CAP_PACK_BASE || manifest->pack_class > CAP_PACK_DRIVER_EXT) {
+    if (!cap_manifest_pack_class_supported(manifest->pack_class)) {
         return cap_manifest_fail_validation(out_result, -EINVAL, "pack_class", "unknown package classification");
     }
     if (manifest->supported_archs == CAP_ARCH_NONE || (manifest->supported_archs & ~CAP_ARCH_ANY) != 0) {

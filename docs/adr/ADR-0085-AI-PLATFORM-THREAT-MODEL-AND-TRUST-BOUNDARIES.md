@@ -1,6 +1,6 @@
 # ADR-0085: AI Platform Threat Model, Five Risk Tiers, and Trust Boundaries
 
-- Status: Accepted (Stage I / Phase I01)
+- Status: Superseded by [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md) on 12 December 2026.
 - Date: 2026-11-26
 - Owner: Zefite OS Architecture
 - Related phase and requirements: Phase I01, Master Plan I01, `PRODUCT_INVARIANTS` #5/#11, `docs/security/THREAT_MODEL_AI.md`

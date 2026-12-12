@@ -63,22 +63,6 @@ foreach(gp_int_name IN ITEMS
     add_test(NAME ${int_target} COMMAND ${int_target})
 endforeach()
 
-# Stage I (AI Platform) integration tests
-foreach(ai_int_name IN ITEMS
-    ai_usability
-    ai_milestone
-)
-    set(ai_int_target "integration_tests_${ai_int_name}")
-    add_executable(${ai_int_target}
-        "test_${ai_int_name}.c"
-        ${ZEFITE_KERNEL_FULL_CORE}
-    )
-    target_include_directories(${ai_int_target} PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
-    target_compile_definitions(${ai_int_target} PRIVATE ZEFITE_HOST_TEST=1)
-    target_compile_options(${ai_int_target} PRIVATE -Wall -Wextra)
-    add_test(NAME ${ai_int_target} COMMAND ${ai_int_target})
-endforeach()
-
 # Stage K/L (Live USB, Hardware Matrix, Installer Simulator, Dual-Boot Matrix) integration tests
 add_executable(integration_tests_live_usb
     test_live_usb.c

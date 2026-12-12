@@ -172,7 +172,7 @@ $ReleaseNotes = @"
 - Signing Policy: Checksummed release staging; NO autonomous production signing keys used.
 
 ## Highlights
-- General Purpose default operating mode (`GP_PROFILE_GENERAL_PURPOSE`) with optional AI pack isolation.
+- General Purpose default operating mode (`GP_PROFILE_GENERAL_PURPOSE`) with signed optional packages.
 - Dual-boot boot-entry manager (`bootmgr`), clean uninstall (`bootmgr_uninstall`), and update compatibility (`bootmgr_update`).
 - Transactional package updates with Ed25519 signature checks and crash-recovery journal.
 - See `docs/known-issues.md` and `docs/testing/RELEASE_CHECKLIST.md` for verified/partial/unverified matrix status.

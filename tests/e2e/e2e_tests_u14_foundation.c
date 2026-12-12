@@ -65,9 +65,8 @@ static void test_u14_gp_01_clean_mode_and_settings(void) {
     E2E_ASSERT_EQ_INT(GP_PROFILE_GENERAL_PURPOSE, prof.active_profile);
     E2E_ASSERT(prof.gp_mode_enabled == true);
     E2E_ASSERT(prof.silent_optional_install_blocked == true);
-    E2E_ASSERT(prof.ai_pack_installed == false);
+    E2E_ASSERT_EQ_INT(0, (int)prof.optional_pkg_count);
     E2E_ASSERT(settings.caps.general_purpose_enabled == true);
-    E2E_ASSERT(settings.caps.ai_platform_enabled == false);
     E2E_ASSERT_NO_EMOJI(prof.status_banner);
 
     free(store);
@@ -100,27 +99,27 @@ static void test_u14_gp_02_negative_mode_gates(void) {
     gp_mode_profile_t prof;
     E2E_ASSERT_EQ_INT(0, gp_mode_init_default(&prof));
 
-    /* Switching to uninstalled optional modes must fail with -ENOENT */
-    E2E_ASSERT_EQ_INT(-ENOENT, gp_mode_request_switch(&prof, store, &settings, GP_PROFILE_AI_ASSISTED));
+    /* Switching to unsupported profile must fail with -ENOTSUP */
+    E2E_ASSERT_EQ_INT(-ENOTSUP, gp_mode_request_switch(&prof, store, &settings, (gp_active_profile_t)99));
 
     /* Disabling silent optional install protection must fail clean-install verification */
     prof.silent_optional_install_blocked = false;
     E2E_ASSERT_EQ_INT(-EPERM, gp_mode_verify_clean_install(&prof, store));
     prof.silent_optional_install_blocked = true;
 
-    /* Clean-install verification rejects pre-installed AI platform pack */
-    static const uint8_t ai_bin[] = "AI_PACK_V1";
-    pkg_archive_bundle_t ai_b;
-    E2E_ASSERT_EQ_INT(0, e2e_build_signed_bundle(&ai_b,
-                                                 "org.zefite.ai.platform",
-                                                 "Zefite AI Platform",
+    /* Clean-install verification rejects pre-installed optional pack */
+    static const uint8_t opt_bin[] = "OPT_PACK_V1";
+    pkg_archive_bundle_t opt_b;
+    E2E_ASSERT_EQ_INT(0, e2e_build_signed_bundle(&opt_b,
+                                                 "org.zefite.opt.tools",
+                                                 "Zefite Optional Tools",
                                                  "org.zefite.official",
-                                                 CAP_PACK_AI_PLATFORM,
+                                                 CAP_PACK_OPTIONAL,
                                                  1,
                                                  64ULL * 1024ULL,
-                                                 "/opt/zefite/ai_broker",
-                                                 ai_bin,
-                                                 sizeof(ai_bin) - 1U,
+                                                 "/opt/zefite/tools",
+                                                 opt_bin,
+                                                 sizeof(opt_bin) - 1U,
                                                  NULL,
                                                  NULL,
                                                  0,
@@ -128,270 +127,18 @@ static void test_u14_gp_02_negative_mode_gates(void) {
                                                  pk,
                                                  "e2e-k2",
                                                  1750000000ULL));
-    E2E_ASSERT_EQ_INT(0, pkg_resolver_add_candidate(&store->universe, &ai_b.manifest));
+    E2E_ASSERT_EQ_INT(0, pkg_resolver_add_candidate(&store->universe, &opt_b.manifest));
 
     pkg_txn_options_t iopts = {
         .current_epoch = 1750000100ULL,
         .auto_recover_on_failure = true
     };
     pkg_txn_result_t res;
-    E2E_ASSERT_EQ_INT(0, pkg_txn_apply_install(store, &trust, "org.zefite.ai.platform",
-                                               NULL, &ai_b, 1, &iopts, &res));
+    E2E_ASSERT_EQ_INT(0, pkg_txn_apply_install(store, &trust, "org.zefite.opt.tools",
+                                               NULL, &opt_b, 1, &iopts, &res));
     E2E_ASSERT_EQ_INT(-EEXIST, gp_mode_verify_clean_install(&prof, store));
 
     free(store);
-}
-
-/* --------------------------------------------------------------------------
- * U14-AIB-01: Typed AI Broker Happy Path & Audit Ring Monotonicity
- * -------------------------------------------------------------------------- */
-static void test_u14_aib_01_broker_happy_path(void) {
-    uint8_t key[32];
-    memset(key, 0x42, sizeof(key));
-
-    ai_broker_t *broker = (ai_broker_t *)calloc(1, sizeof(ai_broker_t));
-    pkg_txn_store_t *store = (pkg_txn_store_t *)calloc(1, sizeof(pkg_txn_store_t));
-    E2E_ASSERT(broker != NULL && store != NULL);
-
-    app_contract_version_t host_os;
-    app_contract_version_init(&host_os, 1, 0, 0);
-    E2E_ASSERT_EQ_INT(0, pkg_txn_store_init(store, CAP_ARCH_X86_64, &host_os));
-
-    settings_app_t settings;
-    E2E_ASSERT_EQ_INT(0, settings_init(&settings));
-    E2E_ASSERT_EQ_INT(0, settings_set_ai_platform(&settings, true));
-    E2E_ASSERT_EQ_INT(0, ai_broker_init(broker, key, true));
-
-    ai_scoped_token_t tok;
-    uint32_t mask = AI_ACT_BIT(AI_ACT_QUERY_STATUS) | AI_ACT_BIT(AI_ACT_READ_SETTING);
-    E2E_ASSERT_EQ_INT(0, ai_broker_issue_token(broker, 1000ULL, 300ULL, mask, "*", 2U, &tok));
-    E2E_ASSERT_EQ_U64(1300ULL, tok.expires_epoch);
-    E2E_ASSERT_EQ_INT(2, tok.remaining_uses);
-
-    ai_action_request_t req1 = {
-        .action = AI_ACT_QUERY_STATUS,
-        .token_id = tok.token_id,
-        .current_epoch = 1010ULL
-    };
-    ai_action_response_t resp1;
-    E2E_ASSERT_EQ_INT(0, ai_broker_execute(broker, &tok, &req1, store, &settings, &resp1));
-    E2E_ASSERT(resp1.allowed == true);
-    E2E_ASSERT_EQ_INT(0, resp1.status_code);
-    E2E_ASSERT_NO_EMOJI(resp1.summary);
-
-    /* Exact TTL upper boundary: current_epoch == expires_epoch (1300) must succeed */
-    ai_action_request_t req2 = {
-        .action = AI_ACT_READ_SETTING,
-        .token_id = tok.token_id,
-        .current_epoch = 1300ULL
-    };
-    ai_action_response_t resp2;
-    E2E_ASSERT_EQ_INT(0, ai_broker_execute(broker, &tok, &req2, store, &settings, &resp2));
-    E2E_ASSERT(resp2.allowed == true);
-    E2E_ASSERT_NO_EMOJI(resp2.summary);
-
-    E2E_ASSERT_EQ_INT(2, broker->audit_count);
-    E2E_ASSERT_EQ_INT(2, broker->granted_count);
-    E2E_ASSERT_EQ_INT(0, broker->denied_count);
-    E2E_ASSERT_EQ_U64(1ULL, broker->audit[0].seq);
-    E2E_ASSERT_EQ_U64(2ULL, broker->audit[1].seq);
-    E2E_ASSERT(broker->audit[0].granted == true);
-    E2E_ASSERT(broker->audit[1].granted == true);
-    E2E_ASSERT_EQ_INT(0, broker->tokens[0].remaining_uses);
-
-    free(store);
-    free(broker);
-}
-
-/* --------------------------------------------------------------------------
- * U14-AIB-02: AI Broker Metacharacter Filter & Unknown Opcode Rejection
- * -------------------------------------------------------------------------- */
-static void test_u14_aib_02_metachar_and_unknown_op(void) {
-    uint8_t key[32];
-    memset(key, 0x55, sizeof(key));
-
-    ai_broker_t *broker = (ai_broker_t *)calloc(1, sizeof(ai_broker_t));
-    pkg_txn_store_t *store = (pkg_txn_store_t *)calloc(1, sizeof(pkg_txn_store_t));
-    E2E_ASSERT(broker != NULL && store != NULL);
-
-    app_contract_version_t host_os;
-    app_contract_version_init(&host_os, 1, 0, 0);
-    E2E_ASSERT_EQ_INT(0, pkg_txn_store_init(store, CAP_ARCH_X86_64, &host_os));
-    settings_app_t settings;
-    E2E_ASSERT_EQ_INT(0, settings_init(&settings));
-    E2E_ASSERT_EQ_INT(0, ai_broker_init(broker, key, true));
-
-    ai_scoped_token_t tok;
-    E2E_ASSERT_EQ_INT(0, ai_broker_issue_token(broker, 2000ULL, 120ULL,
-                                               AI_ACT_BIT(AI_ACT_QUERY_STATUS) | AI_ACT_BIT(AI_ACT_READ_SETTING),
-                                               "*", 5U, &tok));
-
-    static const char *const bad_inputs[] = {
-        "pkg;rm -rf /",
-        "$(cat /etc/shadow)",
-        "a|b",
-        "a`id`b",
-        "a b",
-        "a\nb"
-    };
-
-    for (size_t i = 0; i < sizeof(bad_inputs) / sizeof(bad_inputs[0]); i++) {
-        ai_action_request_t req;
-        memset(&req, 0, sizeof(req));
-        req.action = AI_ACT_QUERY_STATUS;
-        req.token_id = tok.token_id;
-        req.current_epoch = 2005ULL;
-        if (i == 0) {
-            kstrlcpy(req.target_id, bad_inputs[i], sizeof(req.target_id));
-        } else {
-            kstrlcpy(req.param, bad_inputs[i], sizeof(req.param));
-        }
-
-        ai_action_response_t resp;
-        E2E_ASSERT_EQ_INT(-EPERM, ai_broker_execute(broker, &tok, &req, store, &settings, &resp));
-        E2E_ASSERT(resp.allowed == false);
-    }
-
-    ai_action_request_t bad_op = {
-        .action = (ai_action_kind_t)99,
-        .token_id = tok.token_id,
-        .current_epoch = 2005ULL
-    };
-    ai_action_response_t resp_op;
-    E2E_ASSERT_EQ_INT(-EOPNOTSUPP, ai_broker_execute(broker, &tok, &bad_op, store, &settings, &resp_op));
-    E2E_ASSERT(resp_op.allowed == false);
-
-    E2E_ASSERT_EQ_INT(7, broker->denied_count);
-    E2E_ASSERT_EQ_INT(7, broker->audit_count);
-    E2E_ASSERT_EQ_INT(5, broker->tokens[0].remaining_uses);
-    for (uint32_t i = 0; i < broker->audit_count; i++) {
-        E2E_ASSERT(broker->audit[i].granted == false);
-    }
-
-    free(store);
-    free(broker);
-}
-
-/* --------------------------------------------------------------------------
- * U14-AIB-03: AI Broker TTL, Forged HMAC, Wildcard Mutation & Confirmation Gate
- * -------------------------------------------------------------------------- */
-static void test_u14_aib_03_ttl_hmac_wildcard_confirm(void) {
-    uint8_t key[32];
-    memset(key, 0x67, sizeof(key));
-
-    ai_broker_t *broker = (ai_broker_t *)calloc(1, sizeof(ai_broker_t));
-    pkg_txn_store_t *store = (pkg_txn_store_t *)calloc(1, sizeof(pkg_txn_store_t));
-    E2E_ASSERT(broker != NULL && store != NULL);
-
-    app_contract_version_t host_os;
-    app_contract_version_init(&host_os, 1, 0, 0);
-    E2E_ASSERT_EQ_INT(0, pkg_txn_store_init(store, CAP_ARCH_X86_64, &host_os));
-    settings_app_t settings;
-    E2E_ASSERT_EQ_INT(0, settings_init(&settings));
-    E2E_ASSERT_EQ_INT(0, ai_broker_init(broker, key, true));
-
-    ai_scoped_token_t tok;
-    /* TTL boundary: 0 and 301 rejected with -EINVAL */
-    E2E_ASSERT_EQ_INT(-EINVAL, ai_broker_issue_token(broker, 3000ULL, 0ULL,
-                                                     AI_ACT_BIT(AI_ACT_QUERY_STATUS), "*", 1U, &tok));
-    E2E_ASSERT_EQ_INT(-EINVAL, ai_broker_issue_token(broker, 3000ULL, 301ULL,
-                                                     AI_ACT_BIT(AI_ACT_QUERY_STATUS), "*", 1U, &tok));
-
-    /* Wildcard mutating token rejected with -EPERM */
-    E2E_ASSERT_EQ_INT(-EPERM, ai_broker_issue_token(broker, 3000ULL, 60ULL,
-                                                    AI_ACT_BIT(AI_ACT_INSTALL_CAPABILITY), "*", 1U, &tok));
-
-    /* Valid scoped mutating token */
-    E2E_ASSERT_EQ_INT(0, ai_broker_issue_token(broker, 3000ULL, 60ULL,
-                                               AI_ACT_BIT(AI_ACT_INSTALL_CAPABILITY),
-                                               "org.zefite.cap", 2U, &tok));
-
-    ai_action_request_t req;
-    memset(&req, 0, sizeof(req));
-    req.action = AI_ACT_INSTALL_CAPABILITY;
-    req.token_id = tok.token_id;
-    req.current_epoch = 3010ULL;
-    kstrlcpy(req.target_id, "org.zefite.cap", sizeof(req.target_id));
-
-    ai_action_response_t resp;
-    /* Missing confirmation / preview ack -> -EACCES */
-    req.user_confirmed = false;
-    req.has_preview_ack = true;
-    E2E_ASSERT_EQ_INT(-EACCES, ai_broker_execute(broker, &tok, &req, store, &settings, &resp));
-
-    req.user_confirmed = true;
-    req.has_preview_ack = false;
-    E2E_ASSERT_EQ_INT(-EACCES, ai_broker_execute(broker, &tok, &req, store, &settings, &resp));
-
-    /* Forged HMAC -> -EPERM */
-    ai_scoped_token_t forged = tok;
-    forged.auth_hmac[0] ^= 0x01U;
-    req.user_confirmed = true;
-    req.has_preview_ack = true;
-    E2E_ASSERT_EQ_INT(-EPERM, ai_broker_execute(broker, &forged, &req, store, &settings, &resp));
-
-    /* Expired token at expires_epoch + 1 (3061) -> -ETIMEDOUT */
-    req.current_epoch = 3061ULL;
-    E2E_ASSERT_EQ_INT(-ETIMEDOUT, ai_broker_execute(broker, &tok, &req, store, &settings, &resp));
-
-    /* Valid confirmed execution within TTL -> EOK */
-    req.current_epoch = 3060ULL;
-    E2E_ASSERT_EQ_INT(0, ai_broker_execute(broker, &tok, &req, store, &settings, &resp));
-    E2E_ASSERT(resp.allowed == true);
-
-    free(store);
-    free(broker);
-}
-
-/* --------------------------------------------------------------------------
- * U14-AIB-04: AI Broker Budget Exhaustion, Revocation & Disabled State
- * -------------------------------------------------------------------------- */
-static void test_u14_aib_04_budget_revoke_disable(void) {
-    uint8_t key[32];
-    memset(key, 0x89, sizeof(key));
-
-    ai_broker_t *broker = (ai_broker_t *)calloc(1, sizeof(ai_broker_t));
-    pkg_txn_store_t *store = (pkg_txn_store_t *)calloc(1, sizeof(pkg_txn_store_t));
-    E2E_ASSERT(broker != NULL && store != NULL);
-
-    app_contract_version_t host_os;
-    app_contract_version_init(&host_os, 1, 0, 0);
-    E2E_ASSERT_EQ_INT(0, pkg_txn_store_init(store, CAP_ARCH_X86_64, &host_os));
-    settings_app_t settings;
-    E2E_ASSERT_EQ_INT(0, settings_init(&settings));
-    E2E_ASSERT_EQ_INT(0, ai_broker_init(broker, key, true));
-
-    ai_scoped_token_t tok1, tok2;
-    E2E_ASSERT_EQ_INT(0, ai_broker_issue_token(broker, 4000ULL, 120ULL,
-                                               AI_ACT_BIT(AI_ACT_QUERY_STATUS), "*", 2U, &tok1));
-
-    ai_action_request_t req = {
-        .action = AI_ACT_QUERY_STATUS,
-        .token_id = tok1.token_id,
-        .current_epoch = 4005ULL
-    };
-    ai_action_response_t resp;
-    E2E_ASSERT_EQ_INT(0, ai_broker_execute(broker, &tok1, &req, store, &settings, &resp));
-    E2E_ASSERT_EQ_INT(0, ai_broker_revoke_token(broker, tok1.token_id));
-    E2E_ASSERT_EQ_INT(-EACCES, ai_broker_execute(broker, &tok1, &req, store, &settings, &resp));
-
-    /* Single-use token exhaustion */
-    E2E_ASSERT_EQ_INT(0, ai_broker_issue_token(broker, 4010ULL, 120ULL,
-                                               AI_ACT_BIT(AI_ACT_QUERY_STATUS), "*", 1U, &tok2));
-    req.token_id = tok2.token_id;
-    req.current_epoch = 4015ULL;
-    E2E_ASSERT_EQ_INT(0, ai_broker_execute(broker, &tok2, &req, store, &settings, &resp));
-    E2E_ASSERT_EQ_INT(-EACCES, ai_broker_execute(broker, &tok2, &req, store, &settings, &resp));
-
-    /* Disabled broker denies issuance and execution */
-    E2E_ASSERT_EQ_INT(0, ai_broker_set_enabled(broker, false));
-    ai_scoped_token_t tok3;
-    E2E_ASSERT_EQ_INT(-EACCES, ai_broker_issue_token(broker, 4020ULL, 60ULL,
-                                                     AI_ACT_BIT(AI_ACT_QUERY_STATUS), "*", 1U, &tok3));
-    E2E_ASSERT_EQ_INT(4, broker->audit_count);
-
-    free(store);
-    free(broker);
 }
 
 /* --------------------------------------------------------------------------
@@ -551,16 +298,16 @@ static void test_u14_acc_01_size_budgets(void) {
     E2E_ASSERT_EQ_INT(0, pkg_txn_store_init(store, CAP_ARCH_X86_64, &host_os));
 
     static const uint8_t payload[] = "ACC_STUB";
-    pkg_archive_bundle_t b_base, b_ai, b_drv, b_huge;
+    pkg_archive_bundle_t b_base, b_opt, b_drv, b_huge;
     E2E_ASSERT_EQ_INT(0, e2e_build_signed_bundle(&b_base, "org.zefite.gp.core", "GP Core",
                                                  "org.zefite.official", CAP_PACK_BASE, 1,
                                                  512ULL * 1024ULL * 1024ULL,
                                                  "/sbin/core", payload, sizeof(payload) - 1U,
                                                  NULL, NULL, 0, seed, pk, "acc-k1", 1750000000ULL));
-    E2E_ASSERT_EQ_INT(0, e2e_build_signed_bundle(&b_ai, "org.zefite.ai.platform", "AI Pack",
-                                                 "org.zefite.official", CAP_PACK_AI_PLATFORM, 1,
-                                                 1073741824ULL, /* 1 GiB <= 2 GiB */
-                                                 "/opt/ai/bin", payload, sizeof(payload) - 1U,
+    E2E_ASSERT_EQ_INT(0, e2e_build_signed_bundle(&b_opt, "org.zefite.opt.media", "Optional Media Pack",
+                                                 "org.zefite.official", CAP_PACK_OPTIONAL, 1,
+                                                 1073741824ULL, /* 1 GiB optional pack */
+                                                 "/opt/media/bin", payload, sizeof(payload) - 1U,
                                                  NULL, NULL, 0, seed, pk, "acc-k1", 1750000000ULL));
     E2E_ASSERT_EQ_INT(0, e2e_build_signed_bundle(&b_drv, "org.zefite.driver.ext", "Driver Extension Pack",
                                                  "org.zefite.official", CAP_PACK_DRIVER_EXT, 1,
@@ -574,7 +321,7 @@ static void test_u14_acc_01_size_budgets(void) {
                                                  NULL, NULL, 0, seed, pk, "acc-k1", 1750000000ULL));
 
     E2E_ASSERT_EQ_INT(0, pkg_resolver_add_candidate(&store->universe, &b_base.manifest));
-    E2E_ASSERT_EQ_INT(0, pkg_resolver_add_candidate(&store->universe, &b_ai.manifest));
+    E2E_ASSERT_EQ_INT(0, pkg_resolver_add_candidate(&store->universe, &b_opt.manifest));
     E2E_ASSERT_EQ_INT(0, pkg_resolver_add_candidate(&store->universe, &b_drv.manifest));
     E2E_ASSERT_EQ_INT(0, pkg_resolver_add_candidate(&store->universe, &b_huge.manifest));
 
@@ -594,16 +341,15 @@ static void test_u14_acc_01_size_budgets(void) {
     E2E_ASSERT_EQ_INT(0, pkg_accounting_verify_clean_gp_budget(&fp1, 0));
     uint64_t clean_gp_before = fp1.gp_clean_installed_total_bytes;
 
-    /* Adding optional AI and Driver Extension packs must NOT inflate gp_clean_installed_total_bytes */
-    E2E_ASSERT_EQ_INT(0, pkg_txn_apply_install(store, &trust, "org.zefite.ai.platform",
-                                               NULL, &b_ai, 1, &iopts, &res));
+    /* Adding optional and Driver Extension packs must NOT inflate gp_clean_installed_total_bytes */
+    E2E_ASSERT_EQ_INT(0, pkg_txn_apply_install(store, &trust, "org.zefite.opt.media",
+                                               NULL, &b_opt, 1, &iopts, &res));
     E2E_ASSERT_EQ_INT(0, pkg_txn_apply_install(store, &trust, "org.zefite.driver.ext",
                                                NULL, &b_drv, 1, &iopts, &res));
 
     pkg_footprint_report_t fp2;
     E2E_ASSERT_EQ_INT(0, pkg_accounting_measure(store, NULL, &img_info, &fp2));
-    E2E_ASSERT_EQ_U64(1073741824ULL, fp2.ai_platform_pack_bytes);
-    E2E_ASSERT(fp2.ai_platform_pack_bytes <= PKG_ACCOUNTING_AI_PACK_TARGET_BYTES);
+    E2E_ASSERT_EQ_U64(1073741824ULL, fp2.optional_pack_bytes);
     E2E_ASSERT_EQ_U64(3221225472ULL, fp2.driver_ext_pack_bytes);
     E2E_ASSERT_EQ_U64(clean_gp_before, fp2.gp_clean_installed_total_bytes);
 
@@ -741,10 +487,6 @@ int main(void) {
 
     E2E_RUN_TEST("U14-GP-01", test_u14_gp_01_clean_mode_and_settings);
     E2E_RUN_TEST("U14-GP-02", test_u14_gp_02_negative_mode_gates);
-    E2E_RUN_TEST("U14-AIB-01", test_u14_aib_01_broker_happy_path);
-    E2E_RUN_TEST("U14-AIB-02", test_u14_aib_02_metachar_and_unknown_op);
-    E2E_RUN_TEST("U14-AIB-03", test_u14_aib_03_ttl_hmac_wildcard_confirm);
-    E2E_RUN_TEST("U14-AIB-04", test_u14_aib_04_budget_revoke_disable);
     E2E_RUN_TEST("U14-PKG-01", test_u14_pkg_01_sig_and_txn_recovery);
     E2E_RUN_TEST("U14-SBX-01", test_u14_sbx_01_sandbox_isolation);
     E2E_RUN_TEST("U14-ACC-01", test_u14_acc_01_size_budgets);

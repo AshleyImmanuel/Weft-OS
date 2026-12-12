@@ -1,7 +1,7 @@
 # ADR-0089: AI Provider Adapter Interface (I05)
 
 ## Status
-Accepted
+Superseded by [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md) on 12 December 2026.
 
 ## Context
 Zefite OS AI Platform requires a provider-neutral request/response contract so cloud and local inference backends remain isolated and independently removable without modifying core policy, permission, or tool registry code.

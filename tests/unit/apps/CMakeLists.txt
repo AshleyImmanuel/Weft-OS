@@ -187,15 +187,6 @@ target_compile_definitions(unit_tests_cap_ui PRIVATE ZEFITE_HOST_TEST=1)
 target_compile_options(unit_tests_cap_ui PRIVATE -Wall -Wextra)
 add_test(NAME unit_tests_cap_ui COMMAND unit_tests_cap_ui)
 
-add_executable(unit_tests_ai_broker
-    test_ai_broker.c
-    ${ZEFITE_KERNEL_FULL_CORE}
-)
-target_include_directories(unit_tests_ai_broker PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
-target_compile_definitions(unit_tests_ai_broker PRIVATE ZEFITE_HOST_TEST=1)
-target_compile_options(unit_tests_ai_broker PRIVATE -Wall -Wextra)
-add_test(NAME unit_tests_ai_broker COMMAND unit_tests_ai_broker)
-
 add_executable(unit_tests_pkg_accounting
     test_pkg_accounting.c
     ${CMAKE_SOURCE_DIR}/kernel/apps/pkg_accounting.c

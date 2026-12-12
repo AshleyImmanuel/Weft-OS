@@ -72,12 +72,6 @@ int cap_ui_execute_remove(cap_ui_state_t *ui,
                           const pkg_txn_remove_options_t *opts,
                           pkg_txn_result_t *out_result);
 
-int cap_ui_request_mode_toggle(cap_ui_state_t *ui,
-                               settings_app_t *settings,
-                               const pkg_txn_store_t *store,
-                               cap_manifest_pack_class_t mode_pack,
-                               bool enable);
-
 const cap_ui_item_t *cap_ui_find_item(const cap_ui_state_t *ui, const char *cap_id);
 
 #endif /* ZEFITE_APPS_CAP_UI_H */

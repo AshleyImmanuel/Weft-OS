@@ -8,16 +8,13 @@
 
 /* Operating Profile Classification (INVARIANT) */
 typedef enum gp_active_profile {
-    GP_PROFILE_GENERAL_PURPOSE = 0,
-    GP_PROFILE_AI_ASSISTED
+    GP_PROFILE_GENERAL_PURPOSE = 0
 } gp_active_profile_t;
 
 /* Default-Mode Identity & Clean-Install Verification State */
 typedef struct gp_mode_profile {
     gp_active_profile_t active_profile;
     bool gp_mode_enabled;
-    bool ai_pack_installed;
-    bool ai_platform_active;
     bool silent_optional_install_blocked;
     uint32_t base_pkg_count;
     uint32_t optional_pkg_count;

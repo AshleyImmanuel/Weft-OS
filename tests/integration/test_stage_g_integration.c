@@ -376,8 +376,7 @@ static void test_stage_g_settings_and_theme_propagation(void) {
     TEST_ASSERT(app.a11y.high_contrast == true);
 
     /* System modes */
-    TEST_ASSERT(settings_set_ai_platform(&app, true) == 0);
-    TEST_ASSERT(app.caps.ai_platform_enabled == true);
+    TEST_ASSERT(app.caps.general_purpose_enabled == true);
 
     /* Tab navigation */
     TEST_ASSERT(settings_select_tab(&app, SETTINGS_TAB_THEMES) == 0);

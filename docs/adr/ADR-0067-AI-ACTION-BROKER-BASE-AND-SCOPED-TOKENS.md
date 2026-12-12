@@ -1,6 +1,6 @@
 # ADR-0067: AI Action Broker Base Schema, Scoped Tokens, and Policy Boundary
 
-- Status: Accepted (Stage A / Phase A12)
+- Status: Superseded by [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md) on 12 December 2026.
 - Date: 2026-11-25
 - Deciders: Zefite OS Architecture
 

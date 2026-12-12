@@ -1,6 +1,6 @@
 # ADR-0086: Typed Versioned AI Tool Schema (ZAB) and Inference/Authorization Separation
 
-- Status: Accepted (Stage I / Phase I02)
+- Status: Superseded by [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md) on 12 December 2026.
 - Date: 2026-11-26
 - Owner: Zefite OS Architecture
 - Related phase and requirements: Phase I02, Master Plan I02, `docs/security/THREAT_MODEL_AI.md` (`T2`, `T3`)

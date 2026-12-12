@@ -10,7 +10,6 @@
 /* Size Budget Ceilings (CONFIG / SIZE_BUDGETS_AND_CODE_HYGIENE.md) */
 #define PKG_ACCOUNTING_GP_CEILING_BYTES      30000000000ULL /* 30 GB decimal GP base hard ceiling */
 #define PKG_ACCOUNTING_STAGE_A_TARGET_BYTES  5368709120ULL  /* 5 GiB Stage A target */
-#define PKG_ACCOUNTING_AI_PACK_TARGET_BYTES  2147483648ULL  /* 2 GiB optional AI pack target */
 
 /* Separate Footprint Breakdown Report */
 typedef struct pkg_footprint_report {
@@ -18,7 +17,6 @@ typedef struct pkg_footprint_report {
     uint64_t gp_base_live_file_bytes;
     uint64_t optional_pack_bytes;
     uint64_t driver_ext_pack_bytes;
-    uint64_t ai_platform_pack_bytes;
 
     uint64_t repo_cache_payload_bytes;
     uint64_t txn_staging_overhead_bytes;

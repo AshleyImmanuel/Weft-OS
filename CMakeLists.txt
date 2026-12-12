@@ -207,7 +207,6 @@ set(ZEFITE_APPS_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/apps/pkg_update.c
     ${CMAKE_SOURCE_DIR}/kernel/apps/app_sandbox.c
     ${CMAKE_SOURCE_DIR}/kernel/apps/cap_ui.c
-    ${CMAKE_SOURCE_DIR}/kernel/apps/ai_broker.c
     ${CMAKE_SOURCE_DIR}/kernel/apps/pkg_accounting.c
 )
 
@@ -223,22 +222,6 @@ set(ZEFITE_GP_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/gp/gp_launcher_ui.c
     ${CMAKE_SOURCE_DIR}/kernel/gp/gp_storage_ui.c
     ${CMAKE_SOURCE_DIR}/kernel/gp/gp_recovery_ui.c
-)
-
-# AI Platform subsystem (Stage I)
-set(ZEFITE_AI_SOURCES
-    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_policy.c
-    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_tool_registry.c
-    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_perm_engine.c
-    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_audit.c
-    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_provider.c
-    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_cloud_adapter.c
-    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_local_adapter.c
-    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_model_select.c
-    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_secret_store.c
-    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_gui_controls.c
-    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_usability.c
-    ${CMAKE_SOURCE_DIR}/kernel/ai/ai_milestone.c
 )
 
 # Live USB boot, media guard, and recovery subsystem (Phases H01-H04, H11-H12)
@@ -302,7 +285,6 @@ set(ZEFITE_KERNEL_FULL_CORE
     ${ZEFITE_VIDEO_SOURCES}
     ${ZEFITE_APPS_SOURCES}
     ${ZEFITE_GP_SOURCES}
-    ${ZEFITE_AI_SOURCES}
     ${ZEFITE_LIVE_SOURCES}
     ${ZEFITE_HW_SOURCES}
     ${ZEFITE_INSTALLER_SOURCES}

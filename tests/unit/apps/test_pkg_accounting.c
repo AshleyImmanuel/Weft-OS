@@ -62,15 +62,15 @@ static void test_reference_image_and_size_accounting(void) {
     assert(pkg_repo_cache_init(cache, "https://pkg.zefite.org/stable", 3600) == 0);
 
     const uint8_t base_bin[] = "ZEFITE_CORE_SHELL";
-    const uint8_t ai_bin[] = "AI_PACK_MODEL_ADAPTER";
+    const uint8_t drv_bin[] = "DRIVER_EXT_PACK";
     const uint8_t opt_bin[] = "OPTIONAL_MEDIA_PACK";
     add_signed_cap(store, &trust, "org.zefite.base.core", CAP_PACK_BASE,
                    256ULL * 1024ULL * 1024ULL, "/sbin/init",
                    base_bin, sizeof(base_bin) - 1, seed, pk);
-    /* Optional AI & media packs added with huge nominal sizes that must NOT count toward GP base */
-    add_signed_cap(store, &trust, "org.zefite.ai.pack", CAP_PACK_AI_PLATFORM,
-                   1500ULL * 1000ULL * 1000ULL, "/opt/ai/broker",
-                   ai_bin, sizeof(ai_bin) - 1, seed, pk);
+    /* Optional driver & media packs added with huge nominal sizes that must NOT count toward GP base */
+    add_signed_cap(store, &trust, "org.zefite.driver.ext", CAP_PACK_DRIVER_EXT,
+                   1500ULL * 1000ULL * 1000ULL, "/opt/drv/ext",
+                   drv_bin, sizeof(drv_bin) - 1, seed, pk);
     add_signed_cap(store, &trust, "org.zefite.optional.media", CAP_PACK_OPTIONAL,
                    35000000000ULL, "/opt/media/suite",
                    opt_bin, sizeof(opt_bin) - 1, seed, pk);
@@ -97,7 +97,7 @@ static void test_reference_image_and_size_accounting(void) {
     assert(report.image_allocated_bytes == disk_bytes);
     assert(report.image_actual_kernel_bytes == sizeof(dummy_kernel));
     assert(report.optional_pack_bytes == 35000000000ULL);
-    assert(report.ai_platform_pack_bytes == 1500ULL * 1000ULL * 1000ULL);
+    assert(report.driver_ext_pack_bytes == 1500ULL * 1000ULL * 1000ULL);
     assert(report.within_gp_30gb_ceiling == true);
     assert(report.within_stage_a_5gib_target == true);
     assert(pkg_accounting_verify_clean_gp_budget(&report, 0) == 0);

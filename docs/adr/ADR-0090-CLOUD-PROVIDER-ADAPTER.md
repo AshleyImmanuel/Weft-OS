@@ -1,7 +1,7 @@
 # ADR-0090: Cloud Provider Adapter and Key-Ref Isolation (I06)
 
 ## Status
-Accepted
+Superseded by [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md) on 12 December 2026.
 
 ## Context
 Cloud AI inference requires endpoint configuration, model catalog validation, rate limiting, and credential referencing without ever storing plaintext API keys in source, configuration, or logs.

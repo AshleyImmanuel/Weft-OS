@@ -30,8 +30,7 @@ int cap_ui_format_permissions(uint32_t scopes, char *out_buf, size_t buf_len) {
         { CAP_PERM_SERVICE,    "svc" },
         { CAP_PERM_ADMIN,      "admin" },
         { CAP_PERM_IPC,        "ipc" },
-        { CAP_PERM_DISPLAY,    "disp" },
-        { CAP_PERM_AI_BROKER,  "ai" }
+        { CAP_PERM_DISPLAY,    "disp" }
     };
 
     bool first = true;
@@ -45,16 +44,6 @@ int cap_ui_format_permissions(uint32_t scopes, char *out_buf, size_t buf_len) {
         }
     }
     return 0;
-}
-
-static bool is_pack_installed(const pkg_txn_store_t *store, cap_manifest_pack_class_t pack_class) {
-    for (size_t i = 0; i < store->universe.installed_count; i++) {
-        const pkg_installed_cap_t *inst = &store->universe.installed[i];
-        if (inst->active && inst->manifest.pack_class == pack_class) {
-            return true;
-        }
-    }
-    return false;
 }
 
 static int find_item_idx(const cap_ui_state_t *ui, const char *cap_id) {
@@ -240,7 +229,6 @@ int cap_ui_sync(cap_ui_state_t *ui,
 
     if (settings) {
         settings->caps.general_purpose_enabled = true;
-        settings->caps.ai_platform_enabled = is_pack_installed(store, CAP_PACK_AI_PLATFORM);
         settings_attach_cap_ui(settings, ui);
     }
 
@@ -296,32 +284,6 @@ int cap_ui_execute_remove(cap_ui_state_t *ui,
 
     int sync_rc = cap_ui_sync(ui, settings, store, repo_cache);
     return (rc != 0) ? rc : sync_rc;
-}
-
-int cap_ui_request_mode_toggle(cap_ui_state_t *ui,
-                               settings_app_t *settings,
-                               const pkg_txn_store_t *store,
-                               cap_manifest_pack_class_t mode_pack,
-                               bool enable) {
-    if (!ui || !settings || !store) {
-        return -EINVAL;
-    }
-    if (mode_pack != CAP_PACK_AI_PLATFORM) {
-        return -EINVAL;
-    }
-
-    bool installed = is_pack_installed(store, mode_pack);
-    if (enable && !installed) {
-        ui->last_action_status = -ENOENT;
-        kstrlcpy(ui->last_action_message,
-                 "pack not installed; install pack before enabling mode",
-                 sizeof(ui->last_action_message));
-        return -ENOENT;
-    }
-
-    settings_set_ai_platform(settings, enable);
-    ui->last_action_status = 0;
-    return 0;
 }
 
 const cap_ui_item_t *cap_ui_find_item(const cap_ui_state_t *ui, const char *cap_id) {

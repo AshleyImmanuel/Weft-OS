@@ -88,14 +88,14 @@ static void test_settings_capability_ui_sync_and_actions(void) {
     assert(settings_init(&settings) == 0);
 
     const uint8_t dep_bin[] = "NET_CAPTURE_CORE_V1";
-    const uint8_t ai_bin[] = "AI_PLATFORM_PACK_V1";
+    const uint8_t drv_bin[] = "DRIVER_EXT_PACK_V1";
     pkg_archive_bundle_t bundles[2];
     make_pack(&bundles[0], "org.zefite.netcap", CAP_PACK_OPTIONAL, NULL, NULL,
               CAP_PERM_NETWORK | CAP_PERM_DEVICE, false,
               "/lib/netcap.so", dep_bin, sizeof(dep_bin) - 1, seed, pk);
-    make_pack(&bundles[1], "org.zefite.ai.platform", CAP_PACK_AI_PLATFORM, "org.zefite.netcap", NULL,
+    make_pack(&bundles[1], "org.zefite.net.analyzer", CAP_PACK_DRIVER_EXT, "org.zefite.netcap", NULL,
               CAP_PERM_FILESYSTEM | CAP_PERM_NETWORK | CAP_PERM_DEVICE, true,
-              "/bin/ai-broker", ai_bin, sizeof(ai_bin) - 1, seed, pk);
+              "/bin/net-analyzer", drv_bin, sizeof(drv_bin) - 1, seed, pk);
 
     /* Load candidates + signed repo index */
     assert(pkg_repo_index_init(&cache->index, "org.zefite.repo.stable", CAP_CHANNEL_STABLE,
@@ -122,27 +122,24 @@ static void test_settings_capability_ui_sync_and_actions(void) {
     cache->index_fetched_epoch = 1750000100ULL;
     kmalloc_init(g_ui_heap_pool, sizeof(g_ui_heap_pool));
 
-    /* Initial sync: AI Platform absent -> toggle must refuse */
+    /* Initial sync: GP enabled, optional pack available */
     assert(cap_ui_sync(ui, &settings, store, cache) == 0);
-    assert(settings.caps.ai_platform_enabled == false);
-    assert(cap_ui_request_mode_toggle(ui, &settings, store, CAP_PACK_AI_PLATFORM, true) == -ENOENT);
-    assert(settings.caps.ai_platform_enabled == false);
+    assert(settings.caps.general_purpose_enabled == true);
 
-    const cap_ui_item_t *avail = cap_ui_find_item(ui, "org.zefite.ai.platform");
+    const cap_ui_item_t *avail = cap_ui_find_item(ui, "org.zefite.net.analyzer");
     assert(avail != NULL && !avail->installed);
     assert(avail->dependency_count == 1);
     assert(avail->requires_reboot == true);
     assert(strstr(avail->permission_summary, "net") != NULL);
-    assert(avail->download_size_bytes == (sizeof(dep_bin) - 1) + (sizeof(ai_bin) - 1));
+    assert(avail->download_size_bytes == (sizeof(dep_bin) - 1) + (sizeof(drv_bin) - 1));
 
-    /* Execute GUI install -> updates package store AND Settings state */
+    /* Execute GUI install -> updates package store AND Capability UI state */
     pkg_txn_options_t iopts = { .current_epoch = 1750000200ULL, .auto_recover_on_failure = true };
     pkg_txn_result_t res;
     assert(cap_ui_execute_install(ui, &settings, store, &trust, cache,
-                                  "org.zefite.ai.platform", bundles, 2, &iopts, &res) == 0);
-    assert(settings.caps.ai_platform_enabled == true);
+                                  "org.zefite.net.analyzer", bundles, 2, &iopts, &res) == 0);
 
-    const cap_ui_item_t *inst = cap_ui_find_item(ui, "org.zefite.ai.platform");
+    const cap_ui_item_t *inst = cap_ui_find_item(ui, "org.zefite.net.analyzer");
     assert(inst != NULL && inst->installed);
     assert(inst->requires_reboot == true);
 
@@ -152,11 +149,10 @@ static void test_settings_capability_ui_sync_and_actions(void) {
     assert(settings_render(&settings, &surface) == 0);
     surface_destroy(&surface);
 
-    /* Remove via UI -> updates package store & Settings toggle immediately */
+    /* Remove via UI -> updates package store immediately */
     pkg_txn_remove_options_t ropts = { .prune_unused_deps = true, .auto_recover_on_failure = true };
-    assert(cap_ui_execute_remove(ui, &settings, store, cache, "org.zefite.ai.platform", &ropts, &res) == 0);
-    assert(settings.caps.ai_platform_enabled == false);
-    assert(cap_ui_find_item(ui, "org.zefite.ai.platform")->installed == false);
+    assert(cap_ui_execute_remove(ui, &settings, store, cache, "org.zefite.net.analyzer", &ropts, &res) == 0);
+    assert(cap_ui_find_item(ui, "org.zefite.net.analyzer")->installed == false);
 
     free(ui);
     free(cache);

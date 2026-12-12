@@ -8,10 +8,7 @@ Weft OS provides modular capabilities and optional capability packs on top of th
 ```text
 +-------------------------------------------------------------------+
 |                     Optional Capability Packs                     |
-|  +---------------------------+   +-----------------------------+  |
-|  |  Optional / Driver Packs  |   |    AI Platform Services     |  |
-|  | (Apps, Drivers, Utilities)|   | (Broker, Adapters, Engine)  |  |
-|  +---------------------------+   +-----------------------------+  |
+|                    Apps, drivers and utilities                    |
 +-------------------------------------------------------------------+
 |                     General Purpose Desktop Base                  |
 |  (Compositor, Desktop Shell, Settings, Package Manager, Browser)  |
@@ -31,7 +28,7 @@ Every capability package must include a signed manifest adhering to the followin
 
 | Field | Type | Description |
 |---|---|---|
-| `id` | String | Unique, reverse-domain capability identifier (e.g., `org.zefite.ai.platform`). |
+| `id` | String | Unique, reverse-domain capability identifier (e.g., `org.zefite.opt.devtools`). |
 | `version` | SemVer | Version string conforming to Semantic Versioning. |
 | `display_name` | String | Plain-language name displayed in Settings. |
 | `description` | String | Human-readable explanation of capability features and purpose. |
@@ -54,11 +51,3 @@ Every capability package must include a signed manifest adhering to the followin
 - Deployed during clean installation.
 - Provides standard office, productivity, web, settings, and file management workflows.
 - Standard footprint remains bounded within the <= 30 GB maximum install target.
-
-### 3.2 AI Capability Platform
-- Independent from General Purpose baseline services.
-- Can be added, disabled, or removed at any time.
-- Operates under strict user consent:
-  - Local model execution or configured cloud provider.
-  - **No silent cloud fallback**: When configured in local-only mode, API failures are reported as offline rather than routing data to external cloud providers.
-  - Action auditing: All actions requested by AI agents are recorded in a user-accessible audit log.

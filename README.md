@@ -11,7 +11,7 @@ The Zefite kernel is also structured for standalone use and distribution with it
 - **Clean-Room Original Kernel**: Powered by the freestanding Zefite microkernel; no code is copied or adapted from Linux, BSD, or other existing OS kernels.
 - **x86-64 First**: Targets x86-64 systems with UEFI (`BOOTX64.EFI`) and QEMU validation first.
 - **Isolation-First Architecture**: Keeps the privileged kernel core minimal (CPU setup, paging, scheduling, capability checks, IPC) while drivers, filesystems, networking, compositor, and system services are structured around explicit capability boundaries.
-- **Modular Capability Packs**: General Purpose mode is the default baseline; optional subsystems such as the AI Capability Platform are modular, permission-gated, provider-independent, and removable with no silent cloud fallback in local-only mode.
+- **Modular capability packs** extend the General Purpose installation with signed applications, utilities, and drivers.
 - **Safety-Gated Storage & Installation**: Progresses from QEMU simulation to live USB images (`mkzefite_usb`) and simulated partition/dual-boot workflows before physical target execution.
 
 ## Implemented Subsystems
@@ -22,7 +22,6 @@ The Zefite kernel is also structured for standalone use and distribution with it
 - **Device Drivers (`kernel/drivers/`)**: Device manager, input event queue, serial console, ATA, AHCI SATA, PCIe NVMe, VirtIO-blk, VirtIO-net, Intel e1000 PCI, PS/2, PCI bus enumerator, and MBR/partition parsing.
 - **Storage & Networking (`kernel/fs/`, `kernel/net/`)**: Block cache, VFS, ext2 read/write support, Ethernet, ARP, IPv4, ICMP, UDP, TCP, sockets, DHCP, DNS, and network diagnostics CLI.
 - **Graphics, Shell & Packaging (`kernel/video/`, `kernel/apps/`, `kernel/gp/`)**: Linear framebuffer, surface/damage tracking, font rendering, input pipeline, window compositor, desktop shell, settings, clipboard, notifications, signed package verification (Ed25519/SHA-256/SHA-512), and app capability sandbox.
-- **Optional AI Platform (`kernel/ai/`)**: Typed AI action broker, policy/permission engine, audit log, secret store, and local/cloud model adapters.
 - **Live Media, Hardware & Installer (`kernel/live/`, `kernel/hw/`, `kernel/installer/`, `kernel/bootmgr/`)**: GPT/ESP live USB image builder (`tools/mkusb`), USB guardrails, hardware matrix/probes, power and redacted diagnostics, disk inventory, backup gate, partition simulator, and boot-entry management.
 
 ## Building and Testing

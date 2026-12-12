@@ -204,8 +204,14 @@ static void test_corrupt_and_malformed_index(void) {
     char nul_idx[] = "ZRIX|1|org.zefite.repo|stable|1|100|200|0\0extra";
     assert(pkg_repo_index_parse(&parsed, nul_idx, sizeof(nul_idx) - 1, &diag) == -EILSEQ);
 
-    /* Path traversal in archive_rel_path */
     pkg_repo_index_t bad_idx;
+    assert(pkg_repo_index_parse(&bad_idx, srv.index_text, srv.index_len, &diag) == 0);
+    bad_idx.entries[0].pack_class = (cap_manifest_pack_class_t)4;
+    assert(pkg_repo_index_validate(&bad_idx, NULL, &diag) == 0);
+    bad_idx.entries[0].pack_class = (cap_manifest_pack_class_t)3;
+    assert(pkg_repo_index_validate(&bad_idx, NULL, &diag) == -EINVAL);
+
+    /* Path traversal in archive_rel_path */
     assert(pkg_repo_index_parse(&bad_idx, srv.index_text, srv.index_len, &diag) == 0);
     strncpy(bad_idx.entries[0].archive_rel_path, "packages/../../etc/passwd",
             sizeof(bad_idx.entries[0].archive_rel_path));

@@ -9,7 +9,6 @@ static const cap_enum_map_t g_pack_class_map[] = {
     { "base",     CAP_PACK_BASE },
     { "optional", CAP_PACK_OPTIONAL },
     { "mode",     CAP_PACK_MODE },
-    { "ai",       CAP_PACK_AI_PLATFORM },
     { "driver",   CAP_PACK_DRIVER_EXT }
 };
 
@@ -35,8 +34,7 @@ static const cap_enum_map_t g_perm_scope_map[] = {
     { "service",    CAP_PERM_SERVICE },
     { "admin",      CAP_PERM_ADMIN },
     { "ipc",        CAP_PERM_IPC },
-    { "display",    CAP_PERM_DISPLAY },
-    { "ai_broker",  CAP_PERM_AI_BROKER }
+    { "display",    CAP_PERM_DISPLAY }
 };
 
 static const cap_enum_map_t g_dep_kind_map[] = {

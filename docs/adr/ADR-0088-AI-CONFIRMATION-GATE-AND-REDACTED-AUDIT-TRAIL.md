@@ -1,6 +1,6 @@
 # ADR-0088: AI Dry-Run Confirmation Gate and Secret-Redacted Audit Trail
 
-- Status: Accepted (Stage I / Phase I04)
+- Status: Superseded by [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md) on 12 December 2026.
 - Date: 2026-11-26
 - Owner: Zefite OS Architecture
 - Related phase and requirements: Phase I04, Master Plan I04, `docs/security/THREAT_MODEL_AI.md` (`A4`, `A5`, `T4`)

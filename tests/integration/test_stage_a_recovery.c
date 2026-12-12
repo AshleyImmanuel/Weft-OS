@@ -29,7 +29,7 @@ static void setup_bundle(pkg_archive_bundle_t *b,
     assert(cap_manifest_init_defaults(&b->manifest, cap_id, cap_id, "org.zefite.official") == 0);
     app_contract_version_init(&b->manifest.version, maj, min, 0);
     b->manifest.pack_class = pclass;
-    b->manifest.permissions.scopes = CAP_PERM_FILESYSTEM | CAP_PERM_SERVICE | CAP_PERM_AI_BROKER;
+    b->manifest.permissions.scopes = CAP_PERM_FILESYSTEM | CAP_PERM_SERVICE;
     b->manifest.permissions.cap_rights_mask = CAP_RIGHT_READ | CAP_RIGHT_WRITE;
     strncpy(b->manifest.permissions.fs_read_paths, "/etc/zefite", sizeof(b->manifest.permissions.fs_read_paths) - 1);
     strncpy(b->manifest.permissions.fs_write_paths, "/var/lib/notes", sizeof(b->manifest.permissions.fs_write_paths) - 1);
@@ -88,7 +88,7 @@ static void test_end_to_end_update_failure_and_boot_recovery(void) {
     assert(image_builder_create(&icfg, disk, disk_bytes, &img_info) == 0);
     assert(image_builder_verify(disk, disk_bytes, &verify_info) == 0);
 
-    /* 2. Keys, store, repo cache, UI, update manager, AI broker */
+    /* 2. Keys, store, repo cache, UI, update manager */
     uint8_t seed[ED25519_SEED_SIZE], pk[ED25519_PUBLIC_KEY_SIZE];
     for (size_t i = 0; i < ED25519_SEED_SIZE; i++) seed[i] = (uint8_t)(0xA3 + i);
     ed25519_public_key(seed, pk);
@@ -103,9 +103,8 @@ static void test_end_to_end_update_failure_and_boot_recovery(void) {
     pkg_txn_store_t *store = (pkg_txn_store_t *)calloc(1, sizeof(pkg_txn_store_t));
     pkg_repo_cache_t *cache = (pkg_repo_cache_t *)calloc(1, sizeof(pkg_repo_cache_t));
     cap_ui_state_t *ui = (cap_ui_state_t *)calloc(1, sizeof(cap_ui_state_t));
-    ai_broker_t *broker = (ai_broker_t *)calloc(1, sizeof(ai_broker_t));
     app_sandbox_ctx_t *sb = (app_sandbox_ctx_t *)calloc(1, sizeof(app_sandbox_ctx_t));
-    assert(store && cache && ui && broker && sb);
+    assert(store && cache && ui && sb);
 
     assert(pkg_txn_store_init(store, CAP_ARCH_X86_64, &host_os) == 0);
     assert(pkg_repo_cache_init(cache, "https://pkg.zefite.org/stable", 3600) == 0);
@@ -182,32 +181,16 @@ static void test_end_to_end_update_failure_and_boot_recovery(void) {
     assert(cap_ui_find_item(ui, "org.zefite.notes")->installed_version.major == 2);
     assert(cap_ui_find_item(ui, "org.zefite.notes")->update_available == false);
 
-    /* 5. Sandbox updated v2 app and verify AI broker audit path */
+    /* 5. Sandbox updated v2 app */
     assert(app_sandbox_create(sb, 500, &b_v2.manifest) == 0);
     assert(app_sandbox_broker_fs(sb, "/etc/zefite/app.cfg", CAP_RIGHT_READ, NULL) == 0);
     assert(app_sandbox_broker_fs(sb, "/var/lib/notes/../shadow", CAP_RIGHT_READ, NULL) == -EPERM);
     app_sandbox_destroy(sb);
 
-    uint8_t bkey[32];
-    memset(bkey, 0x5A, sizeof(bkey));
-    assert(ai_broker_init(broker, bkey, true) == 0);
-    ai_scoped_token_t tok;
-    assert(ai_broker_issue_token(broker, 1750000300ULL, 120,
-                                 AI_ACT_BIT(AI_ACT_QUERY_STATUS), "*", 1, &tok) == 0);
-    ai_action_request_t req = {
-        .action = AI_ACT_QUERY_STATUS,
-        .token_id = tok.token_id,
-        .current_epoch = 1750000310ULL
-    };
-    ai_action_response_t resp;
-    assert(ai_broker_execute(broker, &tok, &req, store, &settings, &resp) == 0);
-    assert(resp.allowed == true);
-
     /* Image remains valid */
     assert(image_builder_verify(disk, disk_bytes, &verify_info) == 0);
 
     free(sb);
-    free(broker);
     free(ui);
     free(cache);
     free(store);

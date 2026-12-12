@@ -1,7 +1,7 @@
 # ADR-0092: Per-Task Model and Provider Selection (I08)
 
 ## Status
-Accepted
+Superseded by [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md) on 12 December 2026.
 
 ## Context
 Users need to bind preferred providers and models per task kind (`GENERAL`, `CODE_ASSIST`, `TEXT_SUMMARY`, `TRANSLATION`, `ANALYSIS`) and UID without embedding secrets in preference records.
