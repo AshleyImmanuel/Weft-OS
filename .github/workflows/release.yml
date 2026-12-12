@@ -33,9 +33,9 @@ jobs:
           fi
 
       - name: Install toolchain, MinGW-w64 & QEMU
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nasm ninja-build cmake
+        uses: ./.github/actions/apt-install
+        with:
+          packages: gcc gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nasm ninja-build cmake
 
       - name: Build native tools and run full host CTest gate
         run: |

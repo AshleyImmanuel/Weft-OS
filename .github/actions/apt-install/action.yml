@@ -1,0 +1,33 @@
+name: "Install APT Packages with Retry"
+description: "Waits for cloud-init APT sources and installs APT packages with retry logic."
+inputs:
+  packages:
+    description: "Space-separated list of APT packages to install"
+    required: true
+runs:
+  using: "composite"
+  steps:
+    - name: Wait for APT sources and install packages
+      shell: bash
+      env:
+        APT_PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        if command -v cloud-init >/dev/null 2>&1; then
+          timeout 60s cloud-init status --wait || true
+        fi
+
+        read -r -a pkgs <<< "$APT_PACKAGES"
+        for attempt in 1 2 3; do
+          if sudo apt-get update -o Acquire::Retries=3 \
+            && sudo apt-get install -y -o Acquire::Retries=3 "${pkgs[@]}"; then
+            exit 0
+          fi
+          if (( attempt < 3 )); then
+            echo "APT install attempt ${attempt} failed; retrying in 5s..."
+            sleep 5
+          fi
+        done
+
+        echo "APT install failed after 3 attempts for: $APT_PACKAGES" >&2
+        exit 1

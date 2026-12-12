@@ -24,9 +24,9 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ${{ matrix.cc }} nasm ninja-build cmake
+        uses: ./.github/actions/apt-install
+        with:
+          packages: ${{ matrix.cc }} nasm ninja-build cmake
 
       - name: Configure host tests
         run: cmake -B build -G Ninja -DCMAKE_C_COMPILER=${{ matrix.cc }} -DZEFITE_BUILD_KERNEL=OFF
@@ -45,9 +45,9 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install MinGW-w64, NASM, QEMU & OVMF
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nasm ninja-build cmake qemu-system-x86 ovmf
+        uses: ./.github/actions/apt-install
+        with:
+          packages: gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nasm ninja-build cmake qemu-system-x86 ovmf
 
       - name: Build native host mkzefite_usb tool
         run: |
