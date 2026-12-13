@@ -122,6 +122,10 @@ One synchronous data send can own a connection's next sequence range at a time. 
 
 An ACK covering pending bytes takes effect when submission succeeds. A close requested during submission uses the committed sequence position for FIN once the driver returns. Success from the send API means local acceptance. Loss after acceptance requires a separate sender retransmission mechanism.
 
+### 3.6 Initial sequence numbers and handshake recovery
+
+Initial sequence numbers follow `ISN = M + F(local_ip, local_port, remote_ip, remote_port, secret)` using a monotonic sequence clock `M`, CPU timestamp entropy mixed at initialization and each connection, and a SHA-256 keyed hash over the 4-tuple. Failed initial `SYN` dispatch in `tcp_socket_connect` and failed `SYN-ACK` dispatch on a single-socket listener roll back connection state to `CLOSED` or `LISTEN` respectively. Duplicate `SYN` in `SYN_RECEIVED` and duplicate `SYN-ACK` in `ESTABLISHED` resend `SYN-ACK` or `ACK`, non-ACK `RST` segments in `SYN_SENT` and out-of-window `RST` segments in `SYN_RECEIVED` are ignored, and `tcp_socket_retry_handshake` / `tcp_handshake_tick` bound handshake retries (`TCP_HANDSHAKE_MAX_RETRIES = 4`) before reclaiming `SYN_SENT` sockets and listener half-open backlog slots.
+
 ---
 
 ## 4. Consequences and Invariants

@@ -18,6 +18,7 @@
 #define TCP_DEFAULT_WINDOW          TCP_RX_BUFFER_SIZE
 #define TCP_EPHEMERAL_PORT_MIN      49152U
 #define TCP_EPHEMERAL_PORT_MAX      65535U
+#define TCP_HANDSHAKE_MAX_RETRIES   4U
 
 /* RFC 793 TCP Control Flags */
 #define TCP_FLAG_FIN                0x01U
@@ -101,6 +102,8 @@ typedef struct tcp_socket {
     unsigned            ingress_refs;
     bool                accept_ready;
     bool                retired;
+    bool                simultaneous_open;
+    uint8_t             handshake_retries;
 
     /* Send Sequence Variables (RFC 793 Section 3.2) */
     uint32_t            snd_una;        /* Oldest unacknowledged sequence number */
@@ -201,6 +204,8 @@ int tcp_socket_listen_backlog(tcp_socket_t* sock, size_t backlog);
 bool tcp_socket_accept_ready(tcp_socket_t* listener);
 int tcp_socket_accept(tcp_socket_t* listener, tcp_socket_t** out_child);
 int tcp_socket_connect(tcp_socket_t* sock, uint32_t remote_ip, uint16_t remote_port);
+int tcp_socket_retry_handshake(tcp_socket_t* sock);
+int tcp_handshake_tick(void);
 int tcp_socket_close(tcp_socket_t* sock);
 int tcp_socket_send(tcp_socket_t* sock, const void* data, size_t len);
 int tcp_socket_recv(tcp_socket_t* sock, void* buf, size_t max_len, size_t* out_len);

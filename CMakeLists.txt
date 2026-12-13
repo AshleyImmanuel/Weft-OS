@@ -311,6 +311,7 @@ set(ZEFITE_NET_FULL_STACK
     ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/sha256.c
 )
 
 # Shared memory management test bundle

@@ -631,6 +631,179 @@ static void test_tcp_builder_bounds_and_null_payload_rejection(void) {
     printf("[PASS] test_tcp_builder_bounds_and_null_payload_rejection\n");
 }
 
+static int g_reject_tx_err = 0;
+
+static int reject_tx_if_configured(net_device_t* dev, const void* frame, size_t len) {
+    if (g_reject_tx_err != 0) {
+        return g_reject_tx_err;
+    }
+    return loopback_get_ops()->transmit(dev, frame, len);
+}
+
+static void drain_loopback_queue(net_device_t* dev) {
+    uint8_t frame[NET_PKT_BUFFER_SIZE];
+    size_t frame_len = 0;
+    while (dev->net_ops->receive(dev, frame, sizeof(frame), &frame_len) == EOK) {
+    }
+}
+
+/* 12. Keyed 4-Tuple ISN Generation and Re-init Separation (NT01) */
+static void test_tcp_isn_generation_and_4tuple_separation(void) {
+    device_subsystem_init();
+    eth_registry_init(eth_get_default_registry());
+
+    net_device_t lo_dev;
+    TEST_ASSERT(loopback_init(&lo_dev) == EOK);
+    ipv4_init();
+    icmp_init();
+    tcp_init();
+
+    tcp_socket_t* s1 = NULL;
+    tcp_socket_t* s2 = NULL;
+    TEST_ASSERT(tcp_socket_create(&s1) == EOK);
+    TEST_ASSERT(tcp_socket_create(&s2) == EOK);
+    TEST_ASSERT(tcp_socket_bind(s1, net_ipv4(127, 0, 0, 1), 50001) == EOK);
+    TEST_ASSERT(tcp_socket_bind(s2, net_ipv4(127, 0, 0, 1), 50002) == EOK);
+
+    TEST_ASSERT(tcp_socket_connect(s1, net_ipv4(127, 0, 0, 1), 8080) == EOK);
+    TEST_ASSERT(tcp_socket_connect(s2, net_ipv4(127, 0, 0, 1), 8081) == EOK);
+
+    uint32_t iss1 = s1->iss;
+    uint32_t iss2 = s2->iss;
+    TEST_ASSERT(iss1 != 0U && iss1 != 0x12345679U);
+    TEST_ASSERT(iss2 != 0U && iss2 != iss1 && iss2 != iss1 + 1U);
+
+    /* Duplicate connect while SYN_SENT must be rejected */
+    TEST_ASSERT(tcp_socket_connect(s1, net_ipv4(127, 0, 0, 1), 8080) == -EALREADY);
+
+    /* Re-initializing TCP must reseed secret/clock so same 4-tuple gets a new ISN */
+    tcp_init();
+    drain_loopback_queue(&lo_dev);
+
+    tcp_socket_t* s3 = NULL;
+    TEST_ASSERT(tcp_socket_create(&s3) == EOK);
+    TEST_ASSERT(tcp_socket_bind(s3, net_ipv4(127, 0, 0, 1), 50001) == EOK);
+    TEST_ASSERT(tcp_socket_connect(s3, net_ipv4(127, 0, 0, 1), 8080) == EOK);
+    TEST_ASSERT(s3->iss != iss1);
+
+    TEST_ASSERT(tcp_socket_close(s3) == EOK);
+    drain_loopback_queue(&lo_dev);
+    printf("[PASS] test_tcp_isn_generation_and_4tuple_separation\n");
+}
+
+/* 13. Handshake Failure Rollback, Duplicate Recovery, and Half-Open Expiry (NT01) */
+static void test_tcp_handshake_failure_rollback_and_recovery(void) {
+    device_subsystem_init();
+    eth_registry_init(eth_get_default_registry());
+
+    net_device_t lo_dev;
+    TEST_ASSERT(loopback_init(&lo_dev) == EOK);
+
+    net_device_ops_t mock_ops = *loopback_get_ops();
+    mock_ops.transmit = reject_tx_if_configured;
+    lo_dev.net_ops = &mock_ops;
+
+    ipv4_init();
+    icmp_init();
+    tcp_init();
+
+    tcp_socket_t* server = NULL;
+    tcp_socket_t* client = NULL;
+    TEST_ASSERT(tcp_socket_create(&server) == EOK);
+    TEST_ASSERT(tcp_socket_bind(server, net_ipv4(127, 0, 0, 1), 8100) == EOK);
+    TEST_ASSERT(tcp_socket_listen(server) == EOK);
+
+    TEST_ASSERT(tcp_socket_create(&client) == EOK);
+    TEST_ASSERT(tcp_socket_bind(client, 0, 51001) == EOK);
+
+    /* A. Connect failure rolls back SYN_SENT so caller can retry cleanly */
+    g_reject_tx_err = -ENETDOWN;
+    TEST_ASSERT(tcp_socket_connect(client, net_ipv4(127, 0, 0, 1), 8100) == -ENETDOWN);
+    TEST_ASSERT(client->state == TCP_STATE_CLOSED);
+    TEST_ASSERT(client->remote_ip == 0U && client->remote_port == 0U);
+    TEST_ASSERT(client->iss == 0U && client->snd_nxt == 0U);
+    TEST_ASSERT(client->local_ip == 0U);
+
+    g_reject_tx_err = 0;
+    TEST_ASSERT(tcp_socket_connect(client, net_ipv4(127, 0, 0, 1), 8100) == EOK);
+    TEST_ASSERT(client->state == TCP_STATE_SYN_SENT);
+
+    /* B. Blind RST without ACK in SYN_SENT must be ignored */
+    net_pkt_t blind_rst;
+    TEST_ASSERT(tcp_build_segment(&blind_rst, net_ipv4(127, 0, 0, 1), client->local_ip,
+                                  8100, client->local_port, 100, 0, TCP_FLAG_RST, 0, NULL, 0) == EOK);
+    ipv4_header_t fake_ip = { .src_ip = net_ipv4(127, 0, 0, 1), .dest_ip = client->local_ip, .protocol = IP_PROTO_TCP };
+    TEST_ASSERT(tcp_rx_handler(&lo_dev, &fake_ip, blind_rst.data, blind_rst.length) == EOK);
+    TEST_ASSERT(client->state == TCP_STATE_SYN_SENT);
+
+    /* C. Single-socket LISTEN rolls back to LISTEN if SYN-ACK send fails */
+    g_reject_tx_err = -ENOBUFS;
+    TEST_ASSERT(pump_loopback(&lo_dev) == -ENOBUFS);
+    TEST_ASSERT(server->state == TCP_STATE_LISTEN);
+    TEST_ASSERT(server->remote_ip == 0U && server->remote_port == 0U);
+
+    /* D. Retry SYN from client, drop SYN-ACK, resend via duplicate SYN, drop ACK, recover via duplicate SYN-ACK */
+    g_reject_tx_err = 0;
+    TEST_ASSERT(tcp_socket_retry_handshake(client) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* SYN -> server (SYN_RECEIVED) */
+    TEST_ASSERT(server->state == TCP_STATE_SYN_RECEIVED);
+    drain_loopback_queue(&lo_dev); /* Drop server's first SYN-ACK */
+
+    TEST_ASSERT(tcp_socket_retry_handshake(client) == EOK); /* Duplicate SYN */
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* server resends SYN-ACK */
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* client -> ESTABLISHED, emits ACK */
+    TEST_ASSERT(client->state == TCP_STATE_ESTABLISHED);
+    TEST_ASSERT(tcp_socket_connect(client, net_ipv4(127, 0, 0, 1), 8100) == -EISCONN);
+    drain_loopback_queue(&lo_dev); /* Drop client's first ACK */
+
+    TEST_ASSERT(tcp_socket_retry_handshake(server) == EOK); /* Server resends SYN-ACK */
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* Established client re-ACKs duplicate SYN-ACK */
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* Server receives ACK -> ESTABLISHED */
+    TEST_ASSERT(server->state == TCP_STATE_ESTABLISHED);
+
+    TEST_ASSERT(tcp_socket_close(client) == EOK);
+    TEST_ASSERT(tcp_socket_close(server) == EOK);
+    drain_loopback_queue(&lo_dev);
+
+    /* E. Half-open backlog slot and SYN_SENT exhaustion via tcp_handshake_tick */
+    tcp_init();
+    lo_dev.net_ops = loopback_get_ops();
+    tcp_socket_t* listener = NULL;
+    tcp_socket_t* c1 = NULL;
+    tcp_socket_t* c2 = NULL;
+    TEST_ASSERT(tcp_socket_create(&listener) == EOK);
+    TEST_ASSERT(tcp_socket_bind(listener, net_ipv4(127, 0, 0, 1), 8200) == EOK);
+    TEST_ASSERT(tcp_socket_listen_backlog(listener, 1) == EOK);
+
+    TEST_ASSERT(tcp_socket_create(&c1) == EOK);
+    TEST_ASSERT(tcp_socket_connect(c1, net_ipv4(127, 0, 0, 1), 8200) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* Child enters SYN_RECEIVED, fills backlog=1 */
+    TEST_ASSERT(listener->pending_count == 1U);
+    drain_loopback_queue(&lo_dev);
+
+    for (uint8_t round = 0; round <= TCP_HANDSHAKE_MAX_RETRIES; round++) {
+        TEST_ASSERT(tcp_handshake_tick() >= 1);
+        drain_loopback_queue(&lo_dev);
+    }
+    TEST_ASSERT(c1->state == TCP_STATE_CLOSED);
+    TEST_ASSERT(listener->pending_count == 0U);
+
+    /* Freed backlog slot accepts a fresh connection */
+    TEST_ASSERT(tcp_socket_create(&c2) == EOK);
+    TEST_ASSERT(tcp_socket_connect(c2, net_ipv4(127, 0, 0, 1), 8200) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK);
+    TEST_ASSERT(c2->state == TCP_STATE_ESTABLISHED);
+    tcp_socket_t* child = NULL;
+    TEST_ASSERT(tcp_socket_accept(listener, &child) == EOK && child != NULL);
+    TEST_ASSERT(tcp_socket_close(c2) == EOK);
+    TEST_ASSERT(tcp_socket_close(child) == EOK);
+    TEST_ASSERT(tcp_socket_close(listener) == EOK);
+
+    printf("[PASS] test_tcp_handshake_failure_rollback_and_recovery\n");
+}
+
 int main(void) {
     printf("=== Zefite OS Phase N08: TCP Protocol Engine Unit Tests ===\n");
 
@@ -645,6 +818,8 @@ int main(void) {
     test_tcp_reset_generation_and_processing();
     test_tcp_bad_checksum_and_malformed_drops();
     test_tcp_builder_bounds_and_null_payload_rejection();
+    test_tcp_isn_generation_and_4tuple_separation();
+    test_tcp_handshake_failure_rollback_and_recovery();
 
     printf("All Phase N08 TCP Protocol Engine tests passed successfully.\n");
     return 0;

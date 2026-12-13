@@ -383,6 +383,7 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 - The receive-window defect is resolved on the development branch. A loopback regression checks cumulative ACKs, overlap, a closed and reopened window, and FIN ordering. [Receive-path report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT01_RECEIVE.md)
 - Stream data writes now commit sequence and counters after local acceptance. Host tests cover link-down and full-queue errors, retry, an ACK during dispatch and an overlapping close. [Send-accounting report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT01_SEND.md)
 - Stream listeners retain their bound endpoint across accepts. Loopback tests cover multiple pending clients, descriptor and transport capacity, local SYN-ACK failure, resets and listener close. NT01 remains open for retransmission, handshake recovery and initial sequence numbers. [Listener report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT01_LISTENER.md)
+- Keyed 4-tuple ISN generation and handshake recovery are resolved on the development branch. Host tests cover 4-tuple and re-init ISN separation, connect and single-listener `SYN-ACK` failure rollback, duplicate `SYN`/`SYN-ACK` recovery, blind non-ACK `RST` rejection in `SYN_SENT`, and bounded half-open retry exhaustion. NT01 remains open solely for sender data retransmission after local acceptance. [Handshake and ISN report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT01_HANDSHAKE.md)
 
 ## NT02 · Confirmed defect · High
 
