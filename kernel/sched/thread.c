@@ -1,5 +1,6 @@
 #include "zefite/thread.h"
 #include "zefite/sched.h"
+#include "zefite/arch/x86_64/cpu.h"
 #include "zefite/mm/heap.h"
 #include "zefite/kstring.h"
 #include "zefite/serial.h"
@@ -36,6 +37,9 @@ void thread_set_current(thread_t *thread) {
 }
 
 void thread_trampoline(void) {
+    if (sched_consume_irq_resched_switch()) {
+        cpu_interrupts_enable();
+    }
     /* Upon context switch into a new thread, trampoline calls entry */
     thread_t *curr = thread_get_current();
     if (curr != NULL && curr->entry != NULL) {

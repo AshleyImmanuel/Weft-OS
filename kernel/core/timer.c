@@ -5,10 +5,69 @@
 #include "zefite/sync.h"
 
 static uint64_t monotonic_ticks = 0;
+static uint64_t dispatch_seq = 0;
 static uint32_t configured_frequency = TIMER_DEFAULT_FREQ_HZ;
 static timer_event_t *event_list_head = NULL;
 static timer_tick_hook_fn global_tick_hook = NULL;
 static spinlock_t timer_lock = SPINLOCK_INIT;
+
+static void unlink_event_locked(timer_event_t *prev, timer_event_t *node) {
+    if (prev) {
+        prev->next = node->next;
+    } else {
+        event_list_head = node->next;
+    }
+    node->next = NULL;
+}
+
+int timer_ms_to_ticks(uint64_t ms, uint32_t frequency_hz, uint64_t *out_ticks) {
+    if (frequency_hz == 0 || out_ticks == NULL) {
+        return -1;
+    }
+    if (ms == 0) {
+        *out_ticks = 0;
+        return 0;
+    }
+
+    uint64_t freq = (uint64_t)frequency_hz;
+    uint64_t q = ms / 1000ULL;
+    uint64_t r = ms % 1000ULL;
+    uint64_t rem_ticks = (r * freq + 999ULL) / 1000ULL;
+
+    if (q > UINT64_MAX / freq) {
+        return -1;
+    }
+    uint64_t base_ticks = q * freq;
+    if (base_ticks > UINT64_MAX - rem_ticks) {
+        return -1;
+    }
+
+    *out_ticks = base_ticks + rem_ticks;
+    return 0;
+}
+
+uint64_t timer_ticks_to_uptime_ms(uint64_t ticks, uint32_t frequency_hz) {
+    if (frequency_hz == 0) {
+        return 0;
+    }
+
+    uint64_t freq = (uint64_t)frequency_hz;
+    uint64_t q = ticks / freq;
+    uint64_t r = ticks % freq;
+    uint64_t rem_ms = (r * 1000ULL) / freq;
+    if (q > (UINT64_MAX - rem_ms) / 1000ULL) {
+        return UINT64_MAX;
+    }
+
+    return q * 1000ULL + rem_ms;
+}
+
+uint64_t timer_compute_sleep_deadline(uint64_t now_ms, uint64_t delay_ms) {
+    if (delay_ms > UINT64_MAX - now_ms) {
+        return UINT64_MAX;
+    }
+    return now_ms + delay_ms;
+}
 
 void timer_set_tick_hook(timer_tick_hook_fn hook) {
     uint64_t flags = spinlock_irqsave(&timer_lock);
@@ -23,6 +82,10 @@ void timer_init(uint32_t frequency_hz) {
     uint64_t flags = spinlock_irqsave(&timer_lock);
     configured_frequency = frequency_hz;
     monotonic_ticks = 0;
+    dispatch_seq++;
+    if (dispatch_seq == 0) {
+        dispatch_seq = 1;
+    }
     event_list_head = NULL;
     spinlock_irqrestore(&timer_lock, flags);
 
@@ -32,28 +95,59 @@ void timer_init(uint32_t frequency_hz) {
 
 void timer_on_tick(void) {
     uint64_t flags = spinlock_irqsave(&timer_lock);
-    monotonic_ticks++;
+    if (monotonic_ticks < UINT64_MAX) {
+        monotonic_ticks++;
+    }
+    uint64_t now_ticks = monotonic_ticks;
+    dispatch_seq++;
+    if (dispatch_seq == 0) {
+        dispatch_seq = 1;
+    }
+    uint64_t seq = dispatch_seq;
 
-    timer_event_t *curr = event_list_head;
-    while (curr) {
-        if (curr->is_active && monotonic_ticks >= curr->trigger_tick) {
-            timer_callback_t cb = curr->callback;
-            void *ctx = curr->context;
+    for (;;) {
+        timer_event_t *prev = NULL;
+        timer_event_t *curr = event_list_head;
+        timer_event_t *due = NULL;
 
-            if (curr->interval_ticks > 0) {
-                curr->trigger_tick += curr->interval_ticks;
-            } else {
-                curr->is_active = false;
+        while (curr) {
+            if (curr->is_active &&
+                curr->dispatch_seq != seq &&
+                now_ticks >= curr->trigger_tick) {
+                due = curr;
+                break;
             }
-
-            if (cb) {
-                /* Release spinlock momentarily during callback execution to avoid deadlocks */
-                spinlock_irqrestore(&timer_lock, flags);
-                cb(ctx);
-                flags = spinlock_irqsave(&timer_lock);
-            }
+            prev = curr;
+            curr = curr->next;
         }
-        curr = curr->next;
+
+        if (!due) {
+            break;
+        }
+
+        timer_callback_t cb = due->callback;
+        void *ctx = due->context;
+        due->dispatch_seq = seq;
+
+        if (due->interval_ticks > 0) {
+            if (due->trigger_tick > UINT64_MAX - due->interval_ticks) {
+                /* Periodic deadline cannot represent next interval without wrap; deactivate and unlink. */
+                due->is_active = false;
+                unlink_event_locked(prev, due);
+            } else {
+                due->trigger_tick += due->interval_ticks;
+            }
+        } else {
+            due->is_active = false;
+            unlink_event_locked(prev, due);
+        }
+
+        if (cb) {
+            /* Release spinlock during callback execution; list re-scans from head after lock re-entry. */
+            spinlock_irqrestore(&timer_lock, flags);
+            cb(ctx);
+            flags = spinlock_irqsave(&timer_lock);
+        }
     }
 
     timer_tick_hook_fn hook = global_tick_hook;
@@ -73,13 +167,10 @@ uint64_t timer_get_ticks(void) {
 
 uint64_t timer_get_uptime_ms(void) {
     uint64_t flags = spinlock_irqsave(&timer_lock);
-    if (configured_frequency == 0) {
-        spinlock_irqrestore(&timer_lock, flags);
-        return 0;
-    }
-    uint64_t ms = (monotonic_ticks * 1000ULL) / configured_frequency;
+    uint64_t ticks = monotonic_ticks;
+    uint32_t freq = configured_frequency;
     spinlock_irqrestore(&timer_lock, flags);
-    return ms;
+    return timer_ticks_to_uptime_ms(ticks, freq);
 }
 
 uint32_t timer_get_frequency(void) {
@@ -95,27 +186,49 @@ int timer_register_event(timer_event_t *event, uint64_t delay_ms, uint64_t inter
     }
 
     uint64_t flags = spinlock_irqsave(&timer_lock);
+    uint32_t freq = configured_frequency;
 
-    if (configured_frequency == 0) {
+    if (freq == 0) {
         spinlock_irqrestore(&timer_lock, flags);
         return -1;
     }
 
-    uint64_t delay_ticks = (delay_ms * configured_frequency + 999ULL) / 1000ULL;
+    /* Reject duplicate registration of a node already present in the event list */
+    for (timer_event_t *it = event_list_head; it != NULL; it = it->next) {
+        if (it == event) {
+            spinlock_irqrestore(&timer_lock, flags);
+            return -1;
+        }
+    }
+
+    uint64_t delay_ticks = 0;
+    if (timer_ms_to_ticks(delay_ms, freq, &delay_ticks) != 0) {
+        spinlock_irqrestore(&timer_lock, flags);
+        return -1;
+    }
     if (delay_ticks == 0) {
         delay_ticks = 1;
     }
 
     uint64_t interval_ticks = 0;
     if (interval_ms > 0) {
-        interval_ticks = (interval_ms * configured_frequency + 999ULL) / 1000ULL;
+        if (timer_ms_to_ticks(interval_ms, freq, &interval_ticks) != 0) {
+            spinlock_irqrestore(&timer_lock, flags);
+            return -1;
+        }
         if (interval_ticks == 0) {
             interval_ticks = 1;
         }
     }
 
+    if (delay_ticks > UINT64_MAX - monotonic_ticks) {
+        spinlock_irqrestore(&timer_lock, flags);
+        return -1;
+    }
+
     event->trigger_tick = monotonic_ticks + delay_ticks;
     event->interval_ticks = interval_ticks;
+    event->dispatch_seq = dispatch_seq;
     event->callback = callback;
     event->context = context;
     event->is_active = true;
@@ -157,8 +270,16 @@ int timer_cancel_event(timer_event_t *event) {
 }
 
 void timer_sleep_ms(uint64_t ms) {
-    uint64_t target = timer_get_uptime_ms() + ms;
+    if (ms == 0) {
+        return;
+    }
+
+    uint64_t target = timer_compute_sleep_deadline(timer_get_uptime_ms(), ms);
     while (timer_get_uptime_ms() < target) {
-        pause();
+        if (cpu_interrupts_enabled()) {
+            hlt();
+        } else {
+            pause();
+        }
     }
 }

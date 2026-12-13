@@ -151,6 +151,190 @@ static void test_timer_cancel(void) {
     printf("[PASS] test_timer_cancel\n");
 }
 
+static timer_event_t *cb_self_ev = NULL;
+static int cb_self_count = 0;
+
+static void self_cancel_cb(void *context) {
+    (void)context;
+    cb_self_count++;
+    assert(timer_cancel_event(cb_self_ev) == 0);
+}
+
+static timer_event_t *cb_victim_ev = NULL;
+static int cb_canceller_count = 0;
+static int cb_victim_count = 0;
+static int cb_survivor_count = 0;
+
+static void peer_canceller_cb(void *context) {
+    (void)context;
+    cb_canceller_count++;
+    assert(timer_cancel_event(cb_victim_ev) == 0);
+}
+
+static void peer_victim_cb(void *context) {
+    (void)context;
+    cb_victim_count++;
+}
+
+static void peer_survivor_cb(void *context) {
+    (void)context;
+    cb_survivor_count++;
+}
+
+static timer_event_t *cb_rereg_ev = NULL;
+static int cb_rereg_count = 0;
+static uint64_t cb_rereg_delay_ms = 20;
+
+static void self_reregister_cb(void *context) {
+    (void)context;
+    cb_rereg_count++;
+    if (cb_rereg_count == 1) {
+        assert(timer_register_event(cb_rereg_ev, cb_rereg_delay_ms, 0, self_reregister_cb, NULL) == 0);
+    }
+}
+
+static void test_timer_duplicate_and_oneshot_unlink(void) {
+    timer_init(100);
+    one_shot_counter = 0;
+    int ctx = 42;
+
+    timer_event_t ev;
+    assert(timer_register_event(&ev, 10, 0, one_shot_cb, &ctx) == 0);
+    assert(timer_register_event(&ev, 20, 0, one_shot_cb, &ctx) == -1);
+    assert(ev.is_active);
+
+    timer_on_tick();
+    assert(one_shot_counter == 1);
+    assert(!ev.is_active);
+    assert(ev.next == NULL);
+
+    /* Expired one-shot was unlinked, so re-registering the same node succeeds */
+    assert(timer_register_event(&ev, 20, 0, one_shot_cb, &ctx) == 0);
+    assert(ev.is_active);
+    timer_on_tick();
+    assert(one_shot_counter == 1);
+    timer_on_tick();
+    assert(one_shot_counter == 2);
+    assert(!ev.is_active);
+    assert(ev.next == NULL);
+
+    printf("[PASS] test_timer_duplicate_and_oneshot_unlink\n");
+}
+
+static void test_timer_callback_self_and_peer_cancel(void) {
+    timer_init(100);
+
+    timer_event_t survivor;
+    timer_event_t self_periodic;
+    timer_event_t victim;
+    timer_event_t canceller;
+
+    cb_self_count = 0;
+    cb_canceller_count = 0;
+    cb_victim_count = 0;
+    cb_survivor_count = 0;
+    cb_self_ev = &self_periodic;
+    cb_victim_ev = &victim;
+
+    /* Registration pushes to list head: dispatch order will evaluate canceller -> victim -> self_periodic -> survivor */
+    assert(timer_register_event(&survivor, 10, 0, peer_survivor_cb, NULL) == 0);
+    assert(timer_register_event(&self_periodic, 10, 10, self_cancel_cb, NULL) == 0);
+    assert(timer_register_event(&victim, 10, 0, peer_victim_cb, NULL) == 0);
+    assert(timer_register_event(&canceller, 10, 0, peer_canceller_cb, NULL) == 0);
+
+    timer_on_tick();
+
+    assert(cb_canceller_count == 1);
+    assert(cb_victim_count == 0);
+    assert(cb_self_count == 1);
+    assert(cb_survivor_count == 1);
+    assert(!victim.is_active && victim.next == NULL);
+    assert(!self_periodic.is_active && self_periodic.next == NULL);
+    assert(!survivor.is_active && survivor.next == NULL);
+    assert(!canceller.is_active && canceller.next == NULL);
+
+    /* Subsequent ticks must not re-fire the self-cancelled periodic event */
+    timer_on_tick();
+    assert(cb_self_count == 1);
+    assert(cb_victim_count == 0);
+
+    printf("[PASS] test_timer_callback_self_and_peer_cancel\n");
+}
+
+static void test_timer_callback_self_reregister(void) {
+    timer_init(100);
+
+    timer_event_t ev;
+    timer_event_t survivor;
+    cb_rereg_ev = &ev;
+    cb_rereg_count = 0;
+    cb_rereg_delay_ms = 20;
+    cb_survivor_count = 0;
+
+    assert(timer_register_event(&survivor, 10, 0, peer_survivor_cb, NULL) == 0);
+    assert(timer_register_event(&ev, 10, 0, self_reregister_cb, NULL) == 0);
+
+    timer_on_tick(); /* tick 1 (10 ms): ev fires, re-registers for +20 ms (tick 3); survivor also fires */
+    assert(cb_rereg_count == 1);
+    assert(cb_survivor_count == 1);
+    assert(ev.is_active);
+
+    timer_on_tick(); /* tick 2 (20 ms): not yet due */
+    assert(cb_rereg_count == 1);
+
+    timer_on_tick(); /* tick 3 (30 ms): re-registered ev fires */
+    assert(cb_rereg_count == 2);
+    assert(!ev.is_active);
+    assert(ev.next == NULL);
+
+    /* Self re-register with delay_ms == 0 must not double-fire in the same timer_on_tick call */
+    cb_rereg_count = 0;
+    cb_rereg_delay_ms = 0;
+    assert(timer_register_event(&ev, 0, 0, self_reregister_cb, NULL) == 0);
+    timer_on_tick();
+    assert(cb_rereg_count == 1);
+    timer_on_tick();
+    assert(cb_rereg_count == 2);
+
+    printf("[PASS] test_timer_callback_self_reregister\n");
+}
+
+static void test_timer_overflow_guards(void) {
+    uint64_t ticks = 0;
+    assert(timer_ms_to_ticks(0, 100, &ticks) == 0 && ticks == 0);
+    assert(timer_ms_to_ticks(50, 100, &ticks) == 0 && ticks == 5);
+    assert(timer_ms_to_ticks(1, 0, &ticks) == -1);
+    assert(timer_ms_to_ticks(1, 100, NULL) == -1);
+    assert(timer_ms_to_ticks(UINT64_MAX, 2000, &ticks) == -1);
+
+    /* Uptime conversion beyond UINT64_MAX / 1000 ticks must not wrap */
+    uint64_t large_ticks = (UINT64_MAX / 1000ULL) + 5000ULL;
+    assert(timer_ticks_to_uptime_ms(large_ticks, 1000) == large_ticks);
+    assert(timer_ticks_to_uptime_ms(UINT64_MAX, 100) == UINT64_MAX);
+    assert(timer_ticks_to_uptime_ms(100, 0) == 0);
+
+    /* Sleep deadline saturates at UINT64_MAX instead of wrapping */
+    assert(timer_compute_sleep_deadline(UINT64_MAX - 10ULL, 100ULL) == UINT64_MAX);
+    assert(timer_compute_sleep_deadline(500ULL, 250ULL) == 750ULL);
+    timer_sleep_ms(0);
+
+    /* Event registration rejects conversion and tick-addition overflow */
+    timer_init(2000);
+    timer_event_t ev;
+    assert(timer_register_event(&ev, UINT64_MAX, 0, one_shot_cb, NULL) == -1);
+    assert(timer_register_event(&ev, 10, UINT64_MAX, periodic_cb, NULL) == -1);
+
+    timer_init(1000);
+    int ctx = 42;
+    assert(timer_register_event(&ev, UINT64_MAX, 0, one_shot_cb, &ctx) == 0);
+    assert(timer_cancel_event(&ev) == 0);
+
+    timer_on_tick(); /* monotonic_ticks = 1; monotonic_ticks + UINT64_MAX must fail */
+    assert(timer_register_event(&ev, UINT64_MAX, 0, one_shot_cb, &ctx) == -1);
+
+    printf("[PASS] test_timer_overflow_guards\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Timer Subsystem and 8254 PIT\n");
     test_timer_divisor_math();
@@ -158,6 +342,10 @@ int main(void) {
     test_timer_one_shot_event();
     test_timer_periodic_events();
     test_timer_cancel();
+    test_timer_duplicate_and_oneshot_unlink();
+    test_timer_callback_self_and_peer_cancel();
+    test_timer_callback_self_reregister();
+    test_timer_overflow_guards();
     printf("All timer unit tests passed successfully!\n");
     return 0;
 }

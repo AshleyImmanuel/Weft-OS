@@ -10,6 +10,7 @@ typedef void (*timer_callback_t)(void *context);
 typedef struct timer_event {
     uint64_t trigger_tick;
     uint64_t interval_ticks; /* 0 for one-shot */
+    uint64_t dispatch_seq;   /* Sequence stamp guarding single-tick re-scans */
     timer_callback_t callback;
     void *context;
     bool is_active;
@@ -29,6 +30,10 @@ void timer_on_tick(void);
 uint64_t timer_get_ticks(void);
 uint64_t timer_get_uptime_ms(void);
 uint32_t timer_get_frequency(void);
+
+int      timer_ms_to_ticks(uint64_t ms, uint32_t frequency_hz, uint64_t *out_ticks);
+uint64_t timer_ticks_to_uptime_ms(uint64_t ticks, uint32_t frequency_hz);
+uint64_t timer_compute_sleep_deadline(uint64_t now_ms, uint64_t delay_ms);
 
 int  timer_register_event(timer_event_t *event, uint64_t delay_ms, uint64_t interval_ms, timer_callback_t callback, void *context);
 int  timer_cancel_event(timer_event_t *event);

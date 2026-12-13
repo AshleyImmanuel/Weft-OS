@@ -207,25 +207,23 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## IR01 · Confirmed defect · High
 
-- Owner items: 105-106. Status: OPEN.
+- Owner items: 105-106. Status: RESOLVED on the development branch.
 - Source: kernel/arch/x86_64/pit.c:7; kernel/core/irq.c:124,129; kernel/core/timer.c:63; kernel/sched/sched.c:195.
-- Functions or target: irq_dispatch, pit_interrupt_handler, timer_on_tick, sched_on_timer_tick.
-- Execution path, root cause and observed behavior: irq_dispatch calls the handler before sending PIC EOI. PIT invokes the timer hook, which can switch away inside the handler.
-- Expected behavior and consequence: The controller must receive acknowledgement within the IRQ service contract. It can otherwise wait for the original thread to resume.
-- Proposed action: Defer rescheduling to an explicit IRQ-exit step after completing controller acknowledgement.
+- Functions or target: irq_dispatch, pit_interrupt_handler, timer_on_tick, sched_on_timer_tick, sched_yield, thread_trampoline.
+- Execution path, root cause and observed behavior: irq_dispatch previously ran the handler before ctrl->send_eoi(irq), allowing pit_interrupt_handler -> timer_on_tick -> sched_on_timer_tick -> sched_yield -> thread_switch_asm to context-switch away before controller EOI.
+- Fix: Added irq_in_dispatch, irq_request_reschedule, irq_is_resched_pending, and irq_set_resched_hook in kernel/core/irq.c; sched_init registers sched_on_irq_exit and sched_yield defers switches while irq_in_dispatch() is true so ctrl->send_eoi(irq) completes before post-EOI rescheduling (preserving direct non-IRQ sched_on_timer_tick switches), and thread_trampoline re-enables interrupts on first IRQ-triggered entry into a newly spawned thread.
 - Regression check: Record handler, EOI and switch order with a runnable peer, then verify repeated hardware ticks.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. test_irq_deferred_reschedule_after_eoi in unit_tests_irq verified 1. handler -> 2. EOI -> 3. reschedule ordering (including nested dispatch); test_preemption_deferred_until_after_eoi in unit_tests_preempt verified 1. handler -> 2. EOI -> 3. switch ordering across repeated PIT timer ticks with runnable peer threads. All 138 registered CTest targets plus headless and VGA QEMU live-USB boots passed.
 
 ## IR02 · Confirmed defect · High
 
-- Owner items: 107-113. Status: OPEN.
+- Owner items: 107-113. Status: RESOLVED on the development branch.
 - Source: kernel/core/timer.c:33,48,52,56,80,92,117,122,159.
-- Functions or target: timer_on_tick, timer_register_event, timer_cancel_event, timer_sleep_ms.
-- Execution path, root cause and observed behavior: timer_on_tick drops its lock for callbacks and resumes walking through the old event. One-shot nodes remain linked and registration can insert the same object again. Tick conversions and deadlines use unchecked arithmetic. Sleep spins.
-- Expected behavior and consequence: A callback must be able to cancel an event under a defined lifetime contract. Expired events should not keep unowned references.
-- Proposed action: Define event ownership and duplicate-registration semantics, detach due work safely, and check time arithmetic.
+- Functions or target: timer_on_tick, timer_register_event, timer_cancel_event, timer_get_uptime_ms, timer_sleep_ms.
+- Execution path, root cause and observed behavior: timer_on_tick previously dropped timer_lock around callbacks while holding raw curr->next pointers; one-shot nodes remained linked after expiry; timer_register_event allowed duplicate active registration and unchecked tick/deadline arithmetic; timer_get_uptime_ms and timer_sleep_ms used unchecked arithmetic and busy-spun with pause.
+- Fix: Added dispatch_seq stamp guarding single-tick re-scans in timer_on_tick so due one-shots unlink before callback invocation and lock re-entry re-scans from event_list_head safely across callback self-cancel, peer-cancel, and self-re-registration; rejected duplicate linked registration in timer_register_event; added overflow-checked timer_ms_to_ticks, timer_ticks_to_uptime_ms, and timer_compute_sleep_deadline helpers plus hlt-capable timer_sleep_ms.
 - Regression check: Exercise ordinary cancellation, callback cancellation, re-registration, one-shot expiry and time boundaries.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. unit_tests_timer (test_timer_duplicate_and_oneshot_unlink, test_timer_callback_self_and_peer_cancel, test_timer_callback_self_reregister, test_timer_overflow_guards), unit_tests_preempt, all 138 registered CTest targets, and headless/VGA QEMU live-USB boots passed.
 
 ## IR03 · Confirmed defect · High
 

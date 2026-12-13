@@ -8,6 +8,7 @@
 #define IRQ_BASE_VECTOR 32
 
 typedef void (*irq_handler_t)(const struct interrupt_frame *frame);
+typedef void (*irq_resched_fn)(void);
 
 typedef struct interrupt_controller {
     const char *name;
@@ -30,6 +31,10 @@ void irq_enable(uint8_t irq);
 void irq_disable(uint8_t irq);
 
 void irq_dispatch(struct interrupt_frame *frame);
+void irq_set_resched_hook(irq_resched_fn hook);
+bool irq_in_dispatch(void);
+void irq_request_reschedule(void);
+bool irq_is_resched_pending(void);
 
 uint64_t irq_get_count(uint8_t irq);
 uint64_t irq_get_unhandled_count(void);

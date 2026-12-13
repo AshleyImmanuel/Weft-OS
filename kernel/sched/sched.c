@@ -1,6 +1,7 @@
 #include "zefite/sched.h"
 #include "zefite/sync.h"
 #include "zefite/timer.h"
+#include "zefite/irq.h"
 #include "zefite/process.h"
 #include "zefite/serial.h"
 
@@ -10,6 +11,19 @@ static thread_t *ready_queue_tail = NULL;
 static size_t ready_count = 0;
 static spinlock_t sched_lock = SPINLOCK_INIT;
 static bool preemption_enabled = true;
+static bool irq_resched_switch = false;
+
+static void sched_on_irq_exit(void) {
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    irq_resched_switch = true;
+    spinlock_irqrestore(&sched_lock, flags);
+
+    sched_yield();
+
+    flags = spinlock_irqsave(&sched_lock);
+    irq_resched_switch = false;
+    spinlock_irqrestore(&sched_lock, flags);
+}
 
 static void idle_worker(void *arg) {
     (void)arg;
@@ -25,6 +39,7 @@ int sched_init(void) {
     ready_queue_tail = NULL;
     ready_count = 0;
     preemption_enabled = true;
+    irq_resched_switch = false;
 
     idle_thread = thread_create("idle", idle_worker, NULL, THREAD_DEFAULT_STACK_SIZE);
     if (idle_thread != NULL) {
@@ -34,6 +49,7 @@ int sched_init(void) {
     }
 
     timer_set_tick_hook(sched_on_timer_tick);
+    irq_set_resched_hook(sched_on_irq_exit);
 
     spinlock_irqrestore(&sched_lock, flags);
     return (idle_thread != NULL) ? 0 : -1;
@@ -122,6 +138,11 @@ size_t sched_get_ready_count(void) {
 }
 
 void sched_yield(void) {
+    if (irq_in_dispatch()) {
+        irq_request_reschedule();
+        return;
+    }
+
     uint64_t flags = spinlock_irqsave(&sched_lock);
 
     thread_t *curr = thread_get_current();
@@ -172,6 +193,14 @@ bool sched_is_preemption_enabled(void) {
     bool enabled = preemption_enabled;
     spinlock_irqrestore(&sched_lock, flags);
     return enabled;
+}
+
+bool sched_consume_irq_resched_switch(void) {
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    bool was_irq = irq_resched_switch;
+    irq_resched_switch = false;
+    spinlock_irqrestore(&sched_lock, flags);
+    return was_irq;
 }
 
 void sched_on_timer_tick(void) {

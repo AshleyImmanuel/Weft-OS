@@ -17,5 +17,6 @@ size_t sched_get_ready_count(void);
 void sched_on_timer_tick(void);
 void sched_set_preemption_enabled(bool enabled);
 bool sched_is_preemption_enabled(void);
+bool sched_consume_irq_resched_switch(void);
 
 #endif /* ZEFITE_SCHED_SCHED_H */

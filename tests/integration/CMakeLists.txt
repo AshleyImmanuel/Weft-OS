@@ -10,6 +10,7 @@ add_executable(integration_tests_kernel_baseline
     ${CMAKE_SOURCE_DIR}/kernel/mm/opt_package.c
     ${CMAKE_SOURCE_DIR}/kernel/mm/heap.c
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/irq.c
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
     ${CMAKE_SOURCE_DIR}/kernel/sched/thread.c
     ${CMAKE_SOURCE_DIR}/kernel/sched/sched.c

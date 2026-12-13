@@ -5,6 +5,7 @@
 #include "zefite/sched.h"
 #include "zefite/thread.h"
 #include "zefite/timer.h"
+#include "zefite/irq.h"
 #include "zefite/mm/heap.h"
 #include "zefite/kstring.h"
 
@@ -129,11 +130,120 @@ static void test_preemption_single_thread_lonely(void) {
     printf("[PASS] test_preemption_single_thread_lonely\n");
 }
 
+static int irq_mock_eoi_count = 0;
+static int irq_mock_handler_count = 0;
+static thread_t *irq_mock_eoi_observed_thread = NULL;
+static char irq_preempt_trace[32];
+static size_t irq_preempt_trace_len = 0;
+
+static void irq_mock_send_eoi(uint8_t irq) {
+    (void)irq;
+    irq_mock_eoi_count++;
+    irq_mock_eoi_observed_thread = thread_get_current();
+    if (irq_preempt_trace_len < sizeof(irq_preempt_trace)) {
+        irq_preempt_trace[irq_preempt_trace_len++] = 'E';
+    }
+}
+
+static const interrupt_controller_t irq_mock_ctrl = {
+    .name = "Preempt Test Mock Ctrl",
+    .init = NULL,
+    .enable_irq = NULL,
+    .disable_irq = NULL,
+    .send_eoi = irq_mock_send_eoi,
+    .is_spurious = NULL,
+};
+
+static void irq_mock_timer_handler(const struct interrupt_frame *frame) {
+    (void)frame;
+    irq_mock_handler_count++;
+    if (irq_preempt_trace_len < sizeof(irq_preempt_trace)) {
+        irq_preempt_trace[irq_preempt_trace_len++] = 'H';
+    }
+    timer_on_tick();
+}
+
+static void test_preemption_deferred_until_after_eoi(void) {
+    setup_test_env();
+    timer_init(100);
+    /* sched_init() registered tick + resched hooks; wire mock controller for IRQ 0 */
+    irq_set_controller(&irq_mock_ctrl);
+    irq_init();
+    assert(irq_register_handler(0, irq_mock_timer_handler) == 0);
+
+    thread_t *main_th = thread_get_current();
+    thread_t *t_a = thread_create("irq_peer_a", dummy_worker, NULL, 4096);
+    thread_t *t_b = thread_create("irq_peer_b", dummy_worker, NULL, 4096);
+    assert(main_th != NULL && t_a != NULL && t_b != NULL);
+
+    sched_add_thread(t_a);
+    sched_add_thread(t_b);
+    sched_yield();
+    assert(thread_get_current() == t_a);
+
+    irq_mock_eoi_count = 0;
+    irq_mock_handler_count = 0;
+    irq_mock_eoi_observed_thread = NULL;
+    irq_preempt_trace_len = 0;
+
+    struct interrupt_frame frame0 = {0};
+    frame0.int_no = IRQ_BASE_VECTOR + 0;
+
+    /* Ticks 1..4: handler -> EOI, no switch yet */
+    for (int i = 0; i < SCHED_DEFAULT_QUANTUM - 1; i++) {
+        irq_dispatch(&frame0);
+        assert(thread_get_current() == t_a);
+        assert(irq_mock_eoi_observed_thread == t_a);
+    }
+
+    /* Tick 5: quantum expires -> 1. handler (t_a), 2. EOI (still t_a), 3. switch to t_b */
+    irq_preempt_trace_len = 0;
+    irq_dispatch(&frame0);
+    assert(irq_mock_handler_count == SCHED_DEFAULT_QUANTUM);
+    assert(irq_mock_eoi_count == SCHED_DEFAULT_QUANTUM);
+    assert(irq_mock_eoi_observed_thread == t_a);
+    assert(thread_get_current() == t_b);
+    assert(irq_preempt_trace_len == 2);
+    assert(irq_preempt_trace[0] == 'H');
+    assert(irq_preempt_trace[1] == 'E');
+
+    /* Repeated ticks continue rotating t_b -> main_th -> t_a, always switching after EOI */
+    for (int i = 0; i < SCHED_DEFAULT_QUANTUM - 1; i++) {
+        irq_dispatch(&frame0);
+        assert(thread_get_current() == t_b);
+        assert(irq_mock_eoi_observed_thread == t_b);
+    }
+    irq_dispatch(&frame0);
+    assert(irq_mock_eoi_count == SCHED_DEFAULT_QUANTUM * 2);
+    assert(irq_mock_eoi_observed_thread == t_b);
+    assert(thread_get_current() == main_th);
+
+    for (int i = 0; i < SCHED_DEFAULT_QUANTUM - 1; i++) {
+        irq_dispatch(&frame0);
+        assert(thread_get_current() == main_th);
+        assert(irq_mock_eoi_observed_thread == main_th);
+    }
+    irq_dispatch(&frame0);
+    assert(irq_mock_eoi_count == SCHED_DEFAULT_QUANTUM * 3);
+    assert(irq_mock_eoi_observed_thread == main_th);
+    assert(thread_get_current() == t_a);
+
+    irq_unregister_handler(0);
+    irq_set_controller(NULL);
+    sched_remove_thread(t_a);
+    sched_remove_thread(t_b);
+    thread_destroy(t_a);
+    thread_destroy(t_b);
+
+    printf("[PASS] test_preemption_deferred_until_after_eoi\n");
+}
+
 int main(void) {
     printf("=== Zefite OS Preemptive Scheduler Unit Tests ===\n");
     test_preemption_time_slice_countdown();
     test_preemption_disable_flag();
     test_preemption_single_thread_lonely();
+    test_preemption_deferred_until_after_eoi();
     printf("All Preemptive Scheduler tests PASSED successfully.\n");
     return 0;
 }

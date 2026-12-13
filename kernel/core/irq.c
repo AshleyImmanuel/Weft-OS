@@ -9,6 +9,9 @@ static uint64_t spurious_irq_count = 0;
 static spinlock_t irq_lock = SPINLOCK_INIT;
 
 static const interrupt_controller_t *active_controller = NULL;
+static uint32_t irq_dispatch_depth = 0;
+static bool irq_resched_pending = false;
+static irq_resched_fn resched_hook = NULL;
 
 void irq_set_controller(const interrupt_controller_t *controller) {
     uint64_t flags = spinlock_irqsave(&irq_lock);
@@ -31,6 +34,8 @@ void irq_init(void) {
     }
     unhandled_irq_count = 0;
     spurious_irq_count = 0;
+    irq_dispatch_depth = 0;
+    irq_resched_pending = false;
 
     const interrupt_controller_t *ctrl = active_controller;
     spinlock_irqrestore(&irq_lock, flags);
@@ -118,16 +123,58 @@ void irq_dispatch(struct interrupt_frame *frame) {
     if (!handler) {
         unhandled_irq_count++;
     }
+    irq_dispatch_depth++;
     spinlock_irqrestore(&irq_lock, flags);
 
     if (handler) {
         handler(frame);
     }
 
-    /* Send End of Interrupt to controller */
+    /* Send End of Interrupt to controller before any deferred thread switch */
     if (ctrl && ctrl->send_eoi) {
         ctrl->send_eoi(irq);
     }
+
+    flags = spinlock_irqsave(&irq_lock);
+    if (irq_dispatch_depth > 0) {
+        irq_dispatch_depth--;
+    }
+    irq_resched_fn pending_hook = NULL;
+    if (irq_dispatch_depth == 0 && irq_resched_pending) {
+        irq_resched_pending = false;
+        pending_hook = resched_hook;
+    }
+    spinlock_irqrestore(&irq_lock, flags);
+
+    if (pending_hook) {
+        pending_hook();
+    }
+}
+
+void irq_set_resched_hook(irq_resched_fn hook) {
+    uint64_t flags = spinlock_irqsave(&irq_lock);
+    resched_hook = hook;
+    spinlock_irqrestore(&irq_lock, flags);
+}
+
+bool irq_in_dispatch(void) {
+    uint64_t flags = spinlock_irqsave(&irq_lock);
+    bool active = (irq_dispatch_depth > 0);
+    spinlock_irqrestore(&irq_lock, flags);
+    return active;
+}
+
+void irq_request_reschedule(void) {
+    uint64_t flags = spinlock_irqsave(&irq_lock);
+    irq_resched_pending = true;
+    spinlock_irqrestore(&irq_lock, flags);
+}
+
+bool irq_is_resched_pending(void) {
+    uint64_t flags = spinlock_irqsave(&irq_lock);
+    bool pending = irq_resched_pending;
+    spinlock_irqrestore(&irq_lock, flags);
+    return pending;
 }
 
 uint64_t irq_get_count(uint8_t irq) {
