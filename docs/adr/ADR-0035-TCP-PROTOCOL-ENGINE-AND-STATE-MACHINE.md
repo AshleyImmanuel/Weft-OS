@@ -120,7 +120,7 @@ The advertised receive window follows the unused capacity in the receive ring. A
 
 One synchronous data send can own a connection's next sequence range at a time. The network driver runs outside the TCP and descriptor locks. A successful submission commits `snd_nxt` and the payload counters. A rejected submission reports zero bytes, so the caller can retry the same data at the same sequence. A second writer arriving during submission receives `-EAGAIN`.
 
-An ACK covering pending bytes takes effect when submission succeeds. A close requested during submission uses the committed sequence position for FIN once the driver returns. Success from the send API means local acceptance. Loss after acceptance requires a separate sender retransmission mechanism.
+An ACK covering pending bytes takes effect when submission succeeds. A close requested during submission uses the committed sequence position for FIN once the driver returns. Success from the send API means local acceptance. Accepted unacknowledged stream bytes are retained in a bounded per-socket circular buffer (`TCP_TX_BUFFER_SIZE = 8192`) alongside `tx_fin_pending` for pending `FIN` control positions; `tcp_socket_retransmit` and `tcp_retransmit_tick` retransmit the oldest unacknowledged span up to `TCP_DATA_MAX_RETRIES = 4` (respecting `snd_wnd` with 1-byte zero-window probing) and abort with `-ETIMEDOUT` upon exhaustion.
 
 ### 3.6 Initial sequence numbers and handshake recovery
 

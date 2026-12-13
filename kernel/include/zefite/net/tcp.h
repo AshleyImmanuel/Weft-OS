@@ -15,10 +15,12 @@
 #define TCP_MAX_SOCKETS             32
 #define TCP_MAX_BACKLOG             8
 #define TCP_RX_BUFFER_SIZE          8192
+#define TCP_TX_BUFFER_SIZE          8192
 #define TCP_DEFAULT_WINDOW          TCP_RX_BUFFER_SIZE
 #define TCP_EPHEMERAL_PORT_MIN      49152U
 #define TCP_EPHEMERAL_PORT_MAX      65535U
 #define TCP_HANDSHAKE_MAX_RETRIES   4U
+#define TCP_DATA_MAX_RETRIES        4U
 
 /* RFC 793 TCP Control Flags */
 #define TCP_FLAG_FIN                0x01U
@@ -104,6 +106,8 @@ typedef struct tcp_socket {
     bool                retired;
     bool                simultaneous_open;
     uint8_t             handshake_retries;
+    bool                tx_fin_pending;
+    uint8_t             tx_retries;
 
     /* Send Sequence Variables (RFC 793 Section 3.2) */
     uint32_t            snd_una;        /* Oldest unacknowledged sequence number */
@@ -125,6 +129,12 @@ typedef struct tcp_socket {
     size_t              rx_head;        /* Write index */
     size_t              rx_tail;        /* Read index */
     size_t              rx_count;       /* Buffered octets count */
+
+    /* Unacknowledged Stream Retransmission Ring Buffer */
+    uint8_t             tx_buf[TCP_TX_BUFFER_SIZE];
+    size_t              tx_head;        /* Next write index */
+    size_t              tx_tail;        /* Oldest unacknowledged index */
+    size_t              tx_count;       /* Unacknowledged octets buffered */
 
     /* Delivery Callback */
     tcp_data_callback_fn rx_callback;   /* Stream event notification callback */
@@ -150,6 +160,7 @@ typedef struct tcp_stats {
     uint64_t conn_opened;               /* Handshakes completed (ESTABLISHED) */
     uint64_t conn_closed;               /* Clean teardoowns completed */
     uint64_t conn_aborted;              /* Terminated via RST or error */
+    uint64_t retransmitted_segments;    /* Retransmitted data or FIN segments */
 } tcp_stats_t;
 
 /* Helper Macros for Data Offset Extraction */
@@ -206,6 +217,8 @@ int tcp_socket_accept(tcp_socket_t* listener, tcp_socket_t** out_child);
 int tcp_socket_connect(tcp_socket_t* sock, uint32_t remote_ip, uint16_t remote_port);
 int tcp_socket_retry_handshake(tcp_socket_t* sock);
 int tcp_handshake_tick(void);
+int tcp_socket_retransmit(tcp_socket_t* sock);
+int tcp_retransmit_tick(void);
 int tcp_socket_close(tcp_socket_t* sock);
 int tcp_socket_send(tcp_socket_t* sock, const void* data, size_t len);
 int tcp_socket_recv(tcp_socket_t* sock, void* buf, size_t max_len, size_t* out_len);

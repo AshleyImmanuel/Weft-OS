@@ -804,6 +804,123 @@ static void test_tcp_handshake_failure_rollback_and_recovery(void) {
     printf("[PASS] test_tcp_handshake_failure_rollback_and_recovery\n");
 }
 
+/* 14. Unacknowledged Data/FIN Retransmission and Exhaustion (NT01) */
+static void test_tcp_data_and_fin_retransmission(void) {
+    device_subsystem_init();
+    eth_registry_init(eth_get_default_registry());
+
+    net_device_t lo_dev;
+    TEST_ASSERT(loopback_init(&lo_dev) == EOK);
+    ipv4_init();
+    icmp_init();
+    tcp_init();
+    tcp_reset_stats();
+
+    tcp_socket_t* server = NULL;
+    tcp_socket_t* client = NULL;
+    TEST_ASSERT(tcp_socket_create(&server) == EOK);
+    TEST_ASSERT(tcp_socket_bind(server, net_ipv4(127, 0, 0, 1), 8300) == EOK);
+    TEST_ASSERT(tcp_socket_listen(server) == EOK);
+
+    TEST_ASSERT(tcp_socket_create(&client) == EOK);
+    TEST_ASSERT(tcp_socket_connect(client, net_ipv4(127, 0, 0, 1), 8300) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK);
+    TEST_ASSERT(client->state == TCP_STATE_ESTABLISHED);
+    TEST_ASSERT(server->state == TCP_STATE_ESTABLISHED);
+
+    /* A. Drop two data segments, retransmit coalesced unacked data, and verify ACK clears tx_buf */
+    uint32_t seq0 = client->snd_nxt;
+    TEST_ASSERT(tcp_socket_send(client, "PART1-", 6) == EOK);
+    drain_loopback_queue(&lo_dev);
+    TEST_ASSERT(tcp_socket_send(client, "PART2", 5) == EOK);
+    drain_loopback_queue(&lo_dev);
+    TEST_ASSERT(client->tx_count == 11U);
+    TEST_ASSERT(client->snd_una == seq0);
+    TEST_ASSERT(client->snd_nxt == seq0 + 11U);
+
+    tcp_stats_t before;
+    tcp_get_stats(&before);
+    TEST_ASSERT(tcp_retransmit_tick() == 1);
+    tcp_stats_t after;
+    tcp_get_stats(&after);
+    TEST_ASSERT(after.retransmitted_segments == before.retransmitted_segments + 1U);
+
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* Server receives retransmitted data */
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* Client receives ACK */
+    TEST_ASSERT(client->tx_count == 0U);
+    TEST_ASSERT(client->snd_una == client->snd_nxt);
+    TEST_ASSERT(client->tx_retries == 0U);
+
+    uint8_t rx_buf[64];
+    size_t rx_len = 0;
+    TEST_ASSERT(tcp_socket_recv(server, rx_buf, sizeof(rx_buf), &rx_len) == EOK);
+    TEST_ASSERT(rx_len == 11U && memcmp(rx_buf, "PART1-PART2", 11) == 0);
+
+    /* B. Partial ACK + 32-bit wraparound retransmission of remaining unacked suffix */
+    client->snd_una = client->snd_nxt = UINT32_MAX - 2U;
+    server->rcv_nxt = client->snd_nxt;
+    TEST_ASSERT(tcp_socket_send(client, "ABCD", 4) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* Deliver ABCD */
+    TEST_ASSERT(tcp_socket_send(client, "EFGH", 4) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* Deliver server ACK for ABCD */
+    drain_loopback_queue(&lo_dev); /* Drop EFGH */
+
+    TEST_ASSERT(client->snd_una == (uint32_t)(UINT32_MAX - 2U + 4U));
+    TEST_ASSERT(client->tx_count == 4U);
+    TEST_ASSERT(client->tx_retries == 0U);
+    TEST_ASSERT(tcp_socket_retransmit(client) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* Server receives retransmitted EFGH */
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* Client receives cumulative ACK */
+    TEST_ASSERT(client->tx_count == 0U);
+    TEST_ASSERT(client->snd_una == client->snd_nxt);
+
+    TEST_ASSERT(tcp_socket_recv(server, rx_buf, sizeof(rx_buf), &rx_len) == EOK);
+    TEST_ASSERT(rx_len == 8U && memcmp(rx_buf, "ABCDEFGH", 8) == 0);
+
+    /* C. Lost FIN retransmission advances FIN_WAIT_1 -> FIN_WAIT_2 */
+    TEST_ASSERT(tcp_socket_close(client) == EOK);
+    TEST_ASSERT(client->state == TCP_STATE_FIN_WAIT_1 && client->tx_fin_pending);
+    drain_loopback_queue(&lo_dev); /* Drop FIN */
+
+    TEST_ASSERT(tcp_retransmit_tick() == 1);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* Server receives retransmitted FIN -> CLOSE_WAIT */
+    TEST_ASSERT(server->state == TCP_STATE_CLOSE_WAIT);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK); /* Client receives ACK -> FIN_WAIT_2 */
+    TEST_ASSERT(client->state == TCP_STATE_FIN_WAIT_2 && !client->tx_fin_pending);
+
+    TEST_ASSERT(tcp_socket_close(server) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK);
+
+    /* D. Exhausting TCP_DATA_MAX_RETRIES aborts with -ETIMEDOUT */
+    tcp_init();
+    tcp_socket_t* srv2 = NULL;
+    tcp_socket_t* cli2 = NULL;
+    TEST_ASSERT(tcp_socket_create(&srv2) == EOK);
+    TEST_ASSERT(tcp_socket_bind(srv2, net_ipv4(127, 0, 0, 1), 8301) == EOK);
+    TEST_ASSERT(tcp_socket_listen(srv2) == EOK);
+    TEST_ASSERT(tcp_socket_create(&cli2) == EOK);
+    TEST_ASSERT(tcp_socket_connect(cli2, net_ipv4(127, 0, 0, 1), 8301) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK);
+    TEST_ASSERT(pump_loopback(&lo_dev) == EOK);
+
+    TEST_ASSERT(tcp_socket_send(cli2, "DROP", 4) == EOK);
+    drain_loopback_queue(&lo_dev);
+    for (uint8_t r = 0; r < TCP_DATA_MAX_RETRIES; r++) {
+        TEST_ASSERT(tcp_socket_retransmit(cli2) == EOK);
+        drain_loopback_queue(&lo_dev);
+    }
+    TEST_ASSERT(tcp_socket_retransmit(cli2) == -ETIMEDOUT);
+    TEST_ASSERT(cli2->state == TCP_STATE_CLOSED && cli2->tx_count == 0U);
+    TEST_ASSERT(tcp_socket_close(cli2) == EOK);
+    TEST_ASSERT(tcp_socket_close(srv2) == EOK);
+
+    printf("[PASS] test_tcp_data_and_fin_retransmission\n");
+}
+
 int main(void) {
     printf("=== Zefite OS Phase N08: TCP Protocol Engine Unit Tests ===\n");
 
@@ -820,6 +937,7 @@ int main(void) {
     test_tcp_builder_bounds_and_null_payload_rejection();
     test_tcp_isn_generation_and_4tuple_separation();
     test_tcp_handshake_failure_rollback_and_recovery();
+    test_tcp_data_and_fin_retransmission();
 
     printf("All Phase N08 TCP Protocol Engine tests passed successfully.\n");
     return 0;

@@ -659,6 +659,14 @@ int tcp_socket_send(tcp_socket_t* sock, const void* data, size_t len) {
         spinlock_release(&sock->lock);
         return -EAGAIN;
     }
+    if (len > NET_PKT_BUFFER_SIZE - TCP_HEADER_MIN_LEN) {
+        spinlock_release(&sock->lock);
+        return -EMSGSIZE;
+    }
+    if (len > TCP_TX_BUFFER_SIZE - sock->tx_count) {
+        spinlock_release(&sock->lock);
+        return -ENOBUFS;
+    }
 
     uint32_t src_ip = sock->local_ip;
     uint32_t dest_ip = sock->remote_ip;
@@ -679,7 +687,26 @@ int tcp_socket_send(tcp_socket_t* sock, const void* data, size_t len) {
     sock->pending_send = NULL;
     if (rc == EOK) {
         sock->snd_nxt = pending.end;
-        if (TCP_SEQ_GT(pending.ack, seq)) sock->snd_una = pending.ack;
+        uint32_t acked_here = 0U;
+        if (TCP_SEQ_GT(pending.ack, seq)) {
+            acked_here = pending.ack - seq;
+            if (acked_here > (uint32_t)len) {
+                acked_here = (uint32_t)len;
+            }
+            if (sock->tx_count > 0U) {
+                sock->tx_tail = (sock->tx_tail + sock->tx_count) % TCP_TX_BUFFER_SIZE;
+                sock->tx_count = 0U;
+            }
+            sock->snd_una = pending.ack;
+            sock->tx_retries = 0U;
+        }
+        const uint8_t* unacked = (const uint8_t*)data + acked_here;
+        size_t unacked_len = len - (size_t)acked_here;
+        for (size_t i = 0; i < unacked_len; i++) {
+            sock->tx_buf[sock->tx_head] = unacked[i];
+            sock->tx_head = (sock->tx_head + 1U) % TCP_TX_BUFFER_SIZE;
+        }
+        sock->tx_count += unacked_len;
         sock->tx_segments++;
         sock->tx_bytes += len;
     }
@@ -688,6 +715,121 @@ int tcp_socket_send(tcp_socket_t* sock, const void* data, size_t len) {
     else
         spinlock_release(&sock->lock);
     return rc;
+}
+
+int tcp_socket_retransmit(tcp_socket_t* sock) {
+    if (!sock || !sock->active) {
+        return -EINVAL;
+    }
+
+    spinlock_acquire(&sock->lock);
+    if (sock->retired || sock->state < TCP_STATE_ESTABLISHED) {
+        spinlock_release(&sock->lock);
+        return -EINVAL;
+    }
+    if (sock->pending_send) {
+        spinlock_release(&sock->lock);
+        return -EAGAIN;
+    }
+
+    bool has_unacked_data = (sock->tx_count > 0U);
+    bool has_unacked_fin = (!has_unacked_data && sock->tx_fin_pending &&
+                            TCP_SEQ_LT(sock->snd_una, sock->snd_nxt));
+    if (!has_unacked_data && !has_unacked_fin) {
+        spinlock_release(&sock->lock);
+        return EOK;
+    }
+
+    if (sock->tx_retries >= TCP_DATA_MAX_RETRIES) {
+        tcp_state_t previous = sock->state;
+        sock->state = TCP_STATE_CLOSED;
+        sock->tx_count = 0U;
+        sock->tx_fin_pending = false;
+        spinlock_acquire(&g_tcp_lock);
+        sock->retired = true;
+        if (sock->parent) {
+            discard_child_locked(sock);
+        } else if (previous != TCP_STATE_ESTABLISHED && previous != TCP_STATE_CLOSE_WAIT) {
+            sock->active = false;
+        }
+        g_tcp_stats.conn_aborted++;
+        spinlock_release(&g_tcp_lock);
+        spinlock_release(&sock->lock);
+        return -ETIMEDOUT;
+    }
+
+    sock->tx_retries++;
+    uint32_t src_ip = sock->local_ip;
+    uint32_t dst_ip = sock->remote_ip;
+    uint16_t src_port = sock->local_port;
+    uint16_t dst_port = sock->remote_port;
+    uint32_t seq = sock->snd_una;
+    uint32_t ack = sock->rcv_nxt;
+    uint16_t rcv_wnd = (uint16_t)sock->rcv_wnd;
+
+    if (has_unacked_data) {
+        uint8_t seg_buf[NET_PKT_BUFFER_SIZE - TCP_HEADER_MIN_LEN];
+        size_t max_seg = (size_t)sock->mss;
+        if (max_seg == 0U || max_seg > sizeof(seg_buf)) {
+            max_seg = sizeof(seg_buf);
+        }
+        size_t chunk = (sock->tx_count < max_seg) ? sock->tx_count : max_seg;
+        if (sock->snd_wnd == 0U) {
+            chunk = 1U;
+        } else if (chunk > sock->snd_wnd) {
+            chunk = sock->snd_wnd;
+        }
+        for (size_t i = 0; i < chunk; i++) {
+            seg_buf[i] = sock->tx_buf[(sock->tx_tail + i) % TCP_TX_BUFFER_SIZE];
+        }
+        spinlock_release(&sock->lock);
+
+        int rc = tcp_send_segment_raw(src_ip, dst_ip, src_port, dst_port,
+                                      seq, ack, TCP_FLAG_ACK | TCP_FLAG_PSH,
+                                      rcv_wnd, seg_buf, chunk);
+        if (rc == EOK) {
+            spinlock_acquire(&g_tcp_lock);
+            g_tcp_stats.retransmitted_segments++;
+            spinlock_release(&g_tcp_lock);
+        }
+        return rc;
+    }
+
+    spinlock_release(&sock->lock);
+    int rc = tcp_send_segment_raw(src_ip, dst_ip, src_port, dst_port,
+                                  seq, ack, TCP_FLAG_FIN | TCP_FLAG_ACK,
+                                  rcv_wnd, NULL, 0);
+    if (rc == EOK) {
+        spinlock_acquire(&g_tcp_lock);
+        g_tcp_stats.retransmitted_segments++;
+        spinlock_release(&g_tcp_lock);
+    }
+    return rc;
+}
+
+int tcp_retransmit_tick(void) {
+    tcp_socket_t* targets[TCP_MAX_SOCKETS];
+    size_t count = 0U;
+
+    spinlock_acquire(&g_tcp_lock);
+    for (size_t i = 0; i < TCP_MAX_SOCKETS; i++) {
+        tcp_socket_t* s = &g_tcp_sockets[i];
+        if (s->active && !s->retired && s->state >= TCP_STATE_ESTABLISHED &&
+            (s->tx_count > 0U || s->tx_fin_pending)) {
+            s->ingress_refs++;
+            targets[count++] = s;
+        }
+    }
+    spinlock_release(&g_tcp_lock);
+
+    for (size_t i = 0; i < count; i++) {
+        (void)tcp_socket_retransmit(targets[i]);
+        spinlock_acquire(&g_tcp_lock);
+        targets[i]->ingress_refs--;
+        spinlock_release(&g_tcp_lock);
+    }
+
+    return (int)count;
 }
 
 static bool tcp_receives_stream(tcp_state_t state) {
@@ -766,6 +908,8 @@ static int tcp_close_and_unlock(tcp_socket_t* sock) {
         uint16_t rcv_wnd = (uint16_t)sock->rcv_wnd;
 
         sock->snd_nxt += 1;
+        sock->tx_fin_pending = true;
+        sock->tx_retries = 0U;
         sock->state = TCP_STATE_FIN_WAIT_1;
         spinlock_release(&sock->lock);
 
@@ -784,6 +928,8 @@ static int tcp_close_and_unlock(tcp_socket_t* sock) {
         uint16_t rcv_wnd = (uint16_t)sock->rcv_wnd;
 
         sock->snd_nxt += 1;
+        sock->tx_fin_pending = true;
+        sock->tx_retries = 0U;
         sock->state = TCP_STATE_LAST_ACK;
         spinlock_release(&sock->lock);
 
@@ -1065,10 +1211,23 @@ int tcp_process_segment(tcp_socket_t* sock,
         /* Update acknowledgment */
         if (flags & TCP_FLAG_ACK) {
             if (TCP_SEQ_GT(ack, sock->snd_una) && TCP_SEQ_LEQ(ack, sock->snd_nxt)) {
+                uint32_t newly_acked = ack - sock->snd_una;
+                size_t data_acked = (newly_acked < sock->tx_count) ? (size_t)newly_acked : sock->tx_count;
+                sock->tx_tail = (sock->tx_tail + data_acked) % TCP_TX_BUFFER_SIZE;
+                sock->tx_count -= data_acked;
+                if (sock->tx_fin_pending && ack == sock->snd_nxt) {
+                    sock->tx_fin_pending = false;
+                }
                 sock->snd_una = ack;
+                sock->tx_retries = 0U;
             } else if (sock->pending_send && TCP_SEQ_GT(ack, sock->pending_send->ack) &&
                        TCP_SEQ_LEQ(ack, sock->pending_send->end)) {
                 sock->pending_send->ack = ack;
+                if (sock->tx_count > 0U) {
+                    sock->tx_tail = (sock->tx_tail + sock->tx_count) % TCP_TX_BUFFER_SIZE;
+                    sock->tx_count = 0U;
+                    sock->tx_retries = 0U;
+                }
             }
             sock->snd_wnd = window;
         }
@@ -1110,14 +1269,17 @@ int tcp_process_segment(tcp_socket_t* sock,
         /* Check for ACK in closing states */
         if (sock->state == TCP_STATE_FIN_WAIT_1 && (flags & TCP_FLAG_ACK)) {
             if (ack == sock->snd_nxt) {
+                sock->tx_fin_pending = false;
                 sock->state = TCP_STATE_FIN_WAIT_2;
             }
         } else if (sock->state == TCP_STATE_CLOSING && (flags & TCP_FLAG_ACK)) {
             if (ack == sock->snd_nxt) {
+                sock->tx_fin_pending = false;
                 sock->state = TCP_STATE_TIME_WAIT;
             }
         } else if (sock->state == TCP_STATE_LAST_ACK && (flags & TCP_FLAG_ACK)) {
             if (ack == sock->snd_nxt) {
+                sock->tx_fin_pending = false;
                 sock->state = TCP_STATE_CLOSED;
                 spinlock_acquire(&g_tcp_lock);
                 sock->active = false;
