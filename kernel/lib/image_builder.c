@@ -29,6 +29,7 @@ void image_builder_config_init_default(image_builder_config_t* cfg) {
 
 int image_builder_format_ext2(void* partition_buf, size_t partition_bytes, uint32_t block_size,
                               const char* volume_label, bool deterministic, uint32_t timestamp) {
+    (void)deterministic; /* Caller supplies fixed or wall-clock timestamp */
     if (!partition_buf || partition_bytes < (1024 * 1024)) {
         return -EINVAL; /* Minimum 1 MiB partition */
     }

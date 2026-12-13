@@ -354,7 +354,7 @@ static int verify_image(const uint8_t *disk_buf, size_t disk_buf_size, bool requ
     }
 
     vblk_device_t vblk;
-    err = vblk_device_create(&vblk, "mkusb_verify_ro", (void *)root_slice, root_bytes,
+    err = vblk_device_create(&vblk, "mkusb_verify_ro", (void *)(uintptr_t)root_slice, root_bytes,
                              GPT_SECTOR_SIZE, DEV_FLAG_READONLY);
     if (err != EOK) {
         return err;

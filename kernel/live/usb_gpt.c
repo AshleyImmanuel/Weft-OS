@@ -82,7 +82,11 @@ static void gpt_write_utf16_name(gpt_entry_t *ent, const char *ascii) {
     uint16_t buf[36];
     kmemset(buf, 0, sizeof(buf));
     if (ascii) {
-        for (size_t i = 0; i < 35 && ascii[i] != '\0'; i++) {
+        size_t len = kstrlen(ascii);
+        if (len > 35U) {
+            len = 35U;
+        }
+        for (size_t i = 0; i < len; i++) {
             buf[i] = (uint16_t)(uint8_t)ascii[i];
         }
     }

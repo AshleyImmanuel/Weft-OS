@@ -66,7 +66,8 @@ int gp_launcher_ui_sync(gp_launcher_ui_t *ui,
         kstrlcpy(it->title, am->name, sizeof(it->title));
         kstrlcpy(it->binary_path, am->binary_path, sizeof(it->binary_path));
         if (launcher) {
-            app_instance_t *run = app_launcher_get_instance_by_app_id((app_launcher_t *)launcher, am->app_id);
+            app_instance_t *run = app_launcher_get_instance_by_app_id(
+                (app_launcher_t *)(uintptr_t)launcher, am->app_id);
             if (run && run->active && run->state == APP_STATE_RUNNING) {
                 it->running = true;
                 it->instance_id = run->instance_id;

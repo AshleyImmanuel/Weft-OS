@@ -46,5 +46,6 @@ struct zefite_boot_info {
 
 int      bootinfo_validate(const struct zefite_boot_info *info);
 uint64_t bootinfo_get_usable_memory(const struct zefite_boot_info *info);
+void     kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t image_end);
 
 #endif /* ZEFITE_CORE_BOOTINFO_H */

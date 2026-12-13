@@ -51,7 +51,7 @@ int handle_table_clone(handle_table_t *dst, const handle_table_t *src) {
 
     handle_table_init(dst);
 
-    handle_table_t *mutable_src = (handle_table_t *)src;
+    handle_table_t *mutable_src = (handle_table_t *)(uintptr_t)src;
     uint64_t sflags = spinlock_irqsave(&mutable_src->lock);
 
     for (size_t i = 0; i < CAP_MAX_HANDLES; i++) {

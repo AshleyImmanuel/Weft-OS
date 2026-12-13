@@ -26,4 +26,9 @@ char  *kstrrchr(const char *s, int c);
 int ksnprintf(char *buf, size_t size, const char *fmt, ...);
 int kvsnprintf(char *buf, size_t size, const char *fmt, va_list args);
 
+#if !defined(ZEFITE_HOST_TEST)
+void *memset(void *dest, int c, size_t n);
+void *memcpy(void *dest, const void *src, size_t n);
+#endif
+
 #endif /* ZEFITE_LIB_KSTRING_H */

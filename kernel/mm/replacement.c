@@ -77,7 +77,7 @@ void fifo_policy_get_stats(const fifo_state_t *state, page_replacement_stats_t *
     if (!state || !out_stats) {
         return;
     }
-    fifo_state_t *mut = (fifo_state_t *)state;
+    fifo_state_t *mut = (fifo_state_t *)(uintptr_t)state;
     uint64_t flags = spinlock_irqsave(&mut->lock);
     *out_stats = state->stats;
     spinlock_irqrestore(&mut->lock, flags);
@@ -184,7 +184,7 @@ void lru_policy_get_stats(const lru_state_t *state, page_replacement_stats_t *ou
     if (!state || !out_stats) {
         return;
     }
-    lru_state_t *mut = (lru_state_t *)state;
+    lru_state_t *mut = (lru_state_t *)(uintptr_t)state;
     uint64_t flags = spinlock_irqsave(&mut->lock);
     *out_stats = state->stats;
     spinlock_irqrestore(&mut->lock, flags);
@@ -288,7 +288,7 @@ void clock_policy_get_stats(const clock_state_t *state, page_replacement_stats_t
     if (!state || !out_stats) {
         return;
     }
-    clock_state_t *mut = (clock_state_t *)state;
+    clock_state_t *mut = (clock_state_t *)(uintptr_t)state;
     uint64_t flags = spinlock_irqsave(&mut->lock);
     *out_stats = state->stats;
     spinlock_irqrestore(&mut->lock, flags);
@@ -518,7 +518,7 @@ void adaptive_policy_get_stats(const adaptive_state_t *state, page_replacement_s
     if (!state || !out_stats) {
         return;
     }
-    adaptive_state_t *mut = (adaptive_state_t *)state;
+    adaptive_state_t *mut = (adaptive_state_t *)(uintptr_t)state;
     uint64_t flags = spinlock_irqsave(&mut->lock);
     *out_stats = state->stats;
     spinlock_irqrestore(&mut->lock, flags);

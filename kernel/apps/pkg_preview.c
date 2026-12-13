@@ -36,49 +36,31 @@ static void record_service_unique(pkg_transaction_preview_t *pv, const char *svc
     }
 }
 
-static void feed_u32_le(sha256_ctx_t *ctx, uint32_t v) {
-    uint8_t le[4] = {
-        (uint8_t)(v & 0xFFU),
-        (uint8_t)((v >> 8) & 0xFFU),
-        (uint8_t)((v >> 16) & 0xFFU),
-        (uint8_t)((v >> 24) & 0xFFU)
-    };
-    sha256_update(ctx, le, sizeof(le));
-}
-
-static void feed_u64_le(sha256_ctx_t *ctx, uint64_t v) {
-    uint8_t le[8];
-    for (int i = 0; i < 8; i++) {
-        le[i] = (uint8_t)((v >> (i * 8)) & 0xFFULL);
-    }
-    sha256_update(ctx, le, sizeof(le));
-}
-
 static void seal_preview_digest(pkg_transaction_preview_t *pv) {
     sha256_ctx_t ctx;
     sha256_init(&ctx);
 
-    feed_u32_le(&ctx, (uint32_t)pv->operation);
+    sha256_feed_u32_le(&ctx, (uint32_t)pv->operation);
     sha256_update(&ctx, pv->target_cap_id, kstrlen(pv->target_cap_id));
-    feed_u32_le(&ctx, (uint32_t)pv->item_count);
-    feed_u64_le(&ctx, pv->total_download_bytes);
-    feed_u64_le(&ctx, (uint64_t)pv->total_installed_delta_bytes);
-    feed_u64_le(&ctx, pv->peak_staging_bytes);
-    feed_u64_le(&ctx, pv->peak_required_free_bytes);
-    feed_u32_le(&ctx, pv->combined_perm_scopes);
-    feed_u32_le(&ctx, pv->combined_cap_rights);
-    feed_u32_le(&ctx, pv->affected_services_count);
-    feed_u32_le(&ctx, pv->affected_files_count);
+    sha256_feed_u32_le(&ctx, (uint32_t)pv->item_count);
+    sha256_feed_u64_le(&ctx, pv->total_download_bytes);
+    sha256_feed_u64_le(&ctx, (uint64_t)pv->total_installed_delta_bytes);
+    sha256_feed_u64_le(&ctx, pv->peak_staging_bytes);
+    sha256_feed_u64_le(&ctx, pv->peak_required_free_bytes);
+    sha256_feed_u32_le(&ctx, pv->combined_perm_scopes);
+    sha256_feed_u32_le(&ctx, pv->combined_cap_rights);
+    sha256_feed_u32_le(&ctx, pv->affected_services_count);
+    sha256_feed_u32_le(&ctx, pv->affected_files_count);
 
     for (size_t i = 0; i < pv->item_count; i++) {
         const pkg_preview_item_t *it = &pv->items[i];
         sha256_update(&ctx, it->cap_id, kstrlen(it->cap_id));
-        feed_u32_le(&ctx, (uint32_t)it->action);
-        feed_u32_le(&ctx, it->version.major);
-        feed_u32_le(&ctx, it->version.minor);
-        feed_u32_le(&ctx, it->version.patch);
-        feed_u64_le(&ctx, it->download_bytes);
-        feed_u64_le(&ctx, (uint64_t)it->installed_delta_bytes);
+        sha256_feed_u32_le(&ctx, (uint32_t)it->action);
+        sha256_feed_u32_le(&ctx, it->version.major);
+        sha256_feed_u32_le(&ctx, it->version.minor);
+        sha256_feed_u32_le(&ctx, it->version.patch);
+        sha256_feed_u64_le(&ctx, it->download_bytes);
+        sha256_feed_u64_le(&ctx, (uint64_t)it->installed_delta_bytes);
     }
 
     sha256_final(&ctx, pv->preview_sha256);

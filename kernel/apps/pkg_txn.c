@@ -160,7 +160,8 @@ const pkg_txn_file_slot_t *pkg_txn_find_live_file(const pkg_txn_store_t *store,
     if (!store || !path) {
         return NULL;
     }
-    return pkg_txn_find_file_slot_mut((pkg_txn_file_slot_t *)store->live_files, PKG_TXN_MAX_FILES, path);
+    return pkg_txn_find_file_slot_mut((pkg_txn_file_slot_t *)(uintptr_t)store->live_files,
+                                      PKG_TXN_MAX_FILES, path);
 }
 
 const pkg_txn_service_slot_t *pkg_txn_find_service(const pkg_txn_store_t *store,
@@ -168,7 +169,7 @@ const pkg_txn_service_slot_t *pkg_txn_find_service(const pkg_txn_store_t *store,
     if (!store || !service_name) {
         return NULL;
     }
-    return pkg_txn_find_service_slot_mut((pkg_txn_service_slot_t *)store->services,
+    return pkg_txn_find_service_slot_mut((pkg_txn_service_slot_t *)(uintptr_t)store->services,
                                          PKG_TXN_MAX_SERVICES,
                                          service_name);
 }

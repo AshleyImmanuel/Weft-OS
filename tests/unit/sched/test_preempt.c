@@ -48,7 +48,7 @@ static void test_preemption_time_slice_countdown(void) {
     for (int i = 1; i <= 4; i++) {
         sched_on_timer_tick();
         assert(thread_get_current() == t_a);
-        assert(t_a->time_slice_remaining == SCHED_DEFAULT_QUANTUM - i);
+        assert(t_a->time_slice_remaining == SCHED_DEFAULT_QUANTUM - (uint32_t)i);
         assert(t_a->runtime_ticks == (uint64_t)i);
     }
 

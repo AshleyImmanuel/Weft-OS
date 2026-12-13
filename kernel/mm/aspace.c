@@ -309,9 +309,10 @@ uint64_t aspace_virt_to_phys(const aspace_t *aspace, uint64_t virt_addr) {
         return 0;
     }
 
-    uint64_t irq_flags = spinlock_irqsave(&((aspace_t *)aspace)->lock);
+    aspace_t *mut = (aspace_t *)(uintptr_t)aspace;
+    uint64_t irq_flags = spinlock_irqsave(&mut->lock);
     uint64_t phys = vmm_virt_to_phys(aspace->pml4_virt, virt_addr);
-    spinlock_irqrestore(&((aspace_t *)aspace)->lock, irq_flags);
+    spinlock_irqrestore(&mut->lock, irq_flags);
     return phys;
 }
 

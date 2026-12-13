@@ -41,11 +41,6 @@ static bool mock_always_true(void *context) {
     return true;
 }
 
-static bool mock_always_false(void *context) {
-    (void)context;
-    return false;
-}
-
 typedef struct {
     uint32_t val_a;
     uint32_t val_b;

@@ -335,6 +335,7 @@ static void test_heavy_churn_memory_reclamation(void) {
         }
     }
     assert(resident_count == 8);
+    assert(pmm_get_free_frames() < initial_free);
 
     printf("[PASS] test_heavy_churn_memory_reclamation (500 pages churned, 8 active resident, 492 frames recycled)\n");
 }

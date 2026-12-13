@@ -135,7 +135,7 @@ void *kmemchr(const void *s, int c, size_t n) {
 
     while (n > 0) {
         if (*p == ch) {
-            return (void *)p;
+            return (void *)(uintptr_t)p;
         }
         p++;
         n--;
@@ -238,10 +238,10 @@ char *kstrchr(const char *s, int c) {
     if (s == NULL) return NULL;
     char ch = (char)c;
     while (*s != '\0') {
-        if (*s == ch) return (char *)s;
+        if (*s == ch) return (char *)(uintptr_t)s;
         s++;
     }
-    return (ch == '\0') ? (char *)s : NULL;
+    return (ch == '\0') ? (char *)(uintptr_t)s : NULL;
 }
 
 char *kstrrchr(const char *s, int c) {
@@ -252,8 +252,8 @@ char *kstrrchr(const char *s, int c) {
         if (*s == ch) last = s;
         s++;
     }
-    if (ch == '\0') return (char *)s;
-    return (char *)last;
+    if (ch == '\0') return (char *)(uintptr_t)s;
+    return (char *)(uintptr_t)last;
 }
 
 /* Helper for kvsnprintf integer rendering */

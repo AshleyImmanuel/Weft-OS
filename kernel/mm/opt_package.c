@@ -475,7 +475,7 @@ void opt_package_get_stats(const opt_state_t *state, page_replacement_stats_t *o
     if (!state || !out_stats) {
         return;
     }
-    opt_state_t *mut = (opt_state_t *)state;
+    opt_state_t *mut = (opt_state_t *)(uintptr_t)state;
     uint64_t flags = spinlock_irqsave(&mut->lock);
     *out_stats = state->stats;
     spinlock_irqrestore(&mut->lock, flags);

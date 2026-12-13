@@ -45,46 +45,12 @@ static bool is_safe_rel_path(const char *path, size_t max_buf) {
     return true;
 }
 
-static void feed_u16_le(sha256_ctx_t *ctx, uint16_t v) {
-    uint8_t le[2] = { (uint8_t)(v & 0xFFU), (uint8_t)((v >> 8) & 0xFFU) };
-    sha256_update(ctx, le, sizeof(le));
-}
-
-static void feed_u32_le(sha256_ctx_t *ctx, uint32_t v) {
-    uint8_t le[4] = {
-        (uint8_t)(v & 0xFFU),
-        (uint8_t)((v >> 8) & 0xFFU),
-        (uint8_t)((v >> 16) & 0xFFU),
-        (uint8_t)((v >> 24) & 0xFFU)
-    };
-    sha256_update(ctx, le, sizeof(le));
-}
-
-static void feed_u64_le(sha256_ctx_t *ctx, uint64_t v) {
-    uint8_t le[8];
-    for (int i = 0; i < 8; i++) {
-        le[i] = (uint8_t)((v >> (i * 8)) & 0xFFULL);
-    }
-    sha256_update(ctx, le, sizeof(le));
-}
-
-static void feed_str_le(sha256_ctx_t *ctx, const char *s, size_t max_buf) {
-    size_t len = 0;
-    if (!cap_manifest_bounded_str_len(s, max_buf, &len)) {
-        len = max_buf;
-    }
-    feed_u32_le(ctx, (uint32_t)len);
-    if (len > 0) {
-        sha256_update(ctx, s, len);
-    }
-}
-
 static void feed_ver_le(sha256_ctx_t *ctx, const app_contract_version_t *v) {
-    feed_u16_le(ctx, v->major);
-    feed_u16_le(ctx, v->minor);
-    feed_u16_le(ctx, v->patch);
-    feed_str_le(ctx, v->prerelease, sizeof(v->prerelease));
-    feed_u32_le(ctx, v->build_num);
+    sha256_feed_u16_le(ctx, v->major);
+    sha256_feed_u16_le(ctx, v->minor);
+    sha256_feed_u16_le(ctx, v->patch);
+    sha256_feed_str_le(ctx, v->prerelease, sizeof(v->prerelease));
+    sha256_feed_u32_le(ctx, v->build_num);
 }
 
 /* --------------------------------------------------------------------------
@@ -134,28 +100,28 @@ int pkg_repo_index_compute_digest(const pkg_repo_index_t *index,
     sha256_ctx_t ctx;
     sha256_init(&ctx);
 
-    feed_u32_le(&ctx, index->magic);
-    feed_u16_le(&ctx, index->schema_version);
-    feed_str_le(&ctx, index->repo_id, sizeof(index->repo_id));
-    feed_u32_le(&ctx, (uint32_t)index->channel);
-    feed_u64_le(&ctx, index->serial);
-    feed_u64_le(&ctx, index->issued_epoch);
-    feed_u64_le(&ctx, index->expires_epoch);
-    feed_u32_le(&ctx, index->entry_count);
+    sha256_feed_u32_le(&ctx, index->magic);
+    sha256_feed_u16_le(&ctx, index->schema_version);
+    sha256_feed_str_le(&ctx, index->repo_id, sizeof(index->repo_id));
+    sha256_feed_u32_le(&ctx, (uint32_t)index->channel);
+    sha256_feed_u64_le(&ctx, index->serial);
+    sha256_feed_u64_le(&ctx, index->issued_epoch);
+    sha256_feed_u64_le(&ctx, index->expires_epoch);
+    sha256_feed_u32_le(&ctx, index->entry_count);
 
     for (uint32_t i = 0; i < index->entry_count; i++) {
         const pkg_repo_entry_t *e = &index->entries[i];
-        feed_str_le(&ctx, e->cap_id, sizeof(e->cap_id));
-        feed_str_le(&ctx, e->display_name, sizeof(e->display_name));
-        feed_str_le(&ctx, e->publisher_id, sizeof(e->publisher_id));
+        sha256_feed_str_le(&ctx, e->cap_id, sizeof(e->cap_id));
+        sha256_feed_str_le(&ctx, e->display_name, sizeof(e->display_name));
+        sha256_feed_str_le(&ctx, e->publisher_id, sizeof(e->publisher_id));
         feed_ver_le(&ctx, &e->version);
         feed_ver_le(&ctx, &e->min_os_version);
-        feed_u32_le(&ctx, (uint32_t)e->pack_class);
-        feed_u32_le(&ctx, e->supported_archs);
-        feed_u64_le(&ctx, e->download_size_bytes);
-        feed_u64_le(&ctx, e->installed_size_bytes);
-        feed_u64_le(&ctx, e->staging_size_bytes);
-        feed_str_le(&ctx, e->archive_rel_path, sizeof(e->archive_rel_path));
+        sha256_feed_u32_le(&ctx, (uint32_t)e->pack_class);
+        sha256_feed_u32_le(&ctx, e->supported_archs);
+        sha256_feed_u64_le(&ctx, e->download_size_bytes);
+        sha256_feed_u64_le(&ctx, e->installed_size_bytes);
+        sha256_feed_u64_le(&ctx, e->staging_size_bytes);
+        sha256_feed_str_le(&ctx, e->archive_rel_path, sizeof(e->archive_rel_path));
         sha256_update(&ctx, e->archive_sha256, SHA256_DIGEST_SIZE);
         sha256_update(&ctx, e->manifest_sha256, SHA256_DIGEST_SIZE);
     }

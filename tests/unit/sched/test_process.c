@@ -181,7 +181,7 @@ static void test_process_exit_and_wait(void) {
 
     /* Waiting again on reaped child returns -ECHILD */
     wait_rc = process_wait(parent, child_pid, &status);
-    assert(wait_rc == -ECHILD);
+    assert((int)wait_rc == -ECHILD);
 
     process_destroy(parent);
 
@@ -224,7 +224,7 @@ static void test_process_wait_any(void) {
 
     /* No more children remain */
     rc = process_wait(parent, (pid_t)-1, &status);
-    assert(rc == -ECHILD);
+    assert((int)rc == -ECHILD);
 
     process_destroy(parent);
 

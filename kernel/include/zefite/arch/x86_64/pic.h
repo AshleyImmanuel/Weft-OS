@@ -49,19 +49,19 @@ static inline uint8_t pic_compute_slave_mask(uint16_t mask16) {
     return (uint8_t)((mask16 >> 8) & 0xFF);
 }
 
-static inline uint16_t pic_compute_unmask(uint16_t current_mask, uint8_t irq) {
-    if (irq >= 16) return current_mask;
-    current_mask &= (uint16_t)~(1U << irq);
+static inline uint16_t pic_compute_unmask(uint16_t mask, uint8_t irq) {
+    if (irq >= 16) return mask;
+    mask &= (uint16_t)~(1U << irq);
     if (irq >= 8) {
         /* Cascade IRQ 2 on master must also be unmasked for slave IRQs */
-        current_mask &= (uint16_t)~(1U << 2);
+        mask &= (uint16_t)~(1U << 2);
     }
-    return current_mask;
+    return mask;
 }
 
-static inline uint16_t pic_compute_mask(uint16_t current_mask, uint8_t irq) {
-    if (irq >= 16) return current_mask;
-    return current_mask | (uint16_t)(1U << irq);
+static inline uint16_t pic_compute_mask(uint16_t mask, uint8_t irq) {
+    if (irq >= 16) return mask;
+    return mask | (uint16_t)(1U << irq);
 }
 
 extern const interrupt_controller_t pic_controller;

@@ -45,24 +45,6 @@ static uint16_t read_le16(const uint8_t *p) {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
 }
 
-static void feed_u32_le(sha256_ctx_t *ctx, uint32_t v) {
-    uint8_t le[4] = {
-        (uint8_t)(v & 0xFFU),
-        (uint8_t)((v >> 8) & 0xFFU),
-        (uint8_t)((v >> 16) & 0xFFU),
-        (uint8_t)((v >> 24) & 0xFFU)
-    };
-    sha256_update(ctx, le, sizeof(le));
-}
-
-static void feed_u64_le(sha256_ctx_t *ctx, uint64_t v) {
-    uint8_t le[8];
-    for (int i = 0; i < 8; i++) {
-        le[i] = (uint8_t)((v >> (i * 8)) & 0xFFULL);
-    }
-    sha256_update(ctx, le, sizeof(le));
-}
-
 static bool guid_is_zero(const uint8_t guid[16]) {
     for (size_t i = 0; i < 16; i++) {
         if (guid[i] != 0U) {
@@ -196,6 +178,7 @@ static void sort_partitions_by_lba(installer_partition_info_t *parts, uint32_t c
 static void compute_free_extents(installer_disk_inventory_t *inv) {
     uint64_t cursor = inv->usable_first_lba;
     installer_partition_info_t sorted[INSTALLER_MAX_PARTITIONS];
+    kmemset(sorted, 0, sizeof(sorted));
     uint32_t n = inv->partition_count;
 
     if (inv->usable_last_lba < inv->usable_first_lba) {
@@ -207,7 +190,9 @@ static void compute_free_extents(installer_disk_inventory_t *inv) {
     for (uint32_t i = 0; i < n; i++) {
         sorted[i] = inv->partitions[i];
     }
-    sort_partitions_by_lba(sorted, n);
+    if (n > 1U) {
+        sort_partitions_by_lba(sorted, n);
+    }
 
     for (uint32_t i = 0; i < n; i++) {
         const installer_partition_info_t *p = &sorted[i];
@@ -313,24 +298,24 @@ static void seal_inventory_digest(installer_disk_inventory_t *inv) {
     sha256_ctx_t ctx;
     sha256_init(&ctx);
     sha256_update(&ctx, inv->disk_id, kstrlen(inv->disk_id));
-    feed_u64_le(&ctx, inv->total_sectors);
-    feed_u32_le(&ctx, inv->sector_size);
-    feed_u32_le(&ctx, (uint32_t)inv->table_kind);
-    feed_u32_le(&ctx, inv->hazard_flags);
-    feed_u32_le(&ctx, inv->safe_to_target ? 1U : 0U);
-    feed_u32_le(&ctx, inv->partition_count);
+    sha256_feed_u64_le(&ctx, inv->total_sectors);
+    sha256_feed_u32_le(&ctx, inv->sector_size);
+    sha256_feed_u32_le(&ctx, (uint32_t)inv->table_kind);
+    sha256_feed_u32_le(&ctx, inv->hazard_flags);
+    sha256_feed_u32_le(&ctx, inv->safe_to_target ? 1U : 0U);
+    sha256_feed_u32_le(&ctx, inv->partition_count);
     for (uint32_t i = 0; i < inv->partition_count; i++) {
         const installer_partition_info_t *p = &inv->partitions[i];
-        feed_u32_le(&ctx, p->index);
-        feed_u64_le(&ctx, p->start_lba);
-        feed_u64_le(&ctx, p->sector_count);
-        feed_u32_le(&ctx, p->flags);
+        sha256_feed_u32_le(&ctx, p->index);
+        sha256_feed_u64_le(&ctx, p->start_lba);
+        sha256_feed_u64_le(&ctx, p->sector_count);
+        sha256_feed_u32_le(&ctx, p->flags);
         sha256_update(&ctx, p->gpt_type_guid, 16);
     }
-    feed_u32_le(&ctx, inv->free_extent_count);
+    sha256_feed_u32_le(&ctx, inv->free_extent_count);
     for (uint32_t i = 0; i < inv->free_extent_count; i++) {
-        feed_u64_le(&ctx, inv->free_extents[i].start_lba);
-        feed_u64_le(&ctx, inv->free_extents[i].sector_count);
+        sha256_feed_u64_le(&ctx, inv->free_extents[i].start_lba);
+        sha256_feed_u64_le(&ctx, inv->free_extents[i].sector_count);
     }
     sha256_final(&ctx, inv->inventory_sha256);
 }

@@ -1,8 +1,7 @@
 #include "zefite/drivers/virtio_net_pci.h"
+#include "zefite/drivers/dma_io.h"
 #include "zefite/drivers/pci.h"
 #include "zefite/arch/x86_64/cpu.h"
-#include "zefite/mm/pmm.h"
-#include "zefite/mm/heap.h"
 #include "zefite/kstring.h"
 
 #define VIRTIO_NET_PCI_TX_TIMEOUT 10000U
@@ -14,60 +13,6 @@ typedef struct virtio_net_pci_state {
 
 static virtio_net_pci_state_t g_vnet_pci;
 
-static inline void vnp_barrier(void) {
-    __asm__ volatile("" ::: "memory");
-}
-
-#if !defined(ZEFITE_HOST_TEST)
-static uint8_t hw_vnp_read8(void *ctx, uint16_t offset) {
-    return inb((uint16_t)((uintptr_t)ctx + offset));
-}
-
-static uint16_t hw_vnp_read16(void *ctx, uint16_t offset) {
-    return inw((uint16_t)((uintptr_t)ctx + offset));
-}
-
-static uint32_t hw_vnp_read32(void *ctx, uint16_t offset) {
-    return inl((uint16_t)((uintptr_t)ctx + offset));
-}
-
-static void hw_vnp_write8(void *ctx, uint16_t offset, uint8_t val) {
-    outb((uint16_t)((uintptr_t)ctx + offset), val);
-}
-
-static void hw_vnp_write16(void *ctx, uint16_t offset, uint16_t val) {
-    outw((uint16_t)((uintptr_t)ctx + offset), val);
-}
-
-static void hw_vnp_write32(void *ctx, uint16_t offset, uint32_t val) {
-    outl((uint16_t)((uintptr_t)ctx + offset), val);
-}
-#endif
-
-static void *vnp_alloc_pages(size_t page_count) {
-    if (page_count == 0U) {
-        return NULL;
-    }
-#if defined(ZEFITE_HOST_TEST)
-    size_t bytes = page_count * VIRTIO_NET_PCI_PAGE_SIZE;
-    void *raw = kmalloc(bytes + VIRTIO_NET_PCI_PAGE_SIZE);
-    if (!raw) {
-        return NULL;
-    }
-    uintptr_t aligned = ((uintptr_t)raw + (VIRTIO_NET_PCI_PAGE_SIZE - 1U)) &
-                        ~(uintptr_t)(VIRTIO_NET_PCI_PAGE_SIZE - 1U);
-    kmemset((void *)aligned, 0, bytes);
-    return (void *)aligned;
-#else
-    uint64_t phys = pmm_alloc_frames(page_count);
-    if (phys == PMM_FRAME_INVALID) {
-        return NULL;
-    }
-    kmemset((void *)(uintptr_t)phys, 0, page_count * VIRTIO_NET_PCI_PAGE_SIZE);
-    return (void *)(uintptr_t)phys;
-#endif
-}
-
 static int vnp_setup_queue(const virtio_net_pci_io_ops_t *ops, uint16_t q_index,
                            virtio_net_pci_queue_t *q, bool is_rx) {
     ops->write16(ops->ctx, VIRTIO_NET_PCI_REG_QUEUE_SEL, q_index);
@@ -76,29 +21,30 @@ static int vnp_setup_queue(const virtio_net_pci_io_ops_t *ops, uint16_t q_index,
         return -ENOTSUP;
     }
 
-    size_t desc_bytes  = (size_t)qsz * sizeof(virtio_net_pci_vring_desc_t);
-    size_t avail_bytes = 6U + (2U * (size_t)qsz);
-    size_t used_offset = (desc_bytes + avail_bytes + (VIRTIO_NET_PCI_VRING_ALIGN - 1U)) &
-                         ~(size_t)(VIRTIO_NET_PCI_VRING_ALIGN - 1U);
-    size_t used_bytes  = 6U + (8U * (size_t)qsz);
-    size_t vring_total = (used_offset + used_bytes + (VIRTIO_NET_PCI_VRING_ALIGN - 1U)) &
-                         ~(size_t)(VIRTIO_NET_PCI_VRING_ALIGN - 1U);
+    size_t desc_bytes = 0U;
+    size_t used_offset = 0U;
+    size_t vring_total = 0U;
+    virtio_legacy_calc_ring_layout(qsz, sizeof(virtio_net_pci_vring_desc_t),
+                                   &desc_bytes, &used_offset, &vring_total);
+    size_t vring_pages = vring_total / VIRTIO_NET_PCI_PAGE_SIZE;
 
-    uint8_t *vring_mem = (uint8_t *)vnp_alloc_pages(vring_total / VIRTIO_NET_PCI_PAGE_SIZE);
+    uint8_t *vring_mem = (uint8_t *)driver_dma_alloc_pages(vring_pages);
     if (!vring_mem) {
         return -ENOMEM;
     }
 
     uint64_t vring_pfn = ((uint64_t)(uintptr_t)vring_mem) >> 12;
     if (vring_pfn > 0xFFFFFFFFULL) {
+        driver_dma_free_pages(vring_mem, vring_pages);
         return -ENOTSUP;
     }
 
     uint16_t buf_count = (qsz < VIRTIO_NET_PCI_MAX_SLOTS) ? qsz : VIRTIO_NET_PCI_MAX_SLOTS;
     size_t buf_bytes = (size_t)buf_count * VIRTIO_NET_PCI_SLOT_BYTES;
     size_t buf_pages = (buf_bytes + VIRTIO_NET_PCI_PAGE_SIZE - 1U) / VIRTIO_NET_PCI_PAGE_SIZE;
-    uint8_t *buf_mem = (uint8_t *)vnp_alloc_pages(buf_pages);
+    uint8_t *buf_mem = (uint8_t *)driver_dma_alloc_pages(buf_pages);
     if (!buf_mem) {
+        driver_dma_free_pages(vring_mem, vring_pages);
         return -ENOMEM;
     }
 
@@ -131,7 +77,7 @@ static int vnp_setup_queue(const virtio_net_pci_io_ops_t *ops, uint16_t q_index,
         *q->avail_idx_ptr = buf_count;
     }
 
-    vnp_barrier();
+    driver_io_barrier();
     ops->write32(ops->ctx, VIRTIO_NET_PCI_REG_QUEUE_PFN, (uint32_t)vring_pfn);
     return EOK;
 }
@@ -139,7 +85,7 @@ static int vnp_setup_queue(const virtio_net_pci_io_ops_t *ops, uint16_t q_index,
 static void vnp_reclaim_tx_unlocked(virtio_net_pci_nic_t *nic) {
     virtio_net_pci_queue_t *txq = &nic->txq;
     while (txq->last_used_idx != *txq->used_idx_ptr) {
-        vnp_barrier();
+        driver_io_barrier();
         uint16_t used_slot = (uint16_t)(txq->last_used_idx % txq->queue_size);
         uint32_t desc_id = txq->used_ring[used_slot].id;
         if (desc_id < txq->buf_count) {
@@ -202,10 +148,10 @@ static int vnp_transmit(struct net_device *dev, const void *frame, size_t length
 
     uint16_t avail_slot = (uint16_t)(nic->txq.avail_idx % nic->txq.queue_size);
     nic->txq.avail_ring[avail_slot] = slot;
-    vnp_barrier();
+    driver_io_barrier();
     nic->txq.avail_idx++;
     *nic->txq.avail_idx_ptr = nic->txq.avail_idx;
-    vnp_barrier();
+    driver_io_barrier();
 
     nic->io.write16(nic->io.ctx, VIRTIO_NET_PCI_REG_QUEUE_NOTIFY, VIRTIO_NET_PCI_QUEUE_TX);
 
@@ -233,7 +179,7 @@ int virtio_net_pci_poll_rx(virtio_net_pci_nic_t *nic) {
     uint16_t recycled = 0U;
 
     while (rxq->last_used_idx != *rxq->used_idx_ptr) {
-        vnp_barrier();
+        driver_io_barrier();
         uint16_t used_slot = (uint16_t)(rxq->last_used_idx % rxq->queue_size);
         uint32_t desc_id = rxq->used_ring[used_slot].id;
         uint32_t total_len = rxq->used_ring[used_slot].len;
@@ -266,14 +212,14 @@ int virtio_net_pci_poll_rx(virtio_net_pci_nic_t *nic) {
 
         uint16_t avail_slot = (uint16_t)(rxq->avail_idx % rxq->queue_size);
         rxq->avail_ring[avail_slot] = (uint16_t)desc_id;
-        vnp_barrier();
+        driver_io_barrier();
         rxq->avail_idx++;
         *rxq->avail_idx_ptr = rxq->avail_idx;
         recycled++;
     }
 
     if (recycled > 0U) {
-        vnp_barrier();
+        driver_io_barrier();
         nic->io.write16(nic->io.ctx, VIRTIO_NET_PCI_REG_QUEUE_NOTIFY, VIRTIO_NET_PCI_QUEUE_RX);
     }
 
@@ -404,7 +350,7 @@ static int virtio_net_pci_probe_controller(const virtio_net_pci_io_ops_t *ops) {
                 VIRTIO_NET_PCI_STATUS_DRIVER_OK);
 
     /* Notify device that RX buffers are available in Queue 0 */
-    vnp_barrier();
+    driver_io_barrier();
     ops->write16(ops->ctx, VIRTIO_NET_PCI_REG_QUEUE_NOTIFY, VIRTIO_NET_PCI_QUEUE_RX);
 
     rc = device_register(&nic->base.base);
@@ -454,12 +400,12 @@ int virtio_net_pci_init(void) {
         (void)pci_enable_bus_master(pdev);
 
         virtio_net_pci_io_ops_t hw_ops = {
-            .read8   = hw_vnp_read8,
-            .read16  = hw_vnp_read16,
-            .read32  = hw_vnp_read32,
-            .write8  = hw_vnp_write8,
-            .write16 = hw_vnp_write16,
-            .write32 = hw_vnp_write32,
+            .read8   = driver_pio_read8,
+            .read16  = driver_pio_read16,
+            .read32  = driver_pio_read32,
+            .write8  = driver_pio_write8,
+            .write16 = driver_pio_write16,
+            .write32 = driver_pio_write32,
             .ctx     = (void *)(uintptr_t)pdev->bars[0].base
         };
         (void)virtio_net_pci_probe_controller(&hw_ops);

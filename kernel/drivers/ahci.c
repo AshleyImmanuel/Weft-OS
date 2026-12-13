@@ -1,8 +1,7 @@
 #include "zefite/drivers/ahci.h"
+#include "zefite/drivers/dma_io.h"
 #include "zefite/drivers/pci.h"
 #include "zefite/arch/x86_64/cpu.h"
-#include "zefite/mm/pmm.h"
-#include "zefite/mm/heap.h"
 #include "zefite/live/live_policy.h"
 #include "zefite/sync.h"
 #include "zefite/kstring.h"
@@ -30,20 +29,6 @@ static uint32_t ahci_mmio_read32(uint32_t offset) {
 static void ahci_mmio_write32(uint32_t offset, uint32_t val) {
     g_ahci.ops.write32(g_ahci.ops.ctx, offset, val);
 }
-
-#if !defined(ZEFITE_HOST_TEST)
-static uint32_t hw_ahci_read32(void *ctx, uint32_t offset) {
-    uintptr_t base = (uintptr_t)ctx;
-    volatile const uint32_t *reg = (volatile const uint32_t *)(base + offset);
-    return *reg;
-}
-
-static void hw_ahci_write32(void *ctx, uint32_t offset, uint32_t val) {
-    uintptr_t base = (uintptr_t)ctx;
-    volatile uint32_t *reg = (volatile uint32_t *)(base + offset);
-    *reg = val;
-}
-#endif
 
 static int ahci_port_stop(uint8_t port) {
     uint32_t pbase = AHCI_PORT_BASE(port);
@@ -292,25 +277,6 @@ static const device_ops_t g_ahci_ops = {
     .flush = ahci_dev_flush
 };
 
-static void *ahci_alloc_dma_page(void) {
-#if defined(ZEFITE_HOST_TEST)
-    void *raw = kmalloc(8192U);
-    if (!raw) {
-        return NULL;
-    }
-    uintptr_t aligned = ((uintptr_t)raw + 4095U) & ~(uintptr_t)4095U;
-    kmemset((void *)aligned, 0, 4096U);
-    return (void *)aligned;
-#else
-    uint64_t phys = pmm_alloc_frame();
-    if (phys == PMM_FRAME_INVALID) {
-        return NULL;
-    }
-    kmemset((void *)(uintptr_t)phys, 0, 4096U);
-    return (void *)(uintptr_t)phys;
-#endif
-}
-
 static int ahci_parse_identify(ahci_drive_t *drv, const uint16_t *id) {
     /* Only READ/WRITE DMA EXT are issued, so the 48-bit feature set is mandatory. */
     if ((id[AHCI_ID_WORD_CMDSET2] & AHCI_ID_CMDSET2_LBA48) == 0U) {
@@ -379,12 +345,16 @@ static int ahci_probe_port(uint8_t port) {
     }
 
     /* Pack Command List (0..1023), Received FIS (1024..1279), Command Table (1280..1535) in one page */
-    uint8_t *ctrl_page = (uint8_t *)ahci_alloc_dma_page();
-    uint8_t *dma_page  = (uint8_t *)ahci_alloc_dma_page();
+    uint8_t *ctrl_page = (uint8_t *)driver_dma_alloc_pages(1U);
+    uint8_t *dma_page  = (uint8_t *)driver_dma_alloc_pages(1U);
     if (!ctrl_page || !dma_page) {
+        driver_dma_free_pages(ctrl_page, 1U);
+        driver_dma_free_pages(dma_page, 1U);
         return -ENOMEM;
     }
     if (!ahci_dma_reachable(ctrl_page) || !ahci_dma_reachable(dma_page)) {
+        driver_dma_free_pages(ctrl_page, 1U);
+        driver_dma_free_pages(dma_page, 1U);
         return -ENOTSUP;
     }
 
@@ -493,8 +463,8 @@ int ahci_init(void) {
     (void)pci_enable_bus_master(pdev);
 
     ahci_mmio_ops_t hw_ops = {
-        .read32  = hw_ahci_read32,
-        .write32 = hw_ahci_write32,
+        .read32  = driver_mmio_read32,
+        .write32 = driver_mmio_write32,
         .ctx     = (void *)(uintptr_t)pdev->bars[5].base
     };
     return ahci_init_with_ops(pdev->bars[5].base, &hw_ops);

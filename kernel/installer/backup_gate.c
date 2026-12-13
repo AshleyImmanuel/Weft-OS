@@ -10,25 +10,15 @@ static bool digest_is_zero(const uint8_t d[SHA256_DIGEST_SIZE]) {
     return acc == 0U;
 }
 
-static void feed_u32_le(sha256_ctx_t *ctx, uint32_t v) {
-    uint8_t le[4] = {
-        (uint8_t)(v & 0xFFU),
-        (uint8_t)((v >> 8) & 0xFFU),
-        (uint8_t)((v >> 16) & 0xFFU),
-        (uint8_t)((v >> 24) & 0xFFU)
-    };
-    sha256_update(ctx, le, sizeof(le));
-}
-
 static void seal_verdict(installer_backup_gate_verdict_t *v) {
     sha256_ctx_t ctx;
     sha256_init(&ctx);
-    feed_u32_le(&ctx, v->passed ? 1U : 0U);
-    feed_u32_le(&ctx, (uint32_t)v->status_code);
-    feed_u32_le(&ctx, v->backup_verified ? 1U : 0U);
-    feed_u32_le(&ctx, v->space_verified ? 1U : 0U);
-    feed_u32_le(&ctx, v->recovery_verified ? 1U : 0U);
-    feed_u32_le(&ctx, v->freshness_verified ? 1U : 0U);
+    sha256_feed_u32_le(&ctx, v->passed ? 1U : 0U);
+    sha256_feed_u32_le(&ctx, (uint32_t)v->status_code);
+    sha256_feed_u32_le(&ctx, v->backup_verified ? 1U : 0U);
+    sha256_feed_u32_le(&ctx, v->space_verified ? 1U : 0U);
+    sha256_feed_u32_le(&ctx, v->recovery_verified ? 1U : 0U);
+    sha256_feed_u32_le(&ctx, v->freshness_verified ? 1U : 0U);
     sha256_update(&ctx, v->plan_sha256, SHA256_DIGEST_SIZE);
     sha256_update(&ctx, v->backup_sha256, SHA256_DIGEST_SIZE);
     sha256_final(&ctx, v->verdict_sha256);

@@ -194,7 +194,8 @@ int pkg_trust_store_lookup(const pkg_trust_store_t *store,
         return -EINVAL;
     }
 
-    uint64_t flags = spinlock_irqsave(&((pkg_trust_store_t *)store)->lock);
+    pkg_trust_store_t *mut = (pkg_trust_store_t *)(uintptr_t)store;
+    uint64_t flags = spinlock_irqsave(&mut->lock);
     for (size_t i = 0; i < PKG_TRUST_MAX_KEYS; i++) {
         const pkg_trusted_key_t *k = &store->keys[i];
         if (k->active &&
@@ -203,11 +204,11 @@ int pkg_trust_store_lookup(const pkg_trust_store_t *store,
             if (out_key) {
                 *out_key = *k;
             }
-            spinlock_irqrestore(&((pkg_trust_store_t *)store)->lock, flags);
+            spinlock_irqrestore(&mut->lock, flags);
             return 0;
         }
     }
-    spinlock_irqrestore(&((pkg_trust_store_t *)store)->lock, flags);
+    spinlock_irqrestore(&mut->lock, flags);
     return -ENOENT;
 }
 
@@ -320,35 +321,6 @@ int pkg_sig_verify_file_payload(const cap_owned_file_t *file_entry,
  * Repository Metadata Signing & Verification
  * -------------------------------------------------------------------------- */
 
-static void feed_u32_le(sha256_ctx_t *ctx, uint32_t v) {
-    uint8_t le[4] = {
-        (uint8_t)(v & 0xFFU),
-        (uint8_t)((v >> 8) & 0xFFU),
-        (uint8_t)((v >> 16) & 0xFFU),
-        (uint8_t)((v >> 24) & 0xFFU)
-    };
-    sha256_update(ctx, le, sizeof(le));
-}
-
-static void feed_u64_le(sha256_ctx_t *ctx, uint64_t v) {
-    uint8_t le[8];
-    for (int i = 0; i < 8; i++) {
-        le[i] = (uint8_t)((v >> (i * 8)) & 0xFFULL);
-    }
-    sha256_update(ctx, le, sizeof(le));
-}
-
-static void feed_str_le(sha256_ctx_t *ctx, const char *s, size_t max_buf) {
-    size_t len = 0;
-    if (!cap_manifest_bounded_str_len(s, max_buf, &len)) {
-        len = max_buf;
-    }
-    feed_u32_le(ctx, (uint32_t)len);
-    if (len > 0) {
-        sha256_update(ctx, s, len);
-    }
-}
-
 int pkg_repo_meta_init(pkg_repo_metadata_t *meta,
                        const char *repo_id,
                        const char *repo_url,
@@ -381,19 +353,19 @@ int pkg_repo_meta_compute_digest(const pkg_repo_metadata_t *meta,
 
     sha256_ctx_t ctx;
     sha256_init(&ctx);
-    feed_u32_le(&ctx, meta->magic);
-    feed_u32_le(&ctx, meta->schema_version);
-    feed_str_le(&ctx, meta->repo_id, sizeof(meta->repo_id));
-    feed_str_le(&ctx, meta->repo_url, sizeof(meta->repo_url));
-    feed_str_le(&ctx, meta->publisher_id, sizeof(meta->publisher_id));
-    feed_u32_le(&ctx, (uint32_t)meta->channel);
-    feed_u64_le(&ctx, meta->serial);
-    feed_u64_le(&ctx, meta->issued_epoch);
-    feed_u64_le(&ctx, meta->expires_epoch);
-    feed_u32_le(&ctx, meta->package_count);
+    sha256_feed_u32_le(&ctx, meta->magic);
+    sha256_feed_u32_le(&ctx, meta->schema_version);
+    sha256_feed_str_le(&ctx, meta->repo_id, sizeof(meta->repo_id));
+    sha256_feed_str_le(&ctx, meta->repo_url, sizeof(meta->repo_url));
+    sha256_feed_str_le(&ctx, meta->publisher_id, sizeof(meta->publisher_id));
+    sha256_feed_u32_le(&ctx, (uint32_t)meta->channel);
+    sha256_feed_u64_le(&ctx, meta->serial);
+    sha256_feed_u64_le(&ctx, meta->issued_epoch);
+    sha256_feed_u64_le(&ctx, meta->expires_epoch);
+    sha256_feed_u32_le(&ctx, meta->package_count);
     sha256_update(&ctx, meta->index_sha256, SHA256_DIGEST_SIZE);
-    feed_u32_le(&ctx, (uint32_t)meta->algorithm);
-    feed_str_le(&ctx, meta->key_id, sizeof(meta->key_id));
+    sha256_feed_u32_le(&ctx, (uint32_t)meta->algorithm);
+    sha256_feed_str_le(&ctx, meta->key_id, sizeof(meta->key_id));
     sha256_final(&ctx, out_sha256);
     return 0;
 }

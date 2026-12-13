@@ -1,8 +1,7 @@
 #include "zefite/drivers/nvme.h"
+#include "zefite/drivers/dma_io.h"
 #include "zefite/drivers/pci.h"
 #include "zefite/arch/x86_64/cpu.h"
-#include "zefite/mm/pmm.h"
-#include "zefite/mm/heap.h"
 #include "zefite/live/live_policy.h"
 #include "zefite/sync.h"
 #include "zefite/kstring.h"
@@ -38,22 +37,6 @@ typedef struct nvme_ctrl_state {
 
 static nvme_ctrl_state_t g_nvme;
 
-static inline void nvme_barrier(void) {
-    __asm__ volatile("" ::: "memory");
-}
-
-static uint32_t nvme_le32(const uint8_t *p) {
-    return (uint32_t)p[0] |
-           ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) |
-           ((uint32_t)p[3] << 24);
-}
-
-static uint64_t nvme_le64(const uint8_t *p) {
-    return (uint64_t)nvme_le32(p) |
-           ((uint64_t)nvme_le32(p + 4) << 32);
-}
-
 static uint32_t nvme_mmio_read32(uint32_t offset) {
     return g_nvme.ops.read32(g_nvme.ops.ctx, offset);
 }
@@ -73,39 +56,6 @@ static void nvme_mmio_write64(uint32_t offset, uint64_t val) {
     nvme_mmio_write32(offset + 4U, (uint32_t)(val >> 32));
 }
 
-#if !defined(ZEFITE_HOST_TEST)
-static uint32_t hw_nvme_read32(void *ctx, uint32_t offset) {
-    uintptr_t base = (uintptr_t)ctx;
-    volatile const uint32_t *reg = (volatile const uint32_t *)(base + offset);
-    return *reg;
-}
-
-static void hw_nvme_write32(void *ctx, uint32_t offset, uint32_t val) {
-    uintptr_t base = (uintptr_t)ctx;
-    volatile uint32_t *reg = (volatile uint32_t *)(base + offset);
-    *reg = val;
-}
-#endif
-
-static void *nvme_alloc_dma_page(void) {
-#if defined(ZEFITE_HOST_TEST)
-    void *raw = kmalloc(NVME_PAGE_SIZE * 2U);
-    if (!raw) {
-        return NULL;
-    }
-    uintptr_t aligned = ((uintptr_t)raw + (NVME_PAGE_SIZE - 1U)) & ~(uintptr_t)(NVME_PAGE_SIZE - 1U);
-    kmemset((void *)aligned, 0, NVME_PAGE_SIZE);
-    return (void *)aligned;
-#else
-    uint64_t phys = pmm_alloc_frame();
-    if (phys == PMM_FRAME_INVALID) {
-        return NULL;
-    }
-    kmemset((void *)(uintptr_t)phys, 0, NVME_PAGE_SIZE);
-    return (void *)(uintptr_t)phys;
-#endif
-}
-
 static int nvme_wait_ready(bool want_ready) {
     for (uint32_t i = 0; i < NVME_SPIN_TIMEOUT; i++) {
         uint32_t csts = nvme_mmio_read32(NVME_REG_CSTS);
@@ -122,9 +72,11 @@ static int nvme_wait_ready(bool want_ready) {
 }
 
 static int nvme_queue_init(nvme_queue_t *q, uint16_t qid, uint16_t depth) {
-    void *sq_page = nvme_alloc_dma_page();
-    void *cq_page = nvme_alloc_dma_page();
+    void *sq_page = driver_dma_alloc_pages(1U);
+    void *cq_page = driver_dma_alloc_pages(1U);
     if (!sq_page || !cq_page) {
+        driver_dma_free_pages(sq_page, 1U);
+        driver_dma_free_pages(cq_page, 1U);
         return -ENOMEM;
     }
     kmemset(q, 0, sizeof(*q));
@@ -152,13 +104,13 @@ static int nvme_submit_and_poll(nvme_queue_t *q, const nvme_sqe_t *cmd) {
     q->sq[q->sq_tail] = entry;
 
     q->sq_tail = (uint16_t)((q->sq_tail + 1U) % q->depth);
-    nvme_barrier();
+    driver_io_barrier();
     nvme_mmio_write32(NVME_SQ_TDBL(q->qid, g_nvme.dstrd), q->sq_tail);
 
     for (uint32_t i = 0; i < NVME_SPIN_TIMEOUT; i++) {
         uint16_t status = q->cq[q->cq_head].status;
         if (NVME_CQE_PHASE(status) == q->cq_phase) {
-            nvme_barrier();
+            driver_io_barrier();
             uint16_t cqe_cid = q->cq[q->cq_head].cid;
             uint16_t cqe_sc  = NVME_CQE_STATUS(status);
 
@@ -382,7 +334,7 @@ static void nvme_probe_namespace(uint32_t nsid) {
     }
 
     const uint8_t *id = g_nvme.dma_buf;
-    uint64_t nsze = nvme_le64(id + 0U);
+    uint64_t nsze = driver_read_le64(id + 0U);
     if (nsze == 0ULL) {
         return;
     }
@@ -477,7 +429,7 @@ int nvme_init_with_ops(uint64_t bar0_phys, const nvme_mmio_ops_t *ops) {
         return rc;
     }
 
-    g_nvme.dma_buf = (uint8_t *)nvme_alloc_dma_page();
+    g_nvme.dma_buf = (uint8_t *)driver_dma_alloc_pages(1U);
     if (!g_nvme.dma_buf) {
         return -ENOMEM;
     }
@@ -514,7 +466,7 @@ int nvme_init_with_ops(uint64_t bar0_phys, const nvme_mmio_ops_t *ops) {
         return rc;
     }
     nvme_parse_model(g_nvme.dma_buf, g_nvme.model);
-    uint32_t nn = nvme_le32(g_nvme.dma_buf + 516U);
+    uint32_t nn = driver_read_le32(g_nvme.dma_buf + 516U);
 
     /* Create I/O CQ/SQ #1 */
     rc = nvme_create_io_queues(qdepth);
@@ -545,8 +497,8 @@ int nvme_init(void) {
     (void)pci_enable_bus_master(pdev);
 
     nvme_mmio_ops_t hw_ops = {
-        .read32  = hw_nvme_read32,
-        .write32 = hw_nvme_write32,
+        .read32  = driver_mmio_read32,
+        .write32 = driver_mmio_write32,
         .ctx     = (void *)(uintptr_t)pdev->bars[0].base
     };
     return nvme_init_with_ops(pdev->bars[0].base, &hw_ops);

@@ -109,7 +109,7 @@ static void test_ethernet_encapsulation_and_padding(void) {
     net_pkt_t pkt;
 
     /* 1. Short Payload (10 bytes): Must be padded to 46 bytes payload -> 60 bytes total */
-    const char short_data[10] = "1234567890";
+    const char short_data[10] = { '1', '2', '3', '4', '5', '6', '7', '8', '9', '0' };
     assert(eth_encapsulate(&pkt, dst, src, ETHERTYPE_IPV4, short_data, 10) == EOK);
     assert(pkt.length == ETH_ZLEN); /* 60 bytes */
     assert(memcmp(&pkt.data[0], dst, ETH_ALEN) == 0);

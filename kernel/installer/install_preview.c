@@ -1,24 +1,6 @@
 #include "zefite/installer/install_preview.h"
 #include "zefite/kstring.h"
 
-static void feed_u32_le(sha256_ctx_t *ctx, uint32_t v) {
-    uint8_t le[4] = {
-        (uint8_t)(v & 0xFFU),
-        (uint8_t)((v >> 8) & 0xFFU),
-        (uint8_t)((v >> 16) & 0xFFU),
-        (uint8_t)((v >> 24) & 0xFFU)
-    };
-    sha256_update(ctx, le, sizeof(le));
-}
-
-static void feed_u64_le(sha256_ctx_t *ctx, uint64_t v) {
-    uint8_t le[8];
-    for (int i = 0; i < 8; i++) {
-        le[i] = (uint8_t)((v >> (i * 8)) & 0xFFULL);
-    }
-    sha256_update(ctx, le, sizeof(le));
-}
-
 static uint64_t align_up_sectors(uint64_t bytes, uint32_t sector_size) {
     uint64_t raw_sectors = (bytes + (uint64_t)sector_size - 1ULL) / (uint64_t)sector_size;
     return ((raw_sectors + INSTALLER_ALIGN_SECTORS - 1ULL) / INSTALLER_ALIGN_SECTORS) * INSTALLER_ALIGN_SECTORS;
@@ -47,29 +29,29 @@ static void append_step(installer_plan_preview_t *pv,
 static void seal_plan_digest(installer_plan_preview_t *pv) {
     sha256_ctx_t ctx;
     sha256_init(&ctx);
-    feed_u32_le(&ctx, (uint32_t)pv->status_code);
-    feed_u32_le(&ctx, pv->feasible ? 1U : 0U);
+    sha256_feed_u32_le(&ctx, (uint32_t)pv->status_code);
+    sha256_feed_u32_le(&ctx, pv->feasible ? 1U : 0U);
     sha256_update(&ctx, pv->target_disk_id, kstrlen(pv->target_disk_id));
-    feed_u32_le(&ctx, (uint32_t)pv->table_kind);
-    feed_u32_le(&ctx, pv->sector_size);
+    sha256_feed_u32_le(&ctx, (uint32_t)pv->table_kind);
+    sha256_feed_u32_le(&ctx, pv->sector_size);
     sha256_update(&ctx, pv->source_inventory_sha256, SHA256_DIGEST_SIZE);
-    feed_u32_le(&ctx, pv->esp_reused ? 1U : 0U);
-    feed_u32_le(&ctx, pv->esp_part_index);
-    feed_u64_le(&ctx, pv->esp_start_lba);
-    feed_u64_le(&ctx, pv->esp_sectors);
-    feed_u32_le(&ctx, pv->zefite_part_index);
-    feed_u64_le(&ctx, pv->zefite_start_lba);
-    feed_u64_le(&ctx, pv->zefite_sectors);
+    sha256_feed_u32_le(&ctx, pv->esp_reused ? 1U : 0U);
+    sha256_feed_u32_le(&ctx, pv->esp_part_index);
+    sha256_feed_u64_le(&ctx, pv->esp_start_lba);
+    sha256_feed_u64_le(&ctx, pv->esp_sectors);
+    sha256_feed_u32_le(&ctx, pv->zefite_part_index);
+    sha256_feed_u64_le(&ctx, pv->zefite_start_lba);
+    sha256_feed_u64_le(&ctx, pv->zefite_sectors);
     sha256_update(&ctx, pv->boot_entry_label, kstrlen(pv->boot_entry_label));
-    feed_u64_le(&ctx, pv->total_required_bytes);
-    feed_u32_le(&ctx, pv->risk_flags);
-    feed_u32_le(&ctx, pv->step_count);
+    sha256_feed_u64_le(&ctx, pv->total_required_bytes);
+    sha256_feed_u32_le(&ctx, pv->risk_flags);
+    sha256_feed_u32_le(&ctx, pv->step_count);
     for (uint32_t i = 0; i < pv->step_count; i++) {
         const installer_plan_step_t *st = &pv->steps[i];
-        feed_u32_le(&ctx, (uint32_t)st->op);
-        feed_u32_le(&ctx, st->partition_index);
-        feed_u64_le(&ctx, st->start_lba);
-        feed_u64_le(&ctx, st->sector_count);
+        sha256_feed_u32_le(&ctx, (uint32_t)st->op);
+        sha256_feed_u32_le(&ctx, st->partition_index);
+        sha256_feed_u64_le(&ctx, st->start_lba);
+        sha256_feed_u64_le(&ctx, st->sector_count);
     }
     sha256_final(&ctx, pv->plan_sha256);
 }

@@ -1,8 +1,7 @@
 #include "zefite/drivers/virtio_blk.h"
+#include "zefite/drivers/dma_io.h"
 #include "zefite/drivers/pci.h"
 #include "zefite/arch/x86_64/cpu.h"
-#include "zefite/mm/pmm.h"
-#include "zefite/mm/heap.h"
 #include "zefite/live/live_policy.h"
 #include "zefite/sync.h"
 #include "zefite/kstring.h"
@@ -18,60 +17,6 @@ typedef struct virtio_blk_state {
 } virtio_blk_state_t;
 
 static virtio_blk_state_t g_vblk;
-
-static inline void vblk_barrier(void) {
-    __asm__ volatile("" ::: "memory");
-}
-
-#if !defined(ZEFITE_HOST_TEST)
-static uint8_t hw_vblk_read8(void *ctx, uint16_t offset) {
-    return inb((uint16_t)((uintptr_t)ctx + offset));
-}
-
-static uint16_t hw_vblk_read16(void *ctx, uint16_t offset) {
-    return inw((uint16_t)((uintptr_t)ctx + offset));
-}
-
-static uint32_t hw_vblk_read32(void *ctx, uint16_t offset) {
-    return inl((uint16_t)((uintptr_t)ctx + offset));
-}
-
-static void hw_vblk_write8(void *ctx, uint16_t offset, uint8_t val) {
-    outb((uint16_t)((uintptr_t)ctx + offset), val);
-}
-
-static void hw_vblk_write16(void *ctx, uint16_t offset, uint16_t val) {
-    outw((uint16_t)((uintptr_t)ctx + offset), val);
-}
-
-static void hw_vblk_write32(void *ctx, uint16_t offset, uint32_t val) {
-    outl((uint16_t)((uintptr_t)ctx + offset), val);
-}
-#endif
-
-static void *vblk_alloc_pages(size_t page_count) {
-    if (page_count == 0U) {
-        return NULL;
-    }
-#if defined(ZEFITE_HOST_TEST)
-    size_t bytes = page_count * VIRTIO_BLK_PAGE_SIZE;
-    void *raw = kmalloc(bytes + VIRTIO_BLK_PAGE_SIZE);
-    if (!raw) {
-        return NULL;
-    }
-    uintptr_t aligned = ((uintptr_t)raw + (VIRTIO_BLK_PAGE_SIZE - 1U)) &
-                        ~(uintptr_t)(VIRTIO_BLK_PAGE_SIZE - 1U);
-    kmemset((void *)aligned, 0, bytes);
-    return (void *)aligned;
-#else
-    uint64_t phys = pmm_alloc_frames(page_count);
-    if (phys == PMM_FRAME_INVALID) {
-        return NULL;
-    }
-    kmemset((void *)(uintptr_t)phys, 0, page_count * VIRTIO_BLK_PAGE_SIZE);
-    return (void *)(uintptr_t)phys;
-#endif
-}
 
 static int virtio_blk_submit(virtio_blk_drive_t *drv, uint32_t req_type,
                              uint64_t sector, bool is_write, size_t byte_count) {
@@ -105,16 +50,16 @@ static int virtio_blk_submit(virtio_blk_drive_t *drv, uint32_t req_type,
 
     uint16_t slot = (uint16_t)(drv->avail_idx % drv->queue_size);
     drv->avail_ring[slot] = 0U;
-    vblk_barrier();
+    driver_io_barrier();
     drv->avail_idx++;
     *drv->avail_idx_ptr = drv->avail_idx;
-    vblk_barrier();
+    driver_io_barrier();
 
     drv->io.write16(drv->io.ctx, VIRTIO_PCI_QUEUE_NOTIFY, 0U);
 
     for (uint32_t i = 0; i < VIRTIO_BLK_SPIN_TIMEOUT; i++) {
         if (*drv->used_idx_ptr != drv->last_used_idx) {
-            vblk_barrier();
+            driver_io_barrier();
             drv->last_used_idx++;
             uint8_t st = *drv->req_status;
             if (st == VIRTIO_BLK_S_OK) {
@@ -310,24 +255,29 @@ static int virtio_blk_probe_controller(const virtio_blk_io_ops_t *ops) {
         return -ENOTSUP;
     }
 
-    size_t desc_bytes  = (size_t)qsz * sizeof(virtio_blk_vring_desc_t);
-    size_t avail_bytes = 6U + (2U * (size_t)qsz);
-    size_t used_offset = (desc_bytes + avail_bytes + (VIRTIO_BLK_VRING_ALIGN - 1U)) &
-                         ~(size_t)(VIRTIO_BLK_VRING_ALIGN - 1U);
-    size_t used_bytes  = 6U + (8U * (size_t)qsz);
-    size_t vring_total = (used_offset + used_bytes + (VIRTIO_BLK_VRING_ALIGN - 1U)) &
-                         ~(size_t)(VIRTIO_BLK_VRING_ALIGN - 1U);
+    size_t desc_bytes = 0U;
+    size_t used_offset = 0U;
+    size_t vring_total = 0U;
+    virtio_legacy_calc_ring_layout(qsz, sizeof(virtio_blk_vring_desc_t),
+                                   &desc_bytes, &used_offset, &vring_total);
+    size_t vring_pages = vring_total / VIRTIO_BLK_PAGE_SIZE;
 
-    uint8_t *vring_mem = (uint8_t *)vblk_alloc_pages(vring_total / VIRTIO_BLK_PAGE_SIZE);
-    uint8_t *req_page  = (uint8_t *)vblk_alloc_pages(1U);
-    uint8_t *dma_page  = (uint8_t *)vblk_alloc_pages(1U);
+    uint8_t *vring_mem = (uint8_t *)driver_dma_alloc_pages(vring_pages);
+    uint8_t *req_page  = (uint8_t *)driver_dma_alloc_pages(1U);
+    uint8_t *dma_page  = (uint8_t *)driver_dma_alloc_pages(1U);
     if (!vring_mem || !req_page || !dma_page) {
+        driver_dma_free_pages(vring_mem, vring_pages);
+        driver_dma_free_pages(req_page, 1U);
+        driver_dma_free_pages(dma_page, 1U);
         ops->write8(ops->ctx, VIRTIO_PCI_STATUS, VIRTIO_BLK_STATUS_FAILED);
         return -ENOMEM;
     }
 
     uint64_t vring_pfn = ((uint64_t)(uintptr_t)vring_mem) >> 12;
     if (vring_pfn > 0xFFFFFFFFULL) {
+        driver_dma_free_pages(vring_mem, vring_pages);
+        driver_dma_free_pages(req_page, 1U);
+        driver_dma_free_pages(dma_page, 1U);
         ops->write8(ops->ctx, VIRTIO_PCI_STATUS, VIRTIO_BLK_STATUS_FAILED);
         return -ENOTSUP;
     }
@@ -422,12 +372,12 @@ int virtio_blk_init(void) {
         (void)pci_enable_bus_master(pdev);
 
         virtio_blk_io_ops_t hw_ops = {
-            .read8   = hw_vblk_read8,
-            .read16  = hw_vblk_read16,
-            .read32  = hw_vblk_read32,
-            .write8  = hw_vblk_write8,
-            .write16 = hw_vblk_write16,
-            .write32 = hw_vblk_write32,
+            .read8   = driver_pio_read8,
+            .read16  = driver_pio_read16,
+            .read32  = driver_pio_read32,
+            .write8  = driver_pio_write8,
+            .write16 = driver_pio_write16,
+            .write32 = driver_pio_write32,
             .ctx     = (void *)(uintptr_t)pdev->bars[0].base
         };
         (void)virtio_blk_probe_controller(&hw_ops);

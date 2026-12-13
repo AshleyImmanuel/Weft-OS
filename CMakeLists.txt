@@ -26,6 +26,11 @@ set(KERNEL_C_FLAGS
     -fno-exceptions
     -Wall
     -Wextra
+    -Wshadow
+    -Wundef
+    -Wstrict-prototypes
+    -Wmissing-prototypes
+    -Wcast-qual
 )
 
 if(MINGW OR WIN32)

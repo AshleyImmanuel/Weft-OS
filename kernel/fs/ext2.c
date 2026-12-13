@@ -160,8 +160,8 @@ int ext2_mount_mode(device_t* dev, ext2_fs_t* fs, bool read_only) {
 
     if (fs->sb.s_rev_level > 1 || fs->sb.s_feature_compat || fs->sb.s_feature_ro_compat ||
         (fs->sb.s_feature_incompat & ~EXT2_FEATURE_INCOMPAT_FILETYPE)) return -EOPNOTSUPP;
-    if (fs->sb.s_log_block_size >= 32 ||
-        (BCACHE_MAX_BLOCK_SZ >> fs->sb.s_log_block_size) < 1024) return -EINVAL;
+    if (fs->sb.s_log_block_size >= 32U ||
+        ((uint32_t)BCACHE_MAX_BLOCK_SZ >> fs->sb.s_log_block_size) < 1024U) return -EINVAL;
     fs->block_size = 1024U << fs->sb.s_log_block_size;
     if (fs->sb.s_first_data_block != (uint32_t)(fs->block_size == 1024)) return -EINVAL;
     if ((fs->sb.s_frags_per_group || fs->sb.s_log_frag_size) &&
