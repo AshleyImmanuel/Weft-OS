@@ -335,6 +335,12 @@ int ipv4_dispatch_packet(ipv4_registry_t* reg, net_device_t* dev, const void* ip
         return -EINVAL;
     }
 
+    /* Drop fragmented packets explicitly: IPv4 reassembly is not supported */
+    if (ipv4_is_fragment(&hdr)) {
+        reg->dropped_packets++;
+        return -EOPNOTSUPP;
+    }
+
     /* Verify Destination IP Address */
     uint32_t dest = hdr.dest_ip;
     bool is_for_us = false;
@@ -382,14 +388,14 @@ int ipv4_build_packet(net_pkt_t* pkt,
                       uint8_t ttl,
                       const void* payload,
                       size_t payload_len) {
-    if (!pkt) {
+    if (!pkt || (!payload && payload_len > 0U)) {
         return -EINVAL;
     }
 
-    size_t total_len = IPV4_MIN_HEADER_LEN + payload_len;
-    if (total_len > NET_PKT_BUFFER_SIZE) {
+    if (payload_len > NET_PKT_BUFFER_SIZE - IPV4_MIN_HEADER_LEN) {
         return -EMSGSIZE;
     }
+    size_t total_len = IPV4_MIN_HEADER_LEN + payload_len;
 
     kmemset(pkt->data, 0, total_len);
     ipv4_header_t* hdr = (ipv4_header_t*)pkt->data;

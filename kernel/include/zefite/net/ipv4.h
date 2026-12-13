@@ -78,6 +78,14 @@ static inline void ipv4_set_version_ihl(ipv4_header_t* hdr, uint8_t version, uin
     hdr->version_ihl = (uint8_t)(((version & 0x0F) << 4) | (ihl & 0x0F));
 }
 
+static inline bool ipv4_is_fragment(const ipv4_header_t* hdr) {
+    if (!hdr) {
+        return false;
+    }
+    uint16_t flags_frag = net_ntohs(hdr->flags_frag);
+    return (flags_frag & (IPV4_FLAG_MF | IPV4_FRAG_OFF_MASK)) != 0U;
+}
+
 /* RFC 1071 Internet Checksum Functions */
 uint16_t net_checksum(const void* buf, size_t len);
 uint16_t ipv4_header_checksum(const ipv4_header_t* hdr);

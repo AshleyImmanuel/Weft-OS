@@ -561,6 +561,92 @@ static void test_ipv4_send_packet_with_arp_resolution(void) {
     printf("[PASS] test_ipv4_send_packet_with_arp_resolution\n");
 }
 
+/* 9. Builder Bounds, Null-Payload Rejection, and Fragment Drop Policy (NT02) */
+static void test_ipv4_builder_bounds_and_fragment_rejection(void) {
+    net_pkt_t pkt;
+    memset(&pkt, 0xA5, sizeof(pkt));
+
+    uint32_t src = net_ipv4(192, 168, 1, 10);
+    uint32_t dst = net_ipv4(192, 168, 1, 20);
+
+    /* Empty payload with NULL pointer is valid */
+    int rc = ipv4_build_packet(&pkt, src, dst, IP_PROTO_UDP, 64, NULL, 0);
+    TEST_ASSERT(rc == EOK);
+    TEST_ASSERT(pkt.length == IPV4_MIN_HEADER_LEN);
+
+    /* Nonzero payload length with NULL pointer must fail without mutating pkt */
+    memset(&pkt, 0xA5, sizeof(pkt));
+    pkt.length = 777U;
+    rc = ipv4_build_packet(&pkt, src, dst, IP_PROTO_UDP, 64, NULL, 16);
+    TEST_ASSERT(rc == -EINVAL);
+    TEST_ASSERT(pkt.length == 777U);
+    TEST_ASSERT(pkt.data[0] == 0xA5);
+
+    /* Exact maximum payload fits; +1 and SIZE_MAX must reject without overflow */
+    size_t max_payload = NET_PKT_BUFFER_SIZE - IPV4_MIN_HEADER_LEN;
+    uint8_t max_buf[NET_PKT_BUFFER_SIZE];
+    memset(max_buf, 0x3C, sizeof(max_buf));
+    rc = ipv4_build_packet(&pkt, src, dst, IP_PROTO_UDP, 64, max_buf, max_payload);
+    TEST_ASSERT(rc == EOK);
+    TEST_ASSERT(pkt.length == NET_PKT_BUFFER_SIZE);
+
+    memset(&pkt, 0xA5, sizeof(pkt));
+    pkt.length = 888U;
+    rc = ipv4_build_packet(&pkt, src, dst, IP_PROTO_UDP, 64, max_buf, max_payload + 1U);
+    TEST_ASSERT(rc == -EMSGSIZE);
+    TEST_ASSERT(pkt.length == 888U);
+    TEST_ASSERT(pkt.data[0] == 0xA5);
+
+    rc = ipv4_build_packet(&pkt, src, dst, IP_PROTO_UDP, 64, max_buf, SIZE_MAX);
+    TEST_ASSERT(rc == -EMSGSIZE);
+    TEST_ASSERT(pkt.length == 888U);
+
+    /* Fragmented packets must be dropped before invoking L4 handlers */
+    ipv4_registry_t reg;
+    ipv4_registry_init(&reg);
+    g_mock_udp_invocations = 0;
+    TEST_ASSERT(ipv4_register_handler(&reg, IP_PROTO_UDP, mock_udp_rx_handler) == EOK);
+
+    net_device_t dev;
+    memset(&dev, 0, sizeof(dev));
+    dev.ipv4_addr = dst;
+    dev.ipv4_subnet = net_ipv4(255, 255, 255, 0);
+    dev.net_flags = NET_FLAG_UP;
+
+    const uint16_t frag_cases[3] = {
+        IPV4_FLAG_MF,
+        1U,
+        (uint16_t)(IPV4_FLAG_MF | 4U)
+    };
+    for (size_t i = 0; i < 3; i++) {
+        uint8_t payload[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+        TEST_ASSERT(ipv4_build_packet(&pkt, src, dst, IP_PROTO_UDP, 64, payload, sizeof(payload)) == EOK);
+        ipv4_header_t* fhdr = (ipv4_header_t*)pkt.data;
+        fhdr->flags_frag = net_htons(frag_cases[i]);
+        fhdr->checksum = 0;
+        fhdr->checksum = ipv4_header_checksum(fhdr);
+        TEST_ASSERT(ipv4_is_fragment(fhdr));
+
+        uint64_t dropped_before = reg.dropped_packets;
+        rc = ipv4_dispatch_packet(&reg, &dev, pkt.data, pkt.length);
+        TEST_ASSERT(rc == -EOPNOTSUPP);
+        TEST_ASSERT(reg.dropped_packets == dropped_before + 1U);
+        TEST_ASSERT(g_mock_udp_invocations == 0);
+    }
+
+    /* Non-fragmented packet with flags_frag == 0 still dispatches normally */
+    TEST_ASSERT(ipv4_build_packet(&pkt, src, dst, IP_PROTO_UDP, 64, "OK", 2) == EOK);
+    ipv4_header_t* ok_hdr = (ipv4_header_t*)pkt.data;
+    ok_hdr->flags_frag = 0;
+    ok_hdr->checksum = 0;
+    ok_hdr->checksum = ipv4_header_checksum(ok_hdr);
+    TEST_ASSERT(!ipv4_is_fragment(ok_hdr));
+    TEST_ASSERT(ipv4_dispatch_packet(&reg, &dev, pkt.data, pkt.length) == EOK);
+    TEST_ASSERT(g_mock_udp_invocations == 1);
+
+    printf("[PASS] test_ipv4_builder_bounds_and_fragment_rejection\n");
+}
+
 int main(void) {
     printf("=== Zefite OS Phase N05: IPv4 Protocol Stack & Routing Engine Unit Tests ===\n");
     test_ipv4_wire_header_layout_and_constants();
@@ -571,6 +657,7 @@ int main(void) {
     test_ipv4_packet_construction();
     test_ipv4_send_packet_loopback_reflection();
     test_ipv4_send_packet_with_arp_resolution();
+    test_ipv4_builder_bounds_and_fragment_rejection();
     printf("All Phase N05 IPv4 Protocol Stack tests passed successfully.\n");
     return 0;
 }

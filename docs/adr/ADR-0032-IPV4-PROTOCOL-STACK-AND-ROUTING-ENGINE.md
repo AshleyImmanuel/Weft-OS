@@ -99,7 +99,8 @@ When `ipv4_send_packet` is called:
 An upper-layer dispatch registry (`ipv4_registry_t`) allows registering protocol handlers (ICMP, TCP, UDP):
 - Callback signature: `int (*ipv4_rx_handler_fn)(net_device_t* dev, const ipv4_header_t* ip_hdr, const void* payload, size_t len)`
 - Registered as Ethernet protocol handler for `ETHERTYPE_IPV4` (0x0800).
-- Validates header, verifies destination IP (matches interface IP, `127.0.0.1`, subnet broadcast, or `255.255.255.255`), strips header, and forwards payload to registered L4 handler.
+- Validates header, verifies destination IP (matches interface IP, `127.0.0.1`, subnet broadcast, or `255.255.255.255`), drops fragmented datagrams (`MF` set or nonzero fragment offset) with `-EOPNOTSUPP` before L4 lookup because IPv4 reassembly is unsupported, strips header, and forwards payload to registered L4 handler.
+- Outbound packet serialization (`ipv4_build_packet`) rejects non-empty lengths paired with a `NULL` payload (`-EINVAL`) and validates payload capacity against `NET_PKT_BUFFER_SIZE - IPV4_MIN_HEADER_LEN` before adding header length (`-EMSGSIZE`).
 
 ## Invariants and Safety Rules
 

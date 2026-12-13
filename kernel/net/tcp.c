@@ -129,7 +129,7 @@ int tcp_build_segment(net_pkt_t* pkt,
                       uint16_t window,
                       const void* payload,
                       size_t payload_len) {
-    if (!pkt || src_port == 0 || dest_port == 0) {
+    if (!pkt || src_port == 0 || dest_port == 0 || (!payload && payload_len > 0U)) {
         return -EINVAL;
     }
 

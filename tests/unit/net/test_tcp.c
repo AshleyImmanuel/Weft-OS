@@ -588,6 +588,49 @@ static void test_tcp_bad_checksum_and_malformed_drops(void) {
     printf("[PASS] test_tcp_bad_checksum_and_malformed_drops\n");
 }
 
+/* 11. Segment Builder Bounds and Null-Payload Rejection (NT02) */
+static void test_tcp_builder_bounds_and_null_payload_rejection(void) {
+    net_pkt_t pkt;
+    memset(&pkt, 0x5A, sizeof(pkt));
+
+    uint32_t src_ip = net_ipv4(10, 0, 0, 1);
+    uint32_t dst_ip = net_ipv4(10, 0, 0, 2);
+
+    /* Empty payload with NULL pointer is valid */
+    int rc = tcp_build_segment(&pkt, src_ip, dst_ip, 1234, 80, 100, 0, TCP_FLAG_SYN, 4096, NULL, 0);
+    TEST_ASSERT(rc == EOK);
+    TEST_ASSERT(pkt.length == TCP_HEADER_MIN_LEN);
+
+    /* Nonzero payload length with NULL pointer must fail without mutating pkt */
+    memset(&pkt, 0x5A, sizeof(pkt));
+    pkt.length = 654U;
+    rc = tcp_build_segment(&pkt, src_ip, dst_ip, 1234, 80, 100, 0, TCP_FLAG_ACK, 4096, NULL, 8);
+    TEST_ASSERT(rc == -EINVAL);
+    TEST_ASSERT(pkt.length == 654U);
+    TEST_ASSERT(pkt.data[0] == 0x5A);
+
+    /* Exact maximum payload fits; +1 and SIZE_MAX must reject without overflow */
+    size_t max_payload = NET_PKT_BUFFER_SIZE - TCP_HEADER_MIN_LEN;
+    uint8_t max_buf[NET_PKT_BUFFER_SIZE];
+    memset(max_buf, 0x7E, sizeof(max_buf));
+    rc = tcp_build_segment(&pkt, src_ip, dst_ip, 1234, 80, 100, 1, TCP_FLAG_ACK, 4096, max_buf, max_payload);
+    TEST_ASSERT(rc == EOK);
+    TEST_ASSERT(pkt.length == NET_PKT_BUFFER_SIZE);
+
+    memset(&pkt, 0x5A, sizeof(pkt));
+    pkt.length = 765U;
+    rc = tcp_build_segment(&pkt, src_ip, dst_ip, 1234, 80, 100, 1, TCP_FLAG_ACK, 4096, max_buf, max_payload + 1U);
+    TEST_ASSERT(rc == -EMSGSIZE);
+    TEST_ASSERT(pkt.length == 765U);
+    TEST_ASSERT(pkt.data[0] == 0x5A);
+
+    rc = tcp_build_segment(&pkt, src_ip, dst_ip, 1234, 80, 100, 1, TCP_FLAG_ACK, 4096, max_buf, SIZE_MAX);
+    TEST_ASSERT(rc == -EMSGSIZE);
+    TEST_ASSERT(pkt.length == 765U);
+
+    printf("[PASS] test_tcp_builder_bounds_and_null_payload_rejection\n");
+}
+
 int main(void) {
     printf("=== Zefite OS Phase N08: TCP Protocol Engine Unit Tests ===\n");
 
@@ -601,6 +644,7 @@ int main(void) {
     test_tcp_connection_teardown();
     test_tcp_reset_generation_and_processing();
     test_tcp_bad_checksum_and_malformed_drops();
+    test_tcp_builder_bounds_and_null_payload_rejection();
 
     printf("All Phase N08 TCP Protocol Engine tests passed successfully.\n");
     return 0;

@@ -386,14 +386,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## NT02 · Confirmed defect · High
 
-- Owner items: 263-264,276,278. Status: OPEN.
+- Owner items: 263-264,276,278. Status: RESOLVED on the development branch.
 - Source: kernel/net/tcp.c:123,128,146; kernel/net/ipv4.c:261,315,378,389,410.
 - Functions or target: tcp_build_segment, ipv4_build_packet, ipv4_parse_header, ipv4_dispatch_packet.
 - Execution path, root cause and observed behavior: Packet builders add headers before checking capacity and silently skip copying when a nonzero payload has a null pointer. The IPv4 receive path validates lengths and checksum but dispatches payload without reassembly or explicit fragment rejection.
 - Expected behavior and consequence: Reject inconsistent lengths and unsupported fragments before handing data to the next layer. Reachability of oversized lengths depends on each caller.
 - Proposed action: Use capacity-minus-header checks, validate pointer/length pairs and define an explicit fragment policy.
 - Regression check: Test normal empty payloads and rejected invalid lengths. Check fragment policy before transport dispatch.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Phase A identified the defects by source inspection. NT02 now validates `(payload == NULL && payload_len > 0)` and overflow-safe capacity-minus-header bounds in `ipv4_build_packet` and `tcp_build_segment`, and drops fragmented IPv4 datagrams (`MF` or nonzero fragment offset) before L4 dispatch in `ipv4_dispatch_packet`. Focused IPv4 and TCP unit tests and all 138 registered tests passed. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT02.md)
 
 ## AR01 · Architectural gap · High
 
