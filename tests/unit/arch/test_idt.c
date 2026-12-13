@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stddef.h>
 #include <assert.h>
 #include <string.h>
 #include "zefite/arch/x86_64/idt.h"
@@ -61,10 +62,29 @@ static void test_gdt_packing(void) {
     printf("[PASS] test_gdt_packing\n");
 }
 
+static void test_interrupt_frame_abi_layout(void) {
+    /* 15 GPRs + int_no + err_code + 5-slot hardware frame = 22 * 8 = 176 bytes (16-byte aligned). */
+    assert(sizeof(struct interrupt_frame) == 176U);
+    assert((sizeof(struct interrupt_frame) % 16U) == 0U);
+    assert(offsetof(struct interrupt_frame, r15) == 0U);
+    assert(offsetof(struct interrupt_frame, rbx) == 104U);
+    assert(offsetof(struct interrupt_frame, rax) == 112U);
+    assert(offsetof(struct interrupt_frame, int_no) == 120U);
+    assert(offsetof(struct interrupt_frame, err_code) == 128U);
+    assert(offsetof(struct interrupt_frame, rip) == 136U);
+    assert(offsetof(struct interrupt_frame, cs) == 144U);
+    assert(offsetof(struct interrupt_frame, rflags) == 152U);
+    assert(offsetof(struct interrupt_frame, rsp) == 160U);
+    assert(offsetof(struct interrupt_frame, ss) == 168U);
+
+    printf("[PASS] test_interrupt_frame_abi_layout\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: GDT & IDT bitfield packing\n");
     test_idt_packing();
     test_gdt_packing();
+    test_interrupt_frame_abi_layout();
     printf("All GDT/IDT unit tests passed successfully!\n");
     return 0;
 }

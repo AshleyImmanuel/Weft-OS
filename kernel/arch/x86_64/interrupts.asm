@@ -108,8 +108,14 @@ ISR_ERRCODE   30
 ISR_NOERRCODE 31
 
 section .text
-isr_common_stub:
-    ; Save all general-purpose registers
+
+; Common x86-64 interrupt/exception entry/exit sequence:
+; - Saves all 15 GPRs matching struct interrupt_frame.
+; - Passes &frame in RCX (Microsoft x64) and RDI (System V AMD64).
+; - Guarantees 16-byte pre-call RSP alignment, 32-byte Microsoft x64 shadow space,
+;   and DF=0 (CLD) before calling C; kernel C compiles with -mgeneral-regs-only.
+; - Restores the exact frame pointer from callee-saved RBX before popping GPRs.
+%macro COMMON_STUB 1
     push rax
     push rbx
     push rcx
@@ -126,17 +132,15 @@ isr_common_stub:
     push r14
     push r15
 
-    ; Pass pointer to interrupt frame as first argument
-    ; In Microsoft x64 ABI: RCX. In System V AMD64 ABI: RDI.
     mov rcx, rsp
     mov rdi, rsp
+    mov rbx, rsp
+    and rsp, -16
+    sub rsp, 32
+    cld
+    call %1
+    mov rsp, rbx
 
-    ; Allocate shadow space (32 bytes) for Microsoft x64 ABI call compatibility
-    sub rsp, 40
-    call exception_handler
-    add rsp, 40
-
-    ; Restore general-purpose registers
     pop r15
     pop r14
     pop r13
@@ -155,51 +159,14 @@ isr_common_stub:
 
     ; Drop interrupt number and error code
     add rsp, 16
-
     iretq
+%endmacro
+
+isr_common_stub:
+    COMMON_STUB exception_handler
 
 irq_common_stub:
-    push rax
-    push rbx
-    push rcx
-    push rdx
-    push rbp
-    push rsi
-    push rdi
-    push r8
-    push r9
-    push r10
-    push r11
-    push r12
-    push r13
-    push r14
-    push r15
-
-    mov rcx, rsp
-    mov rdi, rsp
-
-    sub rsp, 40
-    call irq_dispatch
-    add rsp, 40
-
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop r11
-    pop r10
-    pop r9
-    pop r8
-    pop rdi
-    pop rsi
-    pop rbp
-    pop rdx
-    pop rcx
-    pop rbx
-    pop rax
-
-    add rsp, 16
-    iretq
+    COMMON_STUB irq_dispatch
 
 load_idt:
     lidt [rcx]

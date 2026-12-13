@@ -17,6 +17,7 @@ option(ZEFITE_BUILD_TESTS "Build unit, integration, and e2e test targets" ON)
 # Global freestanding bare-metal compilation flags
 set(KERNEL_C_FLAGS
     -ffreestanding
+    -mgeneral-regs-only
     -mno-red-zone
     -fno-stack-protector
     -fno-pie

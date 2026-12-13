@@ -27,8 +27,8 @@ Zefite OS requires an original kernel implementation targeting x86-64 PC archite
 
 ## Decision Outcome
 Adopt **Alternative 3 (UEFI PE32+ Boot Handoff)** with a dual flat-binary fallback path:
-1. **Compilation Flags**: GCC compiles freestanding C with `-ffreestanding -mno-red-zone -fno-stack-protector -fno-pie -m64 -O2 -fno-asynchronous-unwind-tables -fno-exceptions`.
-2. **Assembly**: NASM assembles 64-bit startup routines with `-f win64`.
+1. **Compilation Flags**: GCC compiles freestanding C with `-ffreestanding -mgeneral-regs-only -mno-red-zone -fno-stack-protector -fno-pie -m64 -O2 -fno-asynchronous-unwind-tables -fno-exceptions`. Compiling kernel C with `-mgeneral-regs-only` ensures interrupt and exception stubs only need to save/restore the 15 general-purpose registers (`struct interrupt_frame`, 176 bytes); explicit extended-state save/restore (`FXSAVE`/`XSAVE`) belongs to the user-space Ring 3 context-switch boundary.
+2. **Assembly**: NASM assembles 64-bit startup and interrupt routines with `-f win64`; `isr_common_stub` and `irq_common_stub` enforce 16-byte pre-call `RSP` alignment (`and rsp, -16`), reserve 32-byte Microsoft x64 shadow space (`sub rsp, 32`), clear Direction Flag (`cld`), and restore the interrupted frame pointer from callee-saved `rbx` (`mov rsp, rbx`).
 3. **Linker**: GNU `ld` links with custom linker script `linker.ld` with explicit base mapping (`--image-base 0x100000`).
 4. **Early Diagnostics**: Architecture code writes immediate diagnostic ASCII characters to standard x86 serial port COM1 (`0x3F8`) and video memory (`0xb8000`).
 5. **Boot Info Protocol**: Kernel entry point receives a pointer to `ZefiteBootInfo` specifying physical memory regions, GOP framebuffer address, dimensions, and ACPI pointers.

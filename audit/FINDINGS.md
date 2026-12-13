@@ -229,14 +229,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## IR03 · Confirmed defect · High
 
-- Owner items: 115-117. Status: OPEN.
+- Owner items: 115-117. Status: RESOLVED on the development branch.
 - Source: kernel/arch/x86_64/interrupts.asm:12,39,46,111,135,162,181; CMakeLists.txt:18.
 - Functions or target: isr_common_stub, irq_common_stub.
 - Execution path, root cause and observed behavior: Long-mode hardware aligns the interrupted stack before building its frame. With five hardware slots and a normalized vector/error pair, 15 GPR pushes leave RSP aligned. Subtracting 40 then misaligns the pre-call stack. No CLD or extended-state save precedes C.
 - Expected behavior and consequence: Each IRQ/exception C call needs an aligned pre-call stack, home space, clear DF and a documented register-preservation policy. Prior ledger attribution to random interrupted-stack parity is unsupported.
 - Proposed action: Specify the frame and verify emitted assembly against the ABI. Couple extended-state handling with the compiler policy.
 - Regression check: Use a benign instrumented QEMU IRQ to observe C-entry alignment, DF and preserved state. Prior QEMU fault trace is a historical observation only.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Phase A identified the ABI alignment, DF, and SSE-policy defects by source inspection. IR03 now uses a shared `COMMON_STUB` in `interrupts.asm` (`and rsp, -16`, `sub rsp, 32`, `cld`, `mov rsp, rbx`) and compiles all kernel/EFI C with `-mgeneral-regs-only`. `objdump` confirmed zero vector/SSE instructions in `BOOTX64.EFI` and `zefite_kernel.exe`, `test_interrupt_frame_abi_layout` verified the 176-byte frame contract, and a standalone QEMU/OVMF probe verified `DF=0`, 16-byte frame alignment, and full GPR/`DF` preservation across aligned/misaligned `int $0x20` and a recoverable hardware `#PF`. All 138 registered tests passed. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_IR03.md)
 
 ## UA01 · Confirmed defect · Critical
 
