@@ -405,6 +405,105 @@ static void test_channel_endpoint_clone_transfer_and_revoke_lifetime(void) {
     process_destroy(p3);
 }
 
+static void test_channel_recv_exhausted_table_preserves_queue_and_flags(void) {
+    process_t *sender = process_create("cp02_sender", NULL, NULL);
+    process_t *receiver = process_create("cp02_receiver", NULL, NULL);
+    assert(sender != NULL && receiver != NULL);
+
+    channel_endpoint_t *ep_a = NULL;
+    channel_endpoint_t *ep_b = NULL;
+    assert(channel_create_pair(&ep_a, &ep_b) == 0);
+
+    channel_endpoint_t *c1_a = NULL, *c1_b = NULL;
+    channel_endpoint_t *c2_a = NULL, *c2_b = NULL;
+    assert(channel_create_pair(&c1_a, &c1_b) == 0);
+    assert(channel_create_pair(&c2_a, &c2_b) == 0);
+
+    capability_t cap1 = {
+        .type = CAP_TYPE_CHANNEL,
+        .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER,
+        .object = c1_a
+    };
+    capability_t cap2 = {
+        .type = CAP_TYPE_CHANNEL,
+        .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER,
+        .object = c2_a
+    };
+    handle_t h1 = handle_allocate(&sender->handles, cap1);
+    handle_t h2 = handle_allocate(&sender->handles, cap2);
+    assert(h1 >= 0 && h2 >= 0);
+
+    /* Unsupported channel_send flags must fail closed with -EINVAL */
+    zefite_msg_t msg1;
+    memset(&msg1, 0, sizeof(msg1));
+    msg1.opcode = 0xAA01;
+    msg1.handle_count = 2;
+    msg1.handles[0] = h1;
+    msg1.handles[1] = h2;
+    assert(channel_send(ep_a, &msg1, 0x80000000U, sender) == -EINVAL);
+    assert(channel_endpoint_pending_count(ep_b) == 0);
+    assert(channel_endpoint_get_ref_count(c1_a) == 1);
+    assert(channel_endpoint_get_ref_count(c2_a) == 1);
+
+    /* Queue Message 1 (2 attached handles) then Message 2 (0 handles) */
+    assert(channel_send(ep_a, &msg1, IPC_FLAG_NONBLOCK, sender) == 0);
+    zefite_msg_t msg2;
+    memset(&msg2, 0, sizeof(msg2));
+    msg2.opcode = 0xAA02;
+    msg2.payload_size = 4;
+    memcpy(msg2.payload, "NEXT", 4);
+    assert(channel_send(ep_a, &msg2, IPC_FLAG_NONE, sender) == 0);
+
+    assert(channel_endpoint_pending_count(ep_b) == 2);
+    assert(channel_endpoint_get_ref_count(c1_a) == 2);
+    assert(channel_endpoint_get_ref_count(c2_a) == 2);
+
+    /* Exhaust receiver handle table leaving only 1 free slot (Message 1 needs 2) */
+    capability_t filler = { .type = CAP_TYPE_CONSOLE, .rights = CAP_RIGHT_READ, .object = NULL };
+    handle_t filler_handles[CAP_MAX_HANDLES];
+    size_t filler_count = 0;
+    while (handle_count(&receiver->handles) < CAP_MAX_HANDLES - 1) {
+        handle_t fh = handle_allocate(&receiver->handles, filler);
+        assert(fh >= 0);
+        filler_handles[filler_count++] = fh;
+    }
+    assert(handle_count(&receiver->handles) == CAP_MAX_HANDLES - 1);
+
+    /* Receive must fail with -ENFILE while preserving queue order, table count, and refcounts */
+    zefite_msg_t rx;
+    memset(&rx, 0, sizeof(rx));
+    assert(channel_recv(ep_b, &rx, 0, receiver) == -ENFILE);
+    assert(channel_endpoint_pending_count(ep_b) == 2);
+    assert(handle_count(&receiver->handles) == CAP_MAX_HANDLES - 1);
+    assert(channel_endpoint_get_ref_count(c1_a) == 2);
+    assert(channel_endpoint_get_ref_count(c2_a) == 2);
+
+    /* Free 1 more slot (now 2 free) and retry: Message 1 arrives first with both handles */
+    assert(handle_close(&receiver->handles, filler_handles[0]) == 0);
+    assert(channel_recv(ep_b, &rx, 0, receiver) == 0);
+    assert(rx.opcode == 0xAA01);
+    assert(rx.handle_count == 2);
+    assert(rx.handles[0] >= 0 && rx.handles[1] >= 0);
+    assert(rx.handles[0] != rx.handles[1]);
+    assert(channel_endpoint_pending_count(ep_b) == 1);
+
+    /* Message 2 follows in preserved FIFO order */
+    zefite_msg_t rx2;
+    memset(&rx2, 0, sizeof(rx2));
+    assert(channel_recv(ep_b, &rx2, 0, receiver) == 0);
+    assert(rx2.opcode == 0xAA02);
+    assert(rx2.handle_count == 0);
+    assert(memcmp(rx2.payload, "NEXT", 4) == 0);
+    assert(channel_endpoint_pending_count(ep_b) == 0);
+
+    channel_endpoint_close(ep_a);
+    channel_endpoint_close(ep_b);
+    channel_endpoint_close(c1_b);
+    channel_endpoint_close(c2_b);
+    process_destroy(sender);
+    process_destroy(receiver);
+}
+
 int main(void) {
     printf("[TEST] Running IPC Channel & Message Subsystem Tests (Phase P07)...\n");
 
@@ -418,7 +517,8 @@ int main(void) {
     test_channel_capability_transfer();
     test_channel_syscall_roundtrip();
     test_channel_endpoint_clone_transfer_and_revoke_lifetime();
+    test_channel_recv_exhausted_table_preserves_queue_and_flags();
 
-    printf("[TEST] All 8 IPC Channel test suites PASSED successfully!\n");
+    printf("[TEST] All 9 IPC Channel test suites PASSED successfully!\n");
     return 0;
 }

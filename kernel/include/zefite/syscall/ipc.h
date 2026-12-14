@@ -19,6 +19,7 @@
 /* IPC Flag Bitmasks */
 #define IPC_FLAG_NONE               0x00000000U
 #define IPC_FLAG_NONBLOCK           0x00000001U
+#define IPC_FLAG_VALID_MASK         (IPC_FLAG_NONBLOCK)
 
 /*
  * Standard Inter-Process Message Structure

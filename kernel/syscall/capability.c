@@ -45,6 +45,7 @@ void handle_table_init(handle_table_t *table) {
     }
     spinlock_init(&table->lock);
     kmemset(table->entries, 0, sizeof(table->entries));
+    kmemset(table->reserved, 0, sizeof(table->reserved));
     table->count = 0;
 }
 
@@ -117,7 +118,7 @@ handle_t handle_allocate(handle_table_t *table, capability_t cap) {
     uint64_t flags = spinlock_irqsave(&table->lock);
 
     for (size_t i = 0; i < CAP_MAX_HANDLES; i++) {
-        if (table->entries[i].type == CAP_TYPE_NONE) {
+        if (table->entries[i].type == CAP_TYPE_NONE && !table->reserved[i]) {
             table->entries[i] = cap;
             table->count++;
             spinlock_irqrestore(&table->lock, flags);
@@ -139,7 +140,7 @@ handle_t handle_allocate_exact(handle_table_t *table, handle_t exact_h, capabili
 
     uint64_t flags = spinlock_irqsave(&table->lock);
 
-    if (table->entries[exact_h].type != CAP_TYPE_NONE) {
+    if (table->entries[exact_h].type != CAP_TYPE_NONE || table->reserved[exact_h]) {
         spinlock_irqrestore(&table->lock, flags);
         return -EBUSY;
     }
@@ -149,6 +150,76 @@ handle_t handle_allocate_exact(handle_table_t *table, handle_t exact_h, capabili
     spinlock_irqrestore(&table->lock, flags);
 
     return exact_h;
+}
+
+int handle_reserve(handle_table_t *table, size_t count, handle_t *out_slots) {
+    if (table == NULL || out_slots == NULL || count == 0 || count > CAP_MAX_HANDLES) {
+        return -EINVAL;
+    }
+
+    uint64_t flags = spinlock_irqsave(&table->lock);
+
+    size_t found = 0;
+    for (size_t i = 0; i < CAP_MAX_HANDLES && found < count; i++) {
+        if (table->entries[i].type == CAP_TYPE_NONE && !table->reserved[i]) {
+            out_slots[found++] = (handle_t)i;
+        }
+    }
+
+    if (found < count) {
+        spinlock_irqrestore(&table->lock, flags);
+        return -ENFILE;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        table->reserved[out_slots[i]] = true;
+    }
+
+    spinlock_irqrestore(&table->lock, flags);
+    return 0;
+}
+
+int handle_commit_reserved(handle_table_t *table, const handle_t *slots,
+                           const capability_t *caps, size_t count) {
+    if (table == NULL || slots == NULL || caps == NULL || count == 0 || count > CAP_MAX_HANDLES) {
+        return -EINVAL;
+    }
+
+    uint64_t flags = spinlock_irqsave(&table->lock);
+
+    for (size_t i = 0; i < count; i++) {
+        handle_t h = slots[i];
+        if (h < 0 || h >= CAP_MAX_HANDLES || !table->reserved[h] ||
+            table->entries[h].type != CAP_TYPE_NONE || caps[i].type == CAP_TYPE_NONE) {
+            spinlock_irqrestore(&table->lock, flags);
+            return -EINVAL;
+        }
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        handle_t h = slots[i];
+        table->reserved[h] = false;
+        table->entries[h] = caps[i];
+        table->count++;
+    }
+
+    spinlock_irqrestore(&table->lock, flags);
+    return 0;
+}
+
+void handle_unreserve(handle_table_t *table, const handle_t *slots, size_t count) {
+    if (table == NULL || slots == NULL || count == 0) {
+        return;
+    }
+
+    uint64_t flags = spinlock_irqsave(&table->lock);
+    for (size_t i = 0; i < count; i++) {
+        handle_t h = slots[i];
+        if (h >= 0 && h < CAP_MAX_HANDLES && table->reserved[h]) {
+            table->reserved[h] = false;
+        }
+    }
+    spinlock_irqrestore(&table->lock, flags);
 }
 
 static int handle_lookup_impl(handle_table_t *table, handle_t h, uint32_t required_rights,

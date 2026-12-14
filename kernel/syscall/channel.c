@@ -5,6 +5,7 @@
 #include "zefite/kstring.h"
 #include "zefite/timer.h"
 #include "zefite/sched.h"
+#include "zefite/arch/x86_64/cpu.h"
 
 /*
  * Channel Message Entry inside the Kernel Queue
@@ -196,8 +197,10 @@ int channel_endpoint_close(channel_endpoint_t *ep) {
 }
 
 int channel_send(channel_endpoint_t *ep, const zefite_msg_t *msg, uint32_t flags, process_t *sender_proc) {
-    (void)flags;
     if (ep == NULL || msg == NULL) {
+        return -EINVAL;
+    }
+    if ((flags & ~IPC_FLAG_VALID_MASK) != 0) {
         return -EINVAL;
     }
     if (msg->payload_size > IPC_MAX_PAYLOAD_SIZE) {
@@ -280,41 +283,86 @@ int channel_recv(channel_endpoint_t *ep, zefite_msg_t *msg_out, uint64_t timeout
 
     channel_queue_t *my_q = ep->is_endpoint_a ? &chan->queue_to_a : &chan->queue_to_b;
 
-    uint64_t start_time = timer_get_uptime_ms();
-    uint64_t deadline = start_time + timeout_ms;
-    if (deadline < start_time) {
-        deadline = UINT64_MAX;
-    }
+    uint64_t deadline = timer_compute_sleep_deadline(timer_get_uptime_ms(), timeout_ms);
 
     while (1) {
         uint64_t sflags = spinlock_irqsave(&chan->lock);
 
         if (my_q->count > 0) {
+            uint32_t needed_handles = my_q->entries[my_q->head].msg.handle_count;
+            if (needed_handles > IPC_MAX_ATTACHED_HANDLES) {
+                spinlock_irqrestore(&chan->lock, sflags);
+                return -EINVAL;
+            }
+
+            if (needed_handles == 0) {
+                channel_msg_entry_t popped = my_q->entries[my_q->head];
+                kmemset(&my_q->entries[my_q->head], 0, sizeof(channel_msg_entry_t));
+                my_q->head = (my_q->head + 1) % IPC_CHANNEL_QUEUE_CAPACITY;
+                my_q->count--;
+                spinlock_irqrestore(&chan->lock, sflags);
+
+                kmemcpy(msg_out, &popped.msg, sizeof(zefite_msg_t));
+                return 0;
+            }
+
+            if (receiver_proc == NULL) {
+                spinlock_irqrestore(&chan->lock, sflags);
+                return -EINVAL;
+            }
+
+            spinlock_irqrestore(&chan->lock, sflags);
+
+            handle_t reserved_slots[IPC_MAX_ATTACHED_HANDLES];
+            int res_rc = handle_reserve(&receiver_proc->handles, needed_handles, reserved_slots);
+            if (res_rc != 0) {
+                return res_rc;
+            }
+
+            sflags = spinlock_irqsave(&chan->lock);
+            if (my_q->count == 0) {
+                spinlock_irqrestore(&chan->lock, sflags);
+                handle_unreserve(&receiver_proc->handles, reserved_slots, needed_handles);
+                continue;
+            }
+
+            uint32_t actual_handles = my_q->entries[my_q->head].msg.handle_count;
+            if (actual_handles > IPC_MAX_ATTACHED_HANDLES || actual_handles > needed_handles) {
+                spinlock_irqrestore(&chan->lock, sflags);
+                handle_unreserve(&receiver_proc->handles, reserved_slots, needed_handles);
+                if (actual_handles > IPC_MAX_ATTACHED_HANDLES) {
+                    return -EINVAL;
+                }
+                continue;
+            }
+
             channel_msg_entry_t popped = my_q->entries[my_q->head];
             kmemset(&my_q->entries[my_q->head], 0, sizeof(channel_msg_entry_t));
             my_q->head = (my_q->head + 1) % IPC_CHANNEL_QUEUE_CAPACITY;
             my_q->count--;
-
             spinlock_irqrestore(&chan->lock, sflags);
 
             kmemcpy(msg_out, &popped.msg, sizeof(zefite_msg_t));
-
-            /* Transfer queued capability references into receiver process's handle table */
-            if (popped.msg.handle_count > 0) {
-                for (uint32_t i = 0; i < popped.msg.handle_count; i++) {
-                    if (receiver_proc != NULL) {
-                        handle_t new_h = handle_allocate(&receiver_proc->handles, popped.attached_caps[i]);
-                        if (new_h < 0) {
-                            capability_release(&popped.attached_caps[i]);
-                        }
-                        msg_out->handles[i] = new_h;
-                    } else {
+            if (actual_handles > 0) {
+                int com_rc = handle_commit_reserved(&receiver_proc->handles, reserved_slots,
+                                                    popped.attached_caps, actual_handles);
+                if (com_rc != 0) {
+                    for (uint32_t i = 0; i < actual_handles; i++) {
                         capability_release(&popped.attached_caps[i]);
                         msg_out->handles[i] = INVALID_HANDLE;
                     }
+                    handle_unreserve(&receiver_proc->handles, reserved_slots, needed_handles);
+                    return com_rc;
+                }
+                for (uint32_t i = 0; i < actual_handles; i++) {
+                    msg_out->handles[i] = reserved_slots[i];
                 }
             }
-
+            if (needed_handles > actual_handles) {
+                handle_unreserve(&receiver_proc->handles,
+                                 &reserved_slots[actual_handles],
+                                 needed_handles - actual_handles);
+            }
             return 0;
         }
 
@@ -334,7 +382,13 @@ int channel_recv(channel_endpoint_t *ep, zefite_msg_t *msg_out, uint64_t timeout
             return -ETIMEDOUT;
         }
 
-        sched_yield();
+        if (sched_get_ready_count() > 0) {
+            sched_yield();
+        } else if (cpu_interrupts_enabled()) {
+            hlt();
+        } else {
+            pause();
+        }
     }
 }
 

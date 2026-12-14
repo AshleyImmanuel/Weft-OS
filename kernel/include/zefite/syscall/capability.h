@@ -63,6 +63,7 @@ typedef struct capability {
 typedef struct handle_table {
     spinlock_t lock;
     capability_t entries[CAP_MAX_HANDLES];
+    bool reserved[CAP_MAX_HANDLES];
     size_t count;
 } handle_table_t;
 
@@ -77,6 +78,10 @@ int capability_retain(const capability_t *cap);
 void capability_release(const capability_t *cap);
 handle_t handle_allocate(handle_table_t *table, capability_t cap);
 handle_t handle_allocate_exact(handle_table_t *table, handle_t exact_h, capability_t cap);
+int handle_reserve(handle_table_t *table, size_t count, handle_t *out_slots);
+int handle_commit_reserved(handle_table_t *table, const handle_t *slots,
+                           const capability_t *caps, size_t count);
+void handle_unreserve(handle_table_t *table, const handle_t *slots, size_t count);
 int handle_lookup(handle_table_t *table, handle_t h, uint32_t required_rights, capability_t *out_cap);
 int handle_lookup_retain(handle_table_t *table, handle_t h, uint32_t required_rights, capability_t *out_cap);
 int handle_close(handle_table_t *table, handle_t h);

@@ -778,6 +778,10 @@ static int64_t sys_channel_recv_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         return -EINVAL;
     }
 
+    if (check_user_write_mapping(proc->aspace, uptr, sizeof(zefite_msg_t)) != 0) {
+        return -EFAULT;
+    }
+
     capability_t cap;
     int rc = handle_lookup_retain(&proc->handles, ch, CAP_RIGHT_READ, &cap);
     if (rc != 0) {
@@ -799,6 +803,11 @@ static int64_t sys_channel_recv_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     }
 
     if (copy_to_user((void *)uptr, &kmsg, sizeof(zefite_msg_t)) != 0) {
+        for (uint32_t i = 0; i < kmsg.handle_count && i < IPC_MAX_ATTACHED_HANDLES; i++) {
+            if (kmsg.handles[i] >= 0) {
+                handle_close(&proc->handles, kmsg.handles[i]);
+            }
+        }
         return -EFAULT;
     }
 

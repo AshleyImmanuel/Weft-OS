@@ -369,6 +369,43 @@ static void test_capability_retain_release_and_revoke_lifetime(void) {
     assert(g_sock_closes == 1 + g_sock_retains);
 }
 
+static void test_handle_batch_reservation_and_commit(void) {
+    handle_table_t table;
+    handle_table_init(&table);
+
+    capability_t filler = {
+        .type = CAP_TYPE_CONSOLE,
+        .rights = CAP_RIGHT_READ,
+        .object = NULL
+    };
+
+    for (size_t i = 0; i < CAP_MAX_HANDLES - 1; i++) {
+        assert(handle_allocate(&table, filler) == (handle_t)i);
+    }
+    assert(handle_count(&table) == CAP_MAX_HANDLES - 1);
+
+    /* Insufficient capacity for 2 handles fails with -ENFILE without mutating table */
+    handle_t slots[2] = { -1, -1 };
+    assert(handle_reserve(&table, 2, slots) == -ENFILE);
+    assert(handle_count(&table) == CAP_MAX_HANDLES - 1);
+
+    /* Free one more slot, reserve 2 slots, and verify handle_allocate cannot steal them */
+    assert(handle_close(&table, 0) == 0);
+    assert(handle_reserve(&table, 2, slots) == 0);
+    assert(handle_count(&table) == CAP_MAX_HANDLES - 2);
+    assert(handle_allocate(&table, filler) == -ENFILE);
+
+    /* Unreserve restores availability; re-reserve + commit installs atomically */
+    handle_unreserve(&table, slots, 2);
+    assert(handle_reserve(&table, 2, slots) == 0);
+
+    capability_t caps[2] = { filler, filler };
+    assert(handle_commit_reserved(&table, slots, caps, 2) == 0);
+    assert(handle_count(&table) == CAP_MAX_HANDLES);
+
+    handle_table_destroy(&table);
+}
+
 int main(void) {
     printf("[TEST] Running Capability & Handle Security Subsystem Tests...\n");
 
@@ -382,7 +419,8 @@ int main(void) {
     test_table_exhaustion();
     test_null_safety();
     test_capability_retain_release_and_revoke_lifetime();
+    test_handle_batch_reservation_and_commit();
 
-    printf("[TEST] All 10 Capability Subsystem test suites PASSED.\n");
+    printf("[TEST] All 11 Capability Subsystem test suites PASSED.\n");
     return 0;
 }

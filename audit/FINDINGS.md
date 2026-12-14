@@ -289,14 +289,13 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## CP02 · Confirmed defect · High
 
-- Owner items: 188-189,194-195,198,202. Status: OPEN.
+- Owner items: 188-189,194-195,198,202. Status: RESOLVED on the development branch.
 - Source: kernel/syscall/channel.c:136,137,217,226,231,235,254.
 - Functions or target: channel_recv, channel_send, handle_allocate.
-- Execution path, root cause and observed behavior: channel_recv copies the message and allocates handles one at a time. It consumes the queue entry and succeeds even if allocation failed. Polling waits yield, and send discards its flags.
-- Expected behavior and consequence: An undeliverable message must preserve queue and handle-table state or implement a documented partial-delivery contract.
-- Proposed action: Reserve destination capacity, commit the transfer atomically, and define supported flags and waiting semantics.
+- Execution path, root cause and observed behavior: `channel_recv` previously popped the queue entry and copied the message before allocating attached handles one by one, discarding failed allocations and losing the queue entry while still returning `0`; waiting loops unconditionally called `sched_yield()`; and `channel_send` ignored its `flags` parameter.
+- Fix: Added `reserved[CAP_MAX_HANDLES]` tracking and atomic batch reservation APIs (`handle_reserve`, `handle_commit_reserved`, `handle_unreserve`) in [capability.h](../kernel/include/zefite/syscall/capability.h) and [capability.c](../kernel/syscall/capability.c), preventing `handle_allocate`/`handle_allocate_exact` from claiming reserved slots. Updated `channel_recv` in [channel.c](../kernel/syscall/channel.c) to reserve all required receiver slots before popping the head queue entry (`-ENFILE` on insufficient capacity preserves queue order, refcounts, and handle-table state), commit handles atomically outside `chan->lock`, compute deadlines with `timer_compute_sleep_deadline`, and wait via `sched_yield()` only when peers are ready (`hlt()`/`pause()` otherwise). Added `IPC_FLAG_VALID_MASK` in [ipc.h](../kernel/include/zefite/syscall/ipc.h) and rejected unsupported `channel_send` flags with `-EINVAL`. Updated `sys_channel_recv_handler` in [syscall.c](../kernel/syscall/syscall.c) to validate mapped write access before `channel_recv` and close received handles if `copy_to_user` fails. Documented semantics in [ADR-0007](../docs/adr/ADR-0007-INTER-PROCESS-COMMUNICATION-AND-CHANNELS.md).
 - Regression check: Exhaust the receiver handle table, then free capacity and retry. Check queue order and all object counts.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `unit_tests_capability` (`test_handle_batch_reservation_and_commit`), `unit_tests_ipc_channel` (`test_channel_recv_exhausted_table_preserves_queue_and_flags`), `138/138` CTest targets, freestanding C17 `-Wall -Wextra -Werror`, clean production build, and headless/VGA QEMU live-USB boots passed. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_CP02.md)
 
 ## EX01 · Confirmed defect · High
 

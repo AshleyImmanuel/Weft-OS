@@ -67,10 +67,12 @@ typedef struct zefite_msg {
 ### 3. Capability Transfer Semantics
 
 When `SYS_channel_send` executes with attached handles:
-1. Kernel validates each attached handle in the sender process's handle table, requiring `CAP_RIGHT_TRANSFER`.
-2. Attached capability tokens are copied into the kernel message queue entry.
-3. When `SYS_channel_recv` executes, the kernel allocates corresponding handles in the receiver process's handle table.
-4. Non-transferable capabilities return `-EPERM` during send and are blocked at the boundary.
+1. `flags` is validated against `IPC_FLAG_VALID_MASK` (`IPC_FLAG_NONE`, `IPC_FLAG_NONBLOCK`); unsupported flags fail with `-EINVAL`. Both `IPC_FLAG_NONE` and `IPC_FLAG_NONBLOCK` fail closed with `-EAGAIN` when the bounded destination ring buffer (`16` entries) is full.
+2. Kernel validates and retains each attached handle in the sender process's handle table, requiring `CAP_RIGHT_TRANSFER`.
+3. Attached capability tokens are copied into the kernel message queue entry.
+4. When `SYS_channel_recv` executes, the kernel reserves all required destination handle slots (`handle_reserve`) before popping the queue entry and commits them atomically (`handle_commit_reserved`). If the receiver handle table lacks capacity (`-ENFILE`), neither the queue entry/order nor the receiver handle table is mutated, allowing retry after freeing slots.
+5. Waiting `channel_recv` loops (`timeout_ms > 0`) check `timer_compute_sleep_deadline` and yield only when peers are ready (`sched_yield`), using `hlt()`/`pause()` otherwise.
+6. Non-transferable capabilities return `-EPERM` during send and are blocked at the boundary.
 
 ### 4. Lifecycle and Disconnection Invariant
 
