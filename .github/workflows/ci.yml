@@ -98,6 +98,15 @@ jobs:
             -MkUsbPath build-tools/mkzefite_usb `
             -SkipBuild
 
+      - name: Observe post-boot CPU registers (CR3 identity, timer progress)
+        run: |
+          python3 audit/observe_boot.py \
+            "$(command -v qemu-system-x86_64)" \
+            /usr/share/OVMF/OVMF_CODE_4M.fd \
+            /usr/share/OVMF/OVMF_VARS_4M.fd \
+            build/zefite_live_usb.img \
+            build/boot-observation
+
       - name: Upload Kernel and UEFI artifacts
         uses: actions/upload-artifact@v7
         with:

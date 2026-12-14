@@ -400,14 +400,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## TE01 · Architectural gap · High
 
-- Owner items: 351-355,358,369,380. Status: OPEN.
+- Owner items: 351-355,358,369,380. Status: OPEN (register gate wired; Ring 3 round-trip test outstanding).
 - Source: kernel/include/zefite/arch/x86_64/cpu.h:6,17; kernel/include/zefite/mm/vmm.h:35,81; kernel/sched/sched.c:141,151; scripts/test_qemu_usb.ps1:110,114.
 - Functions or target: sched_yield, vmm_phys_to_virt, cpu_interrupts_enabled, test_qemu_usb.ps1.
 - Execution path, root cause and observed behavior: Host builds replace CPU state and paging operations. The USB smoke probe can stop as soon as early boot, live-root and optional framebuffer markers appear.
 - Expected behavior and consequence: Host tests can establish algorithms and contracts. Hardware switch, Ring 3, writable-media policy and post-boot liveness need independent proofs.
-- Proposed action: Keep host coverage and add independent post-boot observations to the QEMU acceptance harness.
+- Progress on the development branch: The observed VM01/BT02 guest-register failure is remediated upstream (CR3 probe PASS, BT02 PIT gate PASS). CI now runs the committed register observer ([observe_boot.py](../audit/observe_boot.py)) after the boot harness, failing unless hardware CR3 matches the serial-advertised kernel root at a bounded post-boot delay (time-separated guest progress, owner item 354). [TEST_STRATEGY.md section 3](../docs/testing/TEST_STRATEGY.md) codifies the evidence-hierarchy rule (host results never cited as bare-metal proof) and the complete host-stub audit: 83 `ZEFITE_HOST_TEST` conditionals across 36 files, grouped into eight stub families, each mapped to its independent bare-metal counter-evidence (QEMU register samples, C01 switch probe, UA01 Ring 3 fault probe, BT01 failure fixture, FS05 multibus policy test, determinism hashes). Production-binary verification (owner item 380) is the Tier 3 harness itself plus the new register gate.
 - Regression check: Compare host suite, smoke assertions, hardware register snapshot and time-separated guest progress.
-- Result and limits: The host suite and USB smoke passed while the later guest registers failed VM01 and BT02.
+- Result and limits: Host suite and smoke assertions remain Tier 1/3 inputs; the hardware register snapshot is now a CI gate. Residuals: the new CI step's first execution is pending the next CI run (configured and locally command-verified, labeled NOT RUN for CI until then); no repeatable QEMU test yet drives a full production Ring 3 syscall/sysretq round trip (the UA01 probe covers fault containment only; production Ring 3 bring-up is a separate phase); Tier 4 physical-media evidence remains unavailable in this environment. [Phase report](../docs/phase-reports/PHASE_REPORT_AUDIT_TE01.md)
 
 ## FP02 · False positive · Low
 
