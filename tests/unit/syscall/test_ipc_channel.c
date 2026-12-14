@@ -6,6 +6,8 @@
 #include "zefite/ipc.h"
 #include "zefite/capability.h"
 #include "zefite/syscall.h"
+#include "zefite/socket.h"
+#include "zefite/vfs.h"
 #include "zefite/process.h"
 #include "zefite/thread.h"
 #include "zefite/sched.h"
@@ -283,6 +285,126 @@ static void test_channel_syscall_roundtrip(void) {
     assert(syscall_dispatch(SYS_close, (uint64_t)h_a, 0, 0, 0, 0, 0) == -EBADF);
 }
 
+static void test_channel_endpoint_clone_transfer_and_revoke_lifetime(void) {
+    vfs_init();
+    socket_subsystem_init();
+
+    process_t *p1 = process_create("cp01_p1", NULL, NULL);
+    process_t *p2 = process_create("cp01_p2", NULL, NULL);
+    process_t *p3 = process_create("cp01_p3", NULL, NULL);
+    assert(p1 != NULL && p2 != NULL && p3 != NULL);
+
+    /* 1. Channel endpoint cloned, queued, revoked, and closed in distinct orders */
+    channel_endpoint_t *x_a = NULL;
+    channel_endpoint_t *x_b = NULL;
+    assert(channel_create_pair(&x_a, &x_b) == 0);
+    assert(channel_endpoint_get_ref_count(x_a) == 1);
+
+    capability_t x_cap = {
+        .type = CAP_TYPE_CHANNEL,
+        .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER,
+        .object = x_a
+    };
+    handle_t h_p1 = handle_allocate(&p1->handles, x_cap);
+    assert(h_p1 >= 0);
+
+    handle_table_t cloned;
+    assert(handle_table_clone(&cloned, &p1->handles) == 0);
+    assert(channel_endpoint_get_ref_count(x_a) == 2);
+    assert(channel_endpoint_is_connected(x_b) == true);
+
+    /* Closing one clone preserves remaining owner and peer connectivity */
+    assert(handle_close(&p1->handles, h_p1) == 0);
+    assert(channel_endpoint_get_ref_count(x_a) == 1);
+    assert(channel_endpoint_is_connected(x_b) == true);
+
+    /* Move cloned handle into p2 and transfer x_a over transport channel (t_a -> t_b) */
+    handle_t h_p2 = handle_allocate(&p2->handles, x_cap);
+    assert(h_p2 >= 0);
+    assert(channel_endpoint_ref(x_a) == 0);
+    assert(channel_endpoint_get_ref_count(x_a) == 2);
+    handle_table_destroy(&cloned);
+    assert(channel_endpoint_get_ref_count(x_a) == 1);
+
+    channel_endpoint_t *t_a = NULL;
+    channel_endpoint_t *t_b = NULL;
+    assert(channel_create_pair(&t_a, &t_b) == 0);
+
+    zefite_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.opcode = 0x55;
+    msg.handle_count = 1;
+    msg.handles[0] = h_p2;
+    assert(channel_send(t_a, &msg, IPC_FLAG_NONE, p2) == 0);
+    assert(channel_endpoint_get_ref_count(x_a) == 2);
+
+    /* Full revocation in p2 drops p2's ref, while queued entry retains x_a */
+    assert(handle_revoke(&p2->handles, h_p2, CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER) == 0);
+    assert(channel_endpoint_get_ref_count(x_a) == 1);
+    assert(channel_endpoint_is_connected(x_b) == true);
+
+    /* Receiving in p3 moves queued ownership into p3; closing p3 disconnects x_b */
+    zefite_msg_t rx;
+    memset(&rx, 0, sizeof(rx));
+    assert(channel_recv(t_b, &rx, 0, p3) == 0);
+    assert(rx.handle_count == 1 && rx.handles[0] >= 0);
+    assert(channel_endpoint_get_ref_count(x_a) == 1);
+    assert(channel_endpoint_is_connected(x_b) == true);
+
+    assert(handle_close(&p3->handles, rx.handles[0]) == 0);
+    assert(channel_endpoint_is_connected(x_b) == false);
+    assert(channel_endpoint_close(x_b) == 0);
+
+    /* 2. Queued capability released when unread receiver endpoint closes */
+    channel_endpoint_t *q_a = NULL;
+    channel_endpoint_t *q_b = NULL;
+    assert(channel_create_pair(&q_a, &q_b) == 0);
+    capability_t q_cap = {
+        .type = CAP_TYPE_CHANNEL,
+        .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER,
+        .object = q_a
+    };
+    handle_t h_q = handle_allocate(&p2->handles, q_cap);
+    assert(h_q >= 0);
+    msg.handles[0] = h_q;
+    assert(channel_send(t_a, &msg, IPC_FLAG_NONE, p2) == 0);
+    assert(channel_endpoint_get_ref_count(q_a) == 2);
+    assert(handle_close(&p2->handles, h_q) == 0);
+    assert(channel_endpoint_get_ref_count(q_a) == 1);
+    assert(channel_endpoint_is_connected(q_b) == true);
+
+    assert(channel_endpoint_close(t_b) == 0);
+    assert(channel_endpoint_is_connected(q_b) == false);
+    assert(channel_endpoint_close(q_b) == 0);
+    assert(channel_endpoint_close(t_a) == 0);
+
+    /* 3. Socket capability clone + final revoke lifetime */
+    zefite_socket_t *sock = NULL;
+    assert(socket_create(AF_INET, SOCK_DGRAM, 0, &sock) == EOK);
+    assert(socket_get_ref_count(sock) == 1);
+
+    capability_t sock_cap = {
+        .type = CAP_TYPE_SOCKET,
+        .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER,
+        .object = sock
+    };
+    handle_t h_s = handle_allocate(&p1->handles, sock_cap);
+    assert(h_s >= 0);
+    handle_table_t sock_clone;
+    assert(handle_table_clone(&sock_clone, &p1->handles) == 0);
+    assert(socket_get_ref_count(sock) == 2);
+    assert(handle_close(&p1->handles, h_s) == 0);
+    assert(sock->active == true);
+    assert(socket_get_ref_count(sock) == 1);
+    assert(handle_revoke(&sock_clone, h_s, CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER) == 0);
+    assert(sock->active == false);
+    handle_table_destroy(&sock_clone);
+
+    process_destroy(p1);
+    process_destroy(p2);
+    process_destroy(p3);
+}
+
 int main(void) {
     printf("[TEST] Running IPC Channel & Message Subsystem Tests (Phase P07)...\n");
 
@@ -295,7 +417,8 @@ int main(void) {
     test_channel_queue_capacity_limit();
     test_channel_capability_transfer();
     test_channel_syscall_roundtrip();
+    test_channel_endpoint_clone_transfer_and_revoke_lifetime();
 
-    printf("[TEST] All 7 IPC Channel test suites PASSED successfully!\n");
+    printf("[TEST] All 8 IPC Channel test suites PASSED successfully!\n");
     return 0;
 }

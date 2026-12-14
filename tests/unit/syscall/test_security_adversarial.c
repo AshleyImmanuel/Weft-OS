@@ -461,6 +461,42 @@ static void test_unprivileged_and_missing_current_isolation(void) {
     printf("PASS\n");
 }
 
+static void test_capability_clone_and_revoke_isolation(void) {
+    printf("[TEST] Capability Lifetime: kernel-child cloning after supervisor churn and failed-send ref balance... ");
+
+    /* Kernel process retains live supervisor channel handles from earlier tests;
+     * cloning into child and destroying child must leave kernel handles intact. */
+    process_t *child1 = process_create("cp01_kchild1", process_get_kernel_process(), NULL);
+    process_t *child2 = process_create("cp01_kchild2", process_get_kernel_process(), NULL);
+    assert(child1 != NULL && child2 != NULL);
+
+    process_set_current(child1);
+    handle_t ends[2] = { INVALID_HANDLE, INVALID_HANDLE };
+    assert(syscall_dispatch(SYS_channel_create, (uint64_t)ends, 0, 0, 0, 0, 0) == 0);
+
+    /* Transferable channel handle in child1 cloned into grandchild */
+    process_t *grandchild = process_create("cp01_grandchild", child1, NULL);
+    assert(grandchild != NULL);
+
+    /* Closing ends[1] in child1 preserves peer because grandchild holds a clone */
+    assert(syscall_dispatch(SYS_close, (uint64_t)ends[1], 0, 0, 0, 0, 0) == 0);
+    zefite_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.opcode = 1;
+    msg.handle_count = 1;
+    msg.handles[0] = ends[0];
+    assert(syscall_dispatch(SYS_channel_send, (uint64_t)ends[0], (uint64_t)&msg, IPC_FLAG_NONBLOCK, 0, 0, 0) == 0);
+
+    /* Destroying grandchild closes the last reference to ends[1]; failed send (-EPIPE) must not leak */
+    process_destroy(grandchild);
+    assert(syscall_dispatch(SYS_channel_send, (uint64_t)ends[0], (uint64_t)&msg, IPC_FLAG_NONBLOCK, 0, 0, 0) == -EPIPE);
+
+    process_set_current(process_get_kernel_process());
+    process_destroy(child1);
+    process_destroy(child2);
+    printf("PASS\n");
+}
+
 int main(void) {
     printf("=== Zefite OS Unit Tests: Phase P11 Security Boundary Adversarial Testing ===\n");
     setup_test_environment();
@@ -473,6 +509,7 @@ int main(void) {
     test_waitpid_failed_status_preserves_reap();
     test_mmap_process_isolation_and_wx_policy();
     test_unprivileged_and_missing_current_isolation();
+    test_capability_clone_and_revoke_isolation();
 
     printf("All Phase P11 Security Boundary Adversarial Tests Passed Successfully!\n");
     return 0;

@@ -43,6 +43,8 @@ typedef struct channel_endpoint channel_endpoint_t;
 
 /* IPC Channel Subsystem Interfaces */
 int channel_create_pair(channel_endpoint_t **out_ep_a, channel_endpoint_t **out_ep_b);
+int channel_endpoint_ref(channel_endpoint_t *ep);
+uint32_t channel_endpoint_get_ref_count(channel_endpoint_t *ep);
 int channel_endpoint_close(channel_endpoint_t *ep);
 
 int channel_send(channel_endpoint_t *ep, const zefite_msg_t *msg, uint32_t flags, process_t *sender_proc);

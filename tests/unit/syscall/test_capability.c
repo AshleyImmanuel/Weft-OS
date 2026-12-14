@@ -8,18 +8,46 @@
 
 #include "zefite/socket.h"
 
+static int g_chan_retains = 0;
+static int g_chan_closes = 0;
+static int g_vfs_retains = 0;
+static int g_vfs_closes = 0;
+static int g_sock_retains = 0;
+static int g_sock_closes = 0;
+
+int channel_endpoint_ref(channel_endpoint_t *ep) {
+    (void)ep;
+    g_chan_retains++;
+    return 0;
+}
+
 int channel_endpoint_close(channel_endpoint_t *ep) {
     (void)ep;
+    g_chan_closes++;
+    return 0;
+}
+
+int vfs_file_ref(vfs_file_t *file) {
+    (void)file;
+    g_vfs_retains++;
     return 0;
 }
 
 int vfs_close(vfs_file_t *file) {
     (void)file;
+    g_vfs_closes++;
+    return 0;
+}
+
+int socket_ref(zefite_socket_t *sock) {
+    (void)sock;
+    g_sock_retains++;
     return 0;
 }
 
 int socket_close(zefite_socket_t *sock) {
     (void)sock;
+    g_sock_closes++;
     return 0;
 }
 
@@ -282,6 +310,65 @@ static void test_null_safety(void) {
     assert(handle_count(NULL) == 0);
 }
 
+static void test_capability_retain_release_and_revoke_lifetime(void) {
+    g_chan_retains = 0; g_chan_closes = 0;
+    g_vfs_retains = 0;  g_vfs_closes = 0;
+    g_sock_retains = 0; g_sock_closes = 0;
+
+    handle_table_t parent;
+    handle_table_init(&parent);
+
+    capability_t ch_cap = {
+        .type = CAP_TYPE_CHANNEL,
+        .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER,
+        .object = (void *)0x5100
+    };
+    capability_t file_cap = {
+        .type = CAP_TYPE_FILE,
+        .rights = CAP_RIGHT_READ | CAP_RIGHT_TRANSFER,
+        .object = (void *)0x6100
+    };
+    capability_t sock_cap = {
+        .type = CAP_TYPE_SOCKET,
+        .rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER,
+        .object = (void *)0x7100
+    };
+
+    handle_t h_ch = handle_allocate(&parent, ch_cap);
+    handle_t h_file = handle_allocate(&parent, file_cap);
+    handle_t h_sock = handle_allocate(&parent, sock_cap);
+    assert(h_ch >= 0 && h_file >= 0 && h_sock >= 0);
+
+    /* Retained lookup increments retain count until explicit capability_release */
+    capability_t held;
+    assert(handle_lookup_retain(&parent, h_ch, CAP_RIGHT_READ, &held) == 0);
+    assert(g_chan_retains == 1 && g_chan_closes == 0);
+    capability_release(&held);
+    assert(g_chan_closes == 1);
+
+    /* Clone retains each transferable object */
+    handle_table_t child;
+    assert(handle_table_clone(&child, &parent) == 0);
+    assert(g_chan_retains == 2);
+    assert(g_vfs_retains == 1);
+    assert(g_sock_retains == 1);
+
+    /* Partial revoke preserves object; final revoke to zero releases it */
+    assert(handle_revoke(&child, h_ch, CAP_RIGHT_WRITE) == 0);
+    assert(g_chan_closes == 1);
+    assert(handle_revoke(&child, h_ch, CAP_RIGHT_READ | CAP_RIGHT_TRANSFER) == 0);
+    assert(g_chan_closes == 2);
+    assert(handle_lookup(&child, h_ch, CAP_RIGHT_NONE, NULL) == -EBADF);
+
+    handle_table_destroy(&child);
+    handle_table_destroy(&parent);
+
+    /* Initial 1 + retains == closes for every capability type */
+    assert(g_chan_closes == 1 + g_chan_retains);
+    assert(g_vfs_closes == 1 + g_vfs_retains);
+    assert(g_sock_closes == 1 + g_sock_retains);
+}
+
 int main(void) {
     printf("[TEST] Running Capability & Handle Security Subsystem Tests...\n");
 
@@ -294,7 +381,8 @@ int main(void) {
     test_table_cloning_and_transfer();
     test_table_exhaustion();
     test_null_safety();
+    test_capability_retain_release_and_revoke_lifetime();
 
-    printf("[TEST] All 9 Capability Subsystem test suites PASSED.\n");
+    printf("[TEST] All 10 Capability Subsystem test suites PASSED.\n");
     return 0;
 }

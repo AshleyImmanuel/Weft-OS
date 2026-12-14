@@ -94,7 +94,17 @@ static int service_launch_locked(service_descriptor_t *desc, bool is_restart) {
 
     process_t *kproc = process_get_kernel_process();
     if (kproc != NULL) {
-        desc->supervisor_channel = handle_allocate(&kproc->handles, sup_cap);
+        if (channel_endpoint_ref(sup_ep) == 0) {
+            handle_t h = handle_allocate(&kproc->handles, sup_cap);
+            if (h < 0) {
+                channel_endpoint_close(sup_ep);
+                desc->supervisor_channel = 100 + desc->id;
+            } else {
+                desc->supervisor_channel = h;
+            }
+        } else {
+            desc->supervisor_channel = 100 + desc->id;
+        }
     } else {
         desc->supervisor_channel = 100 + desc->id;
     }

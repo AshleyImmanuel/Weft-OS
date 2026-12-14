@@ -193,6 +193,7 @@ static int socket_allocate(int domain, int type, int protocol, tcp_socket_t* lis
     sock->vnode = vnode;
 
     sock->active = true;
+    sock->ref_count = 1;
     spinlock_release(&g_socket_lock);
 
     *out_sock = sock;
@@ -541,6 +542,30 @@ int socket_shutdown(zefite_socket_t* sock, int how) {
     return EOK;
 }
 
+int socket_ref(zefite_socket_t* sock) {
+    if (!sock) {
+        return -EINVAL;
+    }
+    spinlock_acquire(&sock->lock);
+    if (!sock->active || sock->ref_count == 0) {
+        spinlock_release(&sock->lock);
+        return -EBADF;
+    }
+    sock->ref_count++;
+    spinlock_release(&sock->lock);
+    return EOK;
+}
+
+uint32_t socket_get_ref_count(zefite_socket_t* sock) {
+    if (!sock) {
+        return 0;
+    }
+    spinlock_acquire(&sock->lock);
+    uint32_t count = sock->active ? sock->ref_count : 0;
+    spinlock_release(&sock->lock);
+    return count;
+}
+
 /* Close Socket Descriptor and Free Allocated Resources */
 int socket_close(zefite_socket_t* sock) {
     if (!sock) {
@@ -554,6 +579,13 @@ int socket_close(zefite_socket_t* sock) {
         spinlock_release(&sock->lock);
         return -EBADF;
     }
+    if (sock->ref_count > 1) {
+        sock->ref_count--;
+        spinlock_release(&g_socket_lock);
+        spinlock_release(&sock->lock);
+        return EOK;
+    }
+    sock->ref_count = 0;
     sock->active = false;
     tcp_socket_t* tcp = sock->type == SOCK_STREAM ? sock->proto.tcp : NULL;
     udp_socket_t* udp = sock->type == SOCK_DGRAM ? sock->proto.udp : NULL;

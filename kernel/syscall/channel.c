@@ -42,6 +42,7 @@ struct channel {
 struct channel_endpoint {
     channel_t *channel;
     bool is_endpoint_a;
+    uint32_t ref_count;
 };
 
 static void queue_init(channel_queue_t *q) {
@@ -84,13 +85,63 @@ int channel_create_pair(channel_endpoint_t **out_ep_a, channel_endpoint_t **out_
 
     ep_a->channel = chan;
     ep_a->is_endpoint_a = true;
+    ep_a->ref_count = 1;
 
     ep_b->channel = chan;
     ep_b->is_endpoint_a = false;
+    ep_b->ref_count = 1;
 
     *out_ep_a = ep_a;
     *out_ep_b = ep_b;
     return 0;
+}
+
+int channel_endpoint_ref(channel_endpoint_t *ep) {
+    if (ep == NULL || ep->channel == NULL) {
+        return -EINVAL;
+    }
+
+    channel_t *chan = ep->channel;
+    uint64_t flags = spinlock_irqsave(&chan->lock);
+    if (ep->ref_count == 0) {
+        spinlock_irqrestore(&chan->lock, flags);
+        return -EBADF;
+    }
+    ep->ref_count++;
+    spinlock_irqrestore(&chan->lock, flags);
+    return 0;
+}
+
+uint32_t channel_endpoint_get_ref_count(channel_endpoint_t *ep) {
+    if (ep == NULL || ep->channel == NULL) {
+        return 0;
+    }
+
+    channel_t *chan = ep->channel;
+    uint64_t flags = spinlock_irqsave(&chan->lock);
+    uint32_t count = ep->ref_count;
+    spinlock_irqrestore(&chan->lock, flags);
+    return count;
+}
+
+static size_t drain_queue_caps_locked(channel_queue_t *q, capability_t *out_caps, size_t max_caps) {
+    size_t n = 0;
+    while (q->count > 0) {
+        channel_msg_entry_t *entry = &q->entries[q->head];
+        for (uint32_t i = 0; i < entry->msg.handle_count && i < IPC_MAX_ATTACHED_HANDLES; i++) {
+            if (entry->attached_caps[i].type != CAP_TYPE_NONE && n < max_caps) {
+                out_caps[n++] = entry->attached_caps[i];
+            }
+            entry->attached_caps[i].type = CAP_TYPE_NONE;
+            entry->attached_caps[i].rights = CAP_RIGHT_NONE;
+            entry->attached_caps[i].object = NULL;
+        }
+        q->head = (q->head + 1) % IPC_CHANNEL_QUEUE_CAPACITY;
+        q->count--;
+    }
+    q->head = 0;
+    q->tail = 0;
+    return n;
 }
 
 int channel_endpoint_close(channel_endpoint_t *ep) {
@@ -106,18 +157,24 @@ int channel_endpoint_close(channel_endpoint_t *ep) {
 
     uint64_t flags = spinlock_irqsave(&chan->lock);
 
+    if (ep->ref_count > 1) {
+        ep->ref_count--;
+        spinlock_irqrestore(&chan->lock, flags);
+        return 0;
+    }
+    ep->ref_count = 0;
+
+    capability_t dropped_caps[IPC_CHANNEL_QUEUE_CAPACITY * IPC_MAX_ATTACHED_HANDLES];
+    size_t dropped_count = 0;
+
     if (ep->is_endpoint_a) {
         chan->ep_a_open = false;
-        /* Clear messages that were waiting for A */
-        chan->queue_to_a.count = 0;
-        chan->queue_to_a.head = 0;
-        chan->queue_to_a.tail = 0;
+        dropped_count = drain_queue_caps_locked(&chan->queue_to_a, dropped_caps,
+                                                IPC_CHANNEL_QUEUE_CAPACITY * IPC_MAX_ATTACHED_HANDLES);
     } else {
         chan->ep_b_open = false;
-        /* Clear messages that were waiting for B */
-        chan->queue_to_b.count = 0;
-        chan->queue_to_b.head = 0;
-        chan->queue_to_b.tail = 0;
+        dropped_count = drain_queue_caps_locked(&chan->queue_to_b, dropped_caps,
+                                                IPC_CHANNEL_QUEUE_CAPACITY * IPC_MAX_ATTACHED_HANDLES);
     }
 
     chan->ref_count--;
@@ -130,6 +187,11 @@ int channel_endpoint_close(channel_endpoint_t *ep) {
     }
 
     kfree(ep);
+
+    for (size_t i = 0; i < dropped_count; i++) {
+        capability_release(&dropped_caps[i]);
+    }
+
     return 0;
 }
 
@@ -150,17 +212,22 @@ int channel_send(channel_endpoint_t *ep, const zefite_msg_t *msg, uint32_t flags
         return -EBADF;
     }
 
-    /* Validate and resolve attached capabilities before queueing */
+    /* Validate and retain attached capabilities before queueing */
     capability_t resolved_caps[IPC_MAX_ATTACHED_HANDLES];
     kmemset(resolved_caps, 0, sizeof(resolved_caps));
+    uint32_t retained_count = 0;
 
     if (msg->handle_count > 0 && sender_proc != NULL) {
         for (uint32_t i = 0; i < msg->handle_count; i++) {
             handle_t h = msg->handles[i];
-            int rc = handle_lookup(&sender_proc->handles, h, CAP_RIGHT_TRANSFER, &resolved_caps[i]);
+            int rc = handle_lookup_retain(&sender_proc->handles, h, CAP_RIGHT_TRANSFER, &resolved_caps[i]);
             if (rc != 0) {
+                for (uint32_t j = 0; j < retained_count; j++) {
+                    capability_release(&resolved_caps[j]);
+                }
                 return rc; /* Fails closed with -EBADF or -EPERM */
             }
+            retained_count++;
         }
     }
 
@@ -170,6 +237,9 @@ int channel_send(channel_endpoint_t *ep, const zefite_msg_t *msg, uint32_t flags
     bool peer_open = ep->is_endpoint_a ? chan->ep_b_open : chan->ep_a_open;
     if (!peer_open) {
         spinlock_irqrestore(&chan->lock, sflags);
+        for (uint32_t j = 0; j < retained_count; j++) {
+            capability_release(&resolved_caps[j]);
+        }
         return -EPIPE;
     }
 
@@ -177,6 +247,9 @@ int channel_send(channel_endpoint_t *ep, const zefite_msg_t *msg, uint32_t flags
 
     if (dest_q->count >= IPC_CHANNEL_QUEUE_CAPACITY) {
         spinlock_irqrestore(&chan->lock, sflags);
+        for (uint32_t j = 0; j < retained_count; j++) {
+            capability_release(&resolved_caps[j]);
+        }
         return -EAGAIN; /* Queue saturated */
     }
 
@@ -217,21 +290,31 @@ int channel_recv(channel_endpoint_t *ep, zefite_msg_t *msg_out, uint64_t timeout
         uint64_t sflags = spinlock_irqsave(&chan->lock);
 
         if (my_q->count > 0) {
-            channel_msg_entry_t *entry = &my_q->entries[my_q->head];
-            kmemcpy(msg_out, &entry->msg, sizeof(zefite_msg_t));
-
-            /* Transfer attached capabilities into receiver process's handle table */
-            if (entry->msg.handle_count > 0 && receiver_proc != NULL) {
-                for (uint32_t i = 0; i < entry->msg.handle_count; i++) {
-                    handle_t new_h = handle_allocate(&receiver_proc->handles, entry->attached_caps[i]);
-                    msg_out->handles[i] = new_h;
-                }
-            }
-
+            channel_msg_entry_t popped = my_q->entries[my_q->head];
+            kmemset(&my_q->entries[my_q->head], 0, sizeof(channel_msg_entry_t));
             my_q->head = (my_q->head + 1) % IPC_CHANNEL_QUEUE_CAPACITY;
             my_q->count--;
 
             spinlock_irqrestore(&chan->lock, sflags);
+
+            kmemcpy(msg_out, &popped.msg, sizeof(zefite_msg_t));
+
+            /* Transfer queued capability references into receiver process's handle table */
+            if (popped.msg.handle_count > 0) {
+                for (uint32_t i = 0; i < popped.msg.handle_count; i++) {
+                    if (receiver_proc != NULL) {
+                        handle_t new_h = handle_allocate(&receiver_proc->handles, popped.attached_caps[i]);
+                        if (new_h < 0) {
+                            capability_release(&popped.attached_caps[i]);
+                        }
+                        msg_out->handles[i] = new_h;
+                    } else {
+                        capability_release(&popped.attached_caps[i]);
+                        msg_out->handles[i] = INVALID_HANDLE;
+                    }
+                }
+            }
+
             return 0;
         }
 

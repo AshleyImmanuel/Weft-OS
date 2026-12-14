@@ -565,6 +565,32 @@ int vfs_open(const char* path, uint32_t flags, uint16_t mode, vfs_file_t** out_f
     return EOK;
 }
 
+int vfs_file_ref(vfs_file_t* file) {
+    if (!file) {
+        return -EINVAL;
+    }
+
+    spinlock_acquire(&g_vfs_lock);
+    if (!file->is_open || file->refcount == 0) {
+        spinlock_release(&g_vfs_lock);
+        return -EBADF;
+    }
+    file->refcount++;
+    spinlock_release(&g_vfs_lock);
+    return EOK;
+}
+
+uint32_t vfs_file_get_ref_count(const vfs_file_t* file) {
+    if (!file) {
+        return 0;
+    }
+
+    spinlock_acquire(&g_vfs_lock);
+    uint32_t count = file->is_open ? file->refcount : 0;
+    spinlock_release(&g_vfs_lock);
+    return count;
+}
+
 int vfs_close(vfs_file_t* file) {
     if (!file) {
         return -EINVAL;

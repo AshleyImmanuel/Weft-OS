@@ -279,14 +279,13 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## CP01 · Confirmed defect · Critical
 
-- Owner items: 181-187,190-193,203. Status: OPEN.
+- Owner items: 181-187,190-193,203. Status: RESOLVED on the development branch.
 - Source: kernel/syscall/capability.c:47,60,115,139,170,198; kernel/syscall/channel.c:96,126,160,189.
 - Functions or target: handle_table_clone, handle_lookup, handle_close, handle_revoke, channel_endpoint_close, channel_send.
-- Execution path, root cause and observed behavior: Handle cloning and queued transfer copy object pointers. Closing a channel handle destroys its endpoint. Lookup does not retain the object and stripping the last rights clears the entry without the close path.
-- Expected behavior and consequence: Each live handle, queued capability and in-flight use needs a lifetime reference. Closing one copy must preserve remaining owners.
-- Proposed action: Specify retain/release for each capability type, including queued and transient owners. Final revocation must release its reference.
+- Execution path, root cause and observed behavior: `handle_table_clone` and `channel_send` previously copied `capability_t` object pointers without retaining references; `channel_endpoint_close` immediately closed and freed the endpoint on first handle close; `handle_lookup` returned raw pointers without retaining across in-flight syscalls; `handle_revoke` cleared an entry when rights reached zero without invoking object release; and closing a channel endpoint discarded queued attached capabilities without releasing them.
+- Fix: Added per-object retain/release (`channel_endpoint_ref` / `channel_endpoint_get_ref_count` and ref-counted `channel_endpoint_close` in [ipc.h](../kernel/include/zefite/syscall/ipc.h) / [channel.c](../kernel/syscall/channel.c), `vfs_file_ref` / `vfs_file_get_ref_count` in [vfs.h](../kernel/include/zefite/fs/vfs.h) / [vfs.c](../kernel/fs/vfs.c), and `socket_ref` / `socket_get_ref_count` + ref-counted `socket_close` in [socket.h](../kernel/include/zefite/net/socket.h) / [socket.c](../kernel/net/socket.c)). Added `capability_retain`, `capability_release`, and `handle_lookup_retain` in [capability.h](../kernel/include/zefite/syscall/capability.h) / [capability.c](../kernel/syscall/capability.c); updated `handle_table_clone` to retain cloned capabilities (with rollback on error) and `handle_revoke` to release the reference when stripping all remaining rights. Updated `channel_send` / `channel_recv` / `channel_endpoint_close` to retain queued handles, release on failed sends/queue drain, and unlock before `handle_allocate`. Migrated transient handle consumers in [syscall.c](../kernel/syscall/syscall.c) to `handle_lookup_retain` + `capability_release`, and retained duplicated endpoint handles in [service.c](../kernel/sched/service.c) and [app_launch.c](../kernel/video/app_launch.c).
 - Regression check: Exercise clone, transfer, close and revoke in different orders on the same object and verify final resource counts.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `unit_tests_capability` (`test_capability_retain_release_and_revoke_lifetime`), `unit_tests_ipc_channel` (`test_channel_endpoint_clone_transfer_and_revoke_lifetime`), `unit_tests_security_adversarial` (`test_capability_clone_and_revoke_isolation`), `138/138` CTest targets, freestanding C17 `-Wall -Wextra -Werror`, clean production build, and headless/VGA QEMU live-USB boots passed. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_CP01.md)
 
 ## CP02 · Confirmed defect · High
 

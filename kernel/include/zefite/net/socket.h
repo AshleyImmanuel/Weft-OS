@@ -124,6 +124,7 @@ typedef struct zefite_socket {
     int                  type;          /* Socket type (SOCK_STREAM, SOCK_DGRAM, SOCK_RAW) */
     int                  protocol;      /* Transport protocol */
     bool                 active;        /* Allocation slot active flag */
+    uint32_t             ref_count;     /* Active capability/descriptor references */
     bool                 stream_sending; /* Pins descriptor storage across TCP dispatch. */
     bool                 nonblocking;   /* Non-blocking mode flag */
     int                  error;         /* Last recorded SO_ERROR */
@@ -175,6 +176,8 @@ int socket_recvfrom(zefite_socket_t* sock, void* buf, size_t len, int flags,
                     struct sockaddr* src_addr, socklen_t* addrlen, size_t* bytes_received);
 
 int socket_shutdown(zefite_socket_t* sock, int how);
+int socket_ref(zefite_socket_t* sock);
+uint32_t socket_get_ref_count(zefite_socket_t* sock);
 int socket_close(zefite_socket_t* sock);
 int socket_poll(zefite_socket_t* sock, int16_t events, int16_t* revents);
 

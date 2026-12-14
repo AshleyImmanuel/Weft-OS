@@ -314,10 +314,13 @@ static int64_t sys_write_handler(uint64_t a0, uint64_t a1, uint64_t a2,
 
     process_t *proc = process_get_current();
     capability_t cap;
+    kmemset(&cap, 0, sizeof(cap));
+    bool retained = false;
     int rc;
 
     if (proc != NULL) {
-        rc = handle_lookup(&proc->handles, h, CAP_RIGHT_WRITE, &cap);
+        rc = handle_lookup_retain(&proc->handles, h, CAP_RIGHT_WRITE, &cap);
+        retained = (rc == 0);
     } else {
         if (h == CAP_STDOUT_HANDLE || h == CAP_STDERR_HANDLE) {
             cap.type = CAP_TYPE_CONSOLE;
@@ -332,9 +335,11 @@ static int64_t sys_write_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         return (int64_t)rc;
     }
 
+    int64_t ret = -EINVAL;
     int val = validate_user_ptr((const void *)uptr, count, UACCESS_READ);
     if (val != 0) {
-        return (int64_t)val;
+        ret = (int64_t)val;
+        goto out;
     }
 
     if (cap.type == CAP_TYPE_CONSOLE) {
@@ -346,12 +351,13 @@ static int64_t sys_write_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                 to_copy = sizeof(buf);
             }
             if (copy_from_user(buf, (const void *)(uptr + total_written), to_copy) != 0) {
-                return (total_written > 0) ? (int64_t)total_written : -EFAULT;
+                ret = (total_written > 0) ? (int64_t)total_written : -EFAULT;
+                goto out;
             }
             serial_write(buf, to_copy);
             total_written += to_copy;
         }
-        return (int64_t)total_written;
+        ret = (int64_t)total_written;
     } else if (cap.type == CAP_TYPE_FILE) {
         vfs_file_t *file = (vfs_file_t *)cap.object;
         char buf[SYS_WRITE_CHUNK_SIZE];
@@ -362,19 +368,21 @@ static int64_t sys_write_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                 to_copy = sizeof(buf);
             }
             if (copy_from_user(buf, (const void *)(uptr + total_written), to_copy) != 0) {
-                return (total_written > 0) ? (int64_t)total_written : -EFAULT;
+                ret = (total_written > 0) ? (int64_t)total_written : -EFAULT;
+                goto out;
             }
             size_t written_now = 0;
             int w_rc = vfs_write(file, buf, to_copy, &written_now);
             if (w_rc != 0) {
-                return (total_written > 0) ? (int64_t)total_written : (int64_t)w_rc;
+                ret = (total_written > 0) ? (int64_t)total_written : (int64_t)w_rc;
+                goto out;
             }
             if (written_now == 0) {
                 break;
             }
             total_written += written_now;
         }
-        return (int64_t)total_written;
+        ret = (int64_t)total_written;
     } else if (cap.type == CAP_TYPE_SOCKET) {
         zefite_socket_t *sock = (zefite_socket_t *)cap.object;
         char buf[SYS_WRITE_CHUNK_SIZE];
@@ -385,22 +393,28 @@ static int64_t sys_write_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                 to_copy = sizeof(buf);
             }
             if (copy_from_user(buf, (const void *)(uptr + total_written), to_copy) != 0) {
-                return (total_written > 0) ? (int64_t)total_written : -EFAULT;
+                ret = (total_written > 0) ? (int64_t)total_written : -EFAULT;
+                goto out;
             }
             size_t written_now = 0;
             int w_rc = socket_send(sock, buf, to_copy, 0, &written_now);
             if (w_rc != 0) {
-                return (total_written > 0) ? (int64_t)total_written : (int64_t)w_rc;
+                ret = (total_written > 0) ? (int64_t)total_written : (int64_t)w_rc;
+                goto out;
             }
             if (written_now == 0) {
                 break;
             }
             total_written += written_now;
         }
-        return (int64_t)total_written;
+        ret = (int64_t)total_written;
     }
 
-    return -EINVAL;
+out:
+    if (retained) {
+        capability_release(&cap);
+    }
+    return ret;
 }
 
 static int64_t sys_read_handler(uint64_t a0, uint64_t a1, uint64_t a2,
@@ -416,10 +430,13 @@ static int64_t sys_read_handler(uint64_t a0, uint64_t a1, uint64_t a2,
 
     process_t *proc = process_get_current();
     capability_t cap;
+    kmemset(&cap, 0, sizeof(cap));
+    bool retained = false;
     int rc;
 
     if (proc != NULL) {
-        rc = handle_lookup(&proc->handles, h, CAP_RIGHT_READ, &cap);
+        rc = handle_lookup_retain(&proc->handles, h, CAP_RIGHT_READ, &cap);
+        retained = (rc == 0);
     } else {
         if (h == CAP_STDIN_HANDLE) {
             cap.type = CAP_TYPE_CONSOLE;
@@ -434,14 +451,16 @@ static int64_t sys_read_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         return (int64_t)rc;
     }
 
+    int64_t ret = -EINVAL;
     int val = validate_user_ptr((void *)uptr, count, UACCESS_WRITE);
     if (val != 0) {
-        return (int64_t)val;
+        ret = (int64_t)val;
+        goto out;
     }
 
     if (cap.type == CAP_TYPE_CONSOLE) {
         /* Non-blocking console EOF until interactive input driver is attached */
-        return 0;
+        ret = 0;
     } else if (cap.type == CAP_TYPE_FILE) {
         vfs_file_t *file = (vfs_file_t *)cap.object;
         char buf[SYS_WRITE_CHUNK_SIZE];
@@ -454,17 +473,19 @@ static int64_t sys_read_handler(uint64_t a0, uint64_t a1, uint64_t a2,
             size_t read_now = 0;
             int r_rc = vfs_read(file, buf, to_read, &read_now);
             if (r_rc != 0) {
-                return (total_read > 0) ? (int64_t)total_read : (int64_t)r_rc;
+                ret = (total_read > 0) ? (int64_t)total_read : (int64_t)r_rc;
+                goto out;
             }
             if (read_now == 0) {
                 break;
             }
             if (copy_to_user((void *)(uptr + total_read), buf, read_now) != 0) {
-                return (total_read > 0) ? (int64_t)total_read : -EFAULT;
+                ret = (total_read > 0) ? (int64_t)total_read : -EFAULT;
+                goto out;
             }
             total_read += read_now;
         }
-        return (int64_t)total_read;
+        ret = (int64_t)total_read;
     } else if (cap.type == CAP_TYPE_SOCKET) {
         zefite_socket_t *sock = (zefite_socket_t *)cap.object;
         char buf[SYS_WRITE_CHUNK_SIZE];
@@ -477,20 +498,26 @@ static int64_t sys_read_handler(uint64_t a0, uint64_t a1, uint64_t a2,
             size_t read_now = 0;
             int r_rc = socket_recv(sock, buf, to_read, 0, &read_now);
             if (r_rc != 0) {
-                return (total_read > 0) ? (int64_t)total_read : (int64_t)r_rc;
+                ret = (total_read > 0) ? (int64_t)total_read : (int64_t)r_rc;
+                goto out;
             }
             if (read_now == 0) {
                 break;
             }
             if (copy_to_user((void *)(uptr + total_read), buf, read_now) != 0) {
-                return (total_read > 0) ? (int64_t)total_read : -EFAULT;
+                ret = (total_read > 0) ? (int64_t)total_read : -EFAULT;
+                goto out;
             }
             total_read += read_now;
         }
-        return (int64_t)total_read;
+        ret = (int64_t)total_read;
     }
 
-    return -EINVAL;
+out:
+    if (retained) {
+        capability_release(&cap);
+    }
+    return ret;
 }
 
 static int64_t sys_open_handler(uint64_t a0, uint64_t a1, uint64_t a2,
@@ -713,21 +740,25 @@ static int64_t sys_channel_send_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     }
 
     capability_t cap;
-    int rc = handle_lookup(&proc->handles, ch, CAP_RIGHT_WRITE, &cap);
+    int rc = handle_lookup_retain(&proc->handles, ch, CAP_RIGHT_WRITE, &cap);
     if (rc != 0) {
         return (int64_t)rc;
     }
 
     if (cap.type != CAP_TYPE_CHANNEL || cap.object == NULL) {
+        capability_release(&cap);
         return -EINVAL;
     }
 
     zefite_msg_t kmsg;
     if (copy_from_user(&kmsg, (const void *)uptr, sizeof(zefite_msg_t)) != 0) {
+        capability_release(&cap);
         return -EFAULT;
     }
 
-    return (int64_t)channel_send((channel_endpoint_t *)cap.object, &kmsg, flags, proc);
+    int64_t send_rc = (int64_t)channel_send((channel_endpoint_t *)cap.object, &kmsg, flags, proc);
+    capability_release(&cap);
+    return send_rc;
 }
 
 static int64_t sys_channel_recv_handler(uint64_t a0, uint64_t a1, uint64_t a2,
@@ -748,12 +779,13 @@ static int64_t sys_channel_recv_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     }
 
     capability_t cap;
-    int rc = handle_lookup(&proc->handles, ch, CAP_RIGHT_READ, &cap);
+    int rc = handle_lookup_retain(&proc->handles, ch, CAP_RIGHT_READ, &cap);
     if (rc != 0) {
         return (int64_t)rc;
     }
 
     if (cap.type != CAP_TYPE_CHANNEL || cap.object == NULL) {
+        capability_release(&cap);
         return -EINVAL;
     }
 
@@ -761,6 +793,7 @@ static int64_t sys_channel_recv_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     kmemset(&kmsg, 0, sizeof(kmsg));
 
     rc = channel_recv((channel_endpoint_t *)cap.object, &kmsg, timeout_ms, proc);
+    capability_release(&cap);
     if (rc != 0) {
         return (int64_t)rc;
     }
@@ -1018,13 +1051,17 @@ static int64_t sys_sendto_handler(uint64_t a0, uint64_t a1, uint64_t a2,
 
     process_t *proc = process_get_current();
     capability_t cap;
+    kmemset(&cap, 0, sizeof(cap));
+    bool retained = false;
     zefite_socket_t *sock = NULL;
     if (proc != NULL) {
-        int rc = handle_lookup(&proc->handles, h, CAP_RIGHT_WRITE, &cap);
+        int rc = handle_lookup_retain(&proc->handles, h, CAP_RIGHT_WRITE, &cap);
         if (rc != 0) {
             return (int64_t)rc;
         }
+        retained = true;
         if (cap.type != CAP_TYPE_SOCKET || cap.object == NULL) {
+            capability_release(&cap);
             return -ENOTSOCK;
         }
         sock = (zefite_socket_t *)cap.object;
@@ -1033,18 +1070,22 @@ static int64_t sys_sendto_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         if (!sock) return -ENOTSOCK;
     }
 
+    int64_t ret = 0;
     struct sockaddr_in kdest;
     const struct sockaddr *dest_ptr = NULL;
     if (udest_addr != 0) {
         if (addrlen < sizeof(struct sockaddr_in)) {
-            return -EINVAL;
+            ret = -EINVAL;
+            goto out_sendto;
         }
         int val = validate_user_ptr((const void *)udest_addr, addrlen, UACCESS_READ);
         if (val != 0) {
-            return (int64_t)val;
+            ret = (int64_t)val;
+            goto out_sendto;
         }
         if (copy_from_user(&kdest, (const void *)udest_addr, sizeof(kdest)) != 0) {
-            return -EFAULT;
+            ret = -EFAULT;
+            goto out_sendto;
         }
         dest_ptr = (const struct sockaddr *)&kdest;
     }
@@ -1057,19 +1098,27 @@ static int64_t sys_sendto_handler(uint64_t a0, uint64_t a1, uint64_t a2,
             to_send = sizeof(kbuf);
         }
         if (to_send > 0 && copy_from_user(kbuf, (const void *)(ubuf + total_sent), to_send) != 0) {
-            return (total_sent > 0) ? (int64_t)total_sent : -EFAULT;
+            ret = (total_sent > 0) ? (int64_t)total_sent : -EFAULT;
+            goto out_sendto;
         }
         size_t sent_now = 0;
         int rc = socket_sendto(sock, kbuf, to_send, flags, dest_ptr, addrlen, &sent_now);
         if (rc != 0) {
-            return (total_sent > 0) ? (int64_t)total_sent : (int64_t)rc;
+            ret = (total_sent > 0) ? (int64_t)total_sent : (int64_t)rc;
+            goto out_sendto;
         }
         total_sent += sent_now;
         if (len == 0 || sent_now == 0) {
             break;
         }
     }
-    return (int64_t)total_sent;
+    ret = (int64_t)total_sent;
+
+out_sendto:
+    if (retained) {
+        capability_release(&cap);
+    }
+    return ret;
 }
 
 static int64_t sys_recvfrom_handler(uint64_t a0, uint64_t a1, uint64_t a2,
@@ -1090,13 +1139,17 @@ static int64_t sys_recvfrom_handler(uint64_t a0, uint64_t a1, uint64_t a2,
 
     process_t *proc = process_get_current();
     capability_t cap;
+    kmemset(&cap, 0, sizeof(cap));
+    bool retained = false;
     zefite_socket_t *sock = NULL;
     if (proc != NULL) {
-        int rc = handle_lookup(&proc->handles, h, CAP_RIGHT_READ, &cap);
+        int rc = handle_lookup_retain(&proc->handles, h, CAP_RIGHT_READ, &cap);
         if (rc != 0) {
             return (int64_t)rc;
         }
+        retained = true;
         if (cap.type != CAP_TYPE_SOCKET || cap.object == NULL) {
+            capability_release(&cap);
             return -ENOTSOCK;
         }
         sock = (zefite_socket_t *)cap.object;
@@ -1105,21 +1158,25 @@ static int64_t sys_recvfrom_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         if (!sock) return -ENOTSOCK;
     }
 
+    int64_t ret = 0;
     socklen_t kaddrlen = sizeof(struct sockaddr_in);
     if (uaddrlen != 0) {
         int val = validate_user_ptr((void *)uaddrlen, sizeof(socklen_t), UACCESS_READ | UACCESS_WRITE);
         if (val != 0) {
-            return (int64_t)val;
+            ret = (int64_t)val;
+            goto out_recvfrom;
         }
         if (copy_from_user(&kaddrlen, (const void *)uaddrlen, sizeof(socklen_t)) != 0) {
-            return -EFAULT;
+            ret = -EFAULT;
+            goto out_recvfrom;
         }
     }
 
     if (usrc_addr != 0) {
         int val = validate_user_ptr((void *)usrc_addr, kaddrlen, UACCESS_WRITE);
         if (val != 0) {
-            return (int64_t)val;
+            ret = (int64_t)val;
+            goto out_recvfrom;
         }
     }
 
@@ -1131,21 +1188,31 @@ static int64_t sys_recvfrom_handler(uint64_t a0, uint64_t a1, uint64_t a2,
 
     int rc = socket_recvfrom(sock, kbuf, to_recv, flags, (struct sockaddr *)&ksrc, &kaddrlen, &recvd);
     if (rc != 0) {
-        return (int64_t)rc;
+        ret = (int64_t)rc;
+        goto out_recvfrom;
     }
 
     if (recvd > 0 && copy_to_user((void *)ubuf, kbuf, recvd) != 0) {
-        return -EFAULT;
+        ret = -EFAULT;
+        goto out_recvfrom;
     }
 
     if (usrc_addr != 0 && copy_to_user((void *)usrc_addr, &ksrc, sizeof(ksrc)) != 0) {
-        return -EFAULT;
+        ret = -EFAULT;
+        goto out_recvfrom;
     }
     if (uaddrlen != 0 && copy_to_user((void *)uaddrlen, &kaddrlen, sizeof(kaddrlen)) != 0) {
-        return -EFAULT;
+        ret = -EFAULT;
+        goto out_recvfrom;
     }
 
-    return (int64_t)recvd;
+    ret = (int64_t)recvd;
+
+out_recvfrom:
+    if (retained) {
+        capability_release(&cap);
+    }
+    return ret;
 }
 
 static int64_t sys_send_handler(uint64_t a0, uint64_t a1, uint64_t a2,

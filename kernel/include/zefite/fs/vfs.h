@@ -134,6 +134,8 @@ int vfs_sync(const char* mount_point);
 
 /* High-Level File System Operations */
 int vfs_open(const char* path, uint32_t flags, uint16_t mode, vfs_file_t** out_file);
+int vfs_file_ref(vfs_file_t* file);
+uint32_t vfs_file_get_ref_count(const vfs_file_t* file);
 int vfs_close(vfs_file_t* file);
 int vfs_read(vfs_file_t* file, void* buf, size_t count, size_t* bytes_read);
 int vfs_write(vfs_file_t* file, const void* buf, size_t count, size_t* bytes_written);

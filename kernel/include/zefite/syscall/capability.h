@@ -73,9 +73,12 @@ void handle_table_destroy(handle_table_t *table);
 int handle_table_clone(handle_table_t *dst, const handle_table_t *src);
 
 /* Capability and Handle Operations */
+int capability_retain(const capability_t *cap);
+void capability_release(const capability_t *cap);
 handle_t handle_allocate(handle_table_t *table, capability_t cap);
 handle_t handle_allocate_exact(handle_table_t *table, handle_t exact_h, capability_t cap);
 int handle_lookup(handle_table_t *table, handle_t h, uint32_t required_rights, capability_t *out_cap);
+int handle_lookup_retain(handle_table_t *table, handle_t h, uint32_t required_rights, capability_t *out_cap);
 int handle_close(handle_table_t *table, handle_t h);
 int handle_revoke(handle_table_t *table, handle_t h, uint32_t rights_to_strip);
 size_t handle_count(handle_table_t *table);

@@ -156,7 +156,11 @@ int app_launcher_spawn(app_launcher_t *launcher, const char *app_id, uint32_t *o
         cap.type = CAP_TYPE_CHANNEL;
         cap.rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER | CAP_RIGHT_INSPECT;
         cap.object = cli_ep;
-        handle_allocate(&proc->handles, cap);
+        if (channel_endpoint_ref(cli_ep) == 0) {
+            if (handle_allocate(&proc->handles, cap) < 0) {
+                channel_endpoint_close(cli_ep);
+            }
+        }
     } else {
         /* Synthetic PID assignment for freestanding / in-kernel execution */
         slot->proc = NULL;
