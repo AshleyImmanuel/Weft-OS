@@ -6,6 +6,13 @@
 
 #define PMM_FRAME_INVALID 0ULL
 
+/* Release status codes. Reservations (allocator bitmap, page 0) are permanent
+   and must never re-enter the free pool. */
+#define PMM_FREE_OK            0
+#define PMM_FREE_ERR_RANGE     -1
+#define PMM_FREE_ERR_RESERVED  -2
+#define PMM_FREE_ERR_STATE     -3
+
 void pmm_init(uint8_t *bitmap, uint64_t total_frames);
 void pmm_set_base_address(uint64_t base);
 uint64_t pmm_get_base_address(void);
@@ -13,14 +20,22 @@ int  pmm_init_from_mmap(void);
 
 uint64_t pmm_alloc_frame(void);
 uint64_t pmm_alloc_frames(size_t count);
+/* First-fit allocation restricted to addresses strictly below max_phys.
+   Used while only the bootstrap identity window is accessible. */
+uint64_t pmm_alloc_frame_below(uint64_t max_phys);
 
-void pmm_free_frame(uint64_t phys_addr);
-void pmm_free_frames(uint64_t phys_addr, size_t count);
+int pmm_free_frame(uint64_t phys_addr);
+int pmm_free_frames(uint64_t phys_addr, size_t count);
 
 uint64_t pmm_get_free_frames(void);
 uint64_t pmm_get_used_frames(void);
 uint64_t pmm_get_total_frames(void);
 
 bool pmm_is_frame_used(uint64_t phys_addr);
+
+/* Backing storage of the allocator bitmap, for callers that must keep the
+   range mapped and reserved across paging transitions. */
+uint64_t pmm_get_bitmap_base(void);
+uint64_t pmm_get_bitmap_bytes(void);
 
 #endif /* ZEFITE_MM_PMM_H */

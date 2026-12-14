@@ -11,6 +11,17 @@ static uint64_t last_search_idx = 1;
 static uint64_t pmm_base_address = 0;
 static spinlock_t pmm_lock = SPINLOCK_INIT;
 
+/* Frames owned by the allocator itself or permanently unavailable. They stay
+   marked used in the allocation bitmap and are additionally listed here so a
+   release attempt is rejected instead of silently returning them to the pool. */
+#define PMM_MAX_RESERVATIONS 8
+typedef struct pmm_reservation {
+    uint64_t start_frame;
+    uint64_t frame_count;
+} pmm_reservation_t;
+static pmm_reservation_t pmm_reservations[PMM_MAX_RESERVATIONS];
+static uint32_t pmm_reservation_count = 0;
+
 void pmm_set_base_address(uint64_t base) {
     uint64_t flags = spinlock_irqsave(&pmm_lock);
     pmm_base_address = base;
@@ -22,6 +33,26 @@ uint64_t pmm_get_base_address(void) {
     uint64_t base = pmm_base_address;
     spinlock_irqrestore(&pmm_lock, flags);
     return base;
+}
+
+static int reserve_frame_range_unlocked(uint64_t start_frame, uint64_t frame_count) {
+    if (pmm_reservation_count >= PMM_MAX_RESERVATIONS) {
+        return -1;
+    }
+    pmm_reservations[pmm_reservation_count].start_frame = start_frame;
+    pmm_reservations[pmm_reservation_count].frame_count = frame_count;
+    pmm_reservation_count++;
+    return 0;
+}
+
+static bool is_frame_reserved_unlocked(uint64_t frame_idx) {
+    for (uint32_t i = 0; i < pmm_reservation_count; i++) {
+        if (frame_idx >= pmm_reservations[i].start_frame &&
+            frame_idx < pmm_reservations[i].start_frame + pmm_reservations[i].frame_count) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static void mark_frame_free_unlocked(uint64_t frame_idx) {
@@ -63,6 +94,7 @@ void pmm_init(uint8_t *bitmap, uint64_t total_frames) {
     free_frames_count = 0;
     last_search_idx = 1;
     pmm_base_address = 0;
+    pmm_reservation_count = 0;
 
     /* Mark all frames used by default */
     if (pmm_bitmap && total_frames_count > 0) {
@@ -118,15 +150,16 @@ int pmm_init_from_mmap(void) {
         }
     }
 
-    /* Reserve the bitmap's own frames */
+    /* The bitmap backing and page 0 are permanent reservations: they stay out
+       of allocation and any release attempt is rejected. */
     uint64_t bm_start_frame = bitmap_phys_addr / PAGE_SIZE;
     uint64_t bm_frame_count = (bitmap_bytes + PAGE_SIZE - 1) / PAGE_SIZE;
     for (uint64_t f = 0; f < bm_frame_count; f++) {
         mark_frame_used_unlocked(bm_start_frame + f);
     }
-
-    /* Page 0 is permanently reserved */
+    (void)reserve_frame_range_unlocked(bm_start_frame, bm_frame_count);
     mark_frame_used_unlocked(0);
+    (void)reserve_frame_range_unlocked(0, 1);
 
     spinlock_irqrestore(&pmm_lock, flags);
 
@@ -142,6 +175,42 @@ int pmm_init_from_mmap(void) {
     return 0;
 }
 
+/* Shared first-fit scan. Scanning resumes at last_search_idx instead of the
+   bitmap start so repeated allocations do not rescan already-occupied low
+   frames while holding the lock (PM03). */
+static uint64_t alloc_frame_in_window_unlocked(uint64_t first_idx, uint64_t end_idx) {
+    uint64_t scan_from = last_search_idx;
+    if (scan_from >= total_frames_count) {
+        scan_from = 1;
+    }
+
+    for (uint64_t pass = 0; pass < 2; pass++) {
+        uint64_t begin = (pass == 0) ? scan_from : 1;
+        uint64_t stop = (pass == 0) ? total_frames_count : scan_from;
+        for (uint64_t idx = begin; idx < stop; idx++) {
+            if (idx < first_idx) {
+                continue;
+            }
+            if (idx >= end_idx) {
+                break;
+            }
+            uint64_t byte = idx / 8;
+            uint8_t bit = (uint8_t)(idx % 8);
+
+            if (pmm_bitmap[byte] == 0xFF) {
+                idx = byte * 8 + 7;
+                continue;
+            }
+            if (!(pmm_bitmap[byte] & (1U << bit))) {
+                mark_frame_used_unlocked(idx);
+                last_search_idx = (idx + 1 >= total_frames_count) ? 1 : idx + 1;
+                return pmm_base_address + idx * PAGE_SIZE;
+            }
+        }
+    }
+    return PMM_FRAME_INVALID;
+}
+
 uint64_t pmm_alloc_frame(void) {
     uint64_t flags = spinlock_irqsave(&pmm_lock);
 
@@ -150,32 +219,27 @@ uint64_t pmm_alloc_frame(void) {
         return PMM_FRAME_INVALID;
     }
 
-    uint64_t bytes = (total_frames_count + 7) / 8;
-    uint64_t start_byte = last_search_idx / 8;
+    uint64_t addr = alloc_frame_in_window_unlocked(1, total_frames_count);
+    spinlock_irqrestore(&pmm_lock, flags);
+    return addr;
+}
 
-    for (uint64_t b = 0; b < bytes; b++) {
-        uint64_t curr_byte = (start_byte + b) % bytes;
+uint64_t pmm_alloc_frame_below(uint64_t max_phys) {
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
 
-        if (pmm_bitmap[curr_byte] != 0xFF) {
-            for (uint8_t bit = 0; bit < 8; bit++) {
-                uint64_t frame_idx = curr_byte * 8 + bit;
-                if (frame_idx == 0 || frame_idx >= total_frames_count) {
-                    continue;
-                }
-
-                if (!(pmm_bitmap[curr_byte] & (1U << bit))) {
-                    mark_frame_used_unlocked(frame_idx);
-                    last_search_idx = frame_idx + 1;
-                    uint64_t addr = pmm_base_address + frame_idx * PAGE_SIZE;
-                    spinlock_irqrestore(&pmm_lock, flags);
-                    return addr;
-                }
-            }
-        }
+    if (free_frames_count == 0 || !pmm_bitmap || max_phys <= pmm_base_address) {
+        spinlock_irqrestore(&pmm_lock, flags);
+        return PMM_FRAME_INVALID;
     }
 
+    uint64_t limit_frames = (max_phys - pmm_base_address) / PAGE_SIZE;
+    if (limit_frames > total_frames_count) {
+        limit_frames = total_frames_count;
+    }
+
+    uint64_t addr = alloc_frame_in_window_unlocked(1, limit_frames);
     spinlock_irqrestore(&pmm_lock, flags);
-    return PMM_FRAME_INVALID;
+    return addr;
 }
 
 uint64_t pmm_alloc_frames(size_t count) {
@@ -195,29 +259,43 @@ uint64_t pmm_alloc_frames(size_t count) {
 
     uint64_t consecutive = 0;
     uint64_t start_frame = 0;
+    uint64_t scan_from = last_search_idx;
+    if (scan_from >= total_frames_count) {
+        scan_from = 1;
+    }
 
-    for (uint64_t idx = 1; idx < total_frames_count; idx++) {
-        uint64_t byte = idx / 8;
-        uint8_t bit = (uint8_t)(idx % 8);
+    for (uint64_t pass = 0; pass < 2; pass++) {
+        uint64_t begin = (pass == 0) ? scan_from : 1;
+        uint64_t stop = (pass == 0) ? total_frames_count : scan_from;
+        consecutive = 0;
+        start_frame = 0;
 
-        if (!(pmm_bitmap[byte] & (1U << bit))) {
-            if (consecutive == 0) {
-                start_frame = idx;
-            }
-            consecutive++;
-            if (consecutive == count) {
-                for (uint64_t i = 0; i < count; i++) {
-                    mark_frame_used_unlocked(start_frame + i);
+        for (uint64_t idx = begin; idx < stop; idx++) {
+            uint64_t byte = idx / 8;
+            uint8_t bit = (uint8_t)(idx % 8);
+
+            if (!(pmm_bitmap[byte] & (1U << bit))) {
+                if (consecutive == 0) {
+                    start_frame = idx;
                 }
-                uint64_t addr = pmm_base_address + start_frame * PAGE_SIZE;
-                spinlock_irqrestore(&pmm_lock, flags);
-                return addr;
-            }
-        } else {
-            consecutive = 0;
-            /* If entire byte is 0xFF, skip remaining bits in this byte */
-            if (bit == 0 && pmm_bitmap[byte] == 0xFF) {
-                idx += 7;
+                consecutive++;
+                if (consecutive == count) {
+                    for (uint64_t i = 0; i < count; i++) {
+                        mark_frame_used_unlocked(start_frame + i);
+                    }
+                    last_search_idx = (start_frame + count >= total_frames_count)
+                                          ? 1
+                                          : start_frame + count;
+                    uint64_t addr = pmm_base_address + start_frame * PAGE_SIZE;
+                    spinlock_irqrestore(&pmm_lock, flags);
+                    return addr;
+                }
+            } else {
+                consecutive = 0;
+                /* If entire byte is 0xFF, skip remaining bits in this byte */
+                if (bit == 0 && pmm_bitmap[byte] == 0xFF) {
+                    idx += 7;
+                }
             }
         }
     }
@@ -226,27 +304,66 @@ uint64_t pmm_alloc_frames(size_t count) {
     return PMM_FRAME_INVALID;
 }
 
-void pmm_free_frame(uint64_t phys_addr) {
+static int validate_release_unlocked(uint64_t frame_idx) {
+    if (frame_idx == 0 || frame_idx >= total_frames_count) {
+        return PMM_FREE_ERR_RANGE;
+    }
+    if (is_frame_reserved_unlocked(frame_idx)) {
+        return PMM_FREE_ERR_RESERVED;
+    }
+    uint64_t byte = frame_idx / 8;
+    uint8_t bit = (uint8_t)(frame_idx % 8);
+    if (!(pmm_bitmap[byte] & (1U << bit))) {
+        return PMM_FREE_ERR_STATE;
+    }
+    return PMM_FREE_OK;
+}
+
+int pmm_free_frame(uint64_t phys_addr) {
     if (phys_addr < pmm_base_address || (phys_addr & (PAGE_SIZE - 1)) != 0) {
-        return;
+        return PMM_FREE_ERR_RANGE;
     }
     uint64_t frame_idx = (phys_addr - pmm_base_address) / PAGE_SIZE;
 
     uint64_t flags = spinlock_irqsave(&pmm_lock);
-    mark_frame_free_unlocked(frame_idx);
-    spinlock_irqrestore(&pmm_lock, flags);
-}
-
-void pmm_free_frames(uint64_t phys_addr, size_t count) {
-    if (phys_addr < pmm_base_address || (phys_addr & (PAGE_SIZE - 1)) != 0) {
-        return;
-    }
-    uint64_t flags = spinlock_irqsave(&pmm_lock);
-    for (size_t i = 0; i < count; i++) {
-        uint64_t frame_idx = (phys_addr + (uint64_t)i * PAGE_SIZE - pmm_base_address) / PAGE_SIZE;
+    int rc = validate_release_unlocked(frame_idx);
+    if (rc == PMM_FREE_OK) {
         mark_frame_free_unlocked(frame_idx);
     }
     spinlock_irqrestore(&pmm_lock, flags);
+    return rc;
+}
+
+int pmm_free_frames(uint64_t phys_addr, size_t count) {
+    if (count == 0) {
+        return PMM_FREE_OK;
+    }
+    if (phys_addr < pmm_base_address || (phys_addr & (PAGE_SIZE - 1)) != 0) {
+        return PMM_FREE_ERR_RANGE;
+    }
+    if (count > (SIZE_MAX / PAGE_SIZE) ||
+        phys_addr - pmm_base_address > UINT64_MAX - (uint64_t)(count - 1) * PAGE_SIZE) {
+        return PMM_FREE_ERR_RANGE;
+    }
+
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
+
+    /* Validate the complete range before mutating anything so a rejected
+       release leaves accounting and reservation state untouched. */
+    for (size_t i = 0; i < count; i++) {
+        uint64_t frame_idx = (phys_addr - pmm_base_address) / PAGE_SIZE + i;
+        int rc = validate_release_unlocked(frame_idx);
+        if (rc != PMM_FREE_OK) {
+            spinlock_irqrestore(&pmm_lock, flags);
+            return rc;
+        }
+    }
+    for (size_t i = 0; i < count; i++) {
+        mark_frame_free_unlocked((phys_addr - pmm_base_address) / PAGE_SIZE + i);
+    }
+
+    spinlock_irqrestore(&pmm_lock, flags);
+    return PMM_FREE_OK;
 }
 
 uint64_t pmm_get_free_frames(void) {
@@ -285,4 +402,18 @@ bool pmm_is_frame_used(uint64_t phys_addr) {
     bool is_used = (pmm_bitmap[byte] & (1U << bit)) != 0;
     spinlock_irqrestore(&pmm_lock, flags);
     return is_used;
+}
+
+uint64_t pmm_get_bitmap_base(void) {
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
+    uint64_t base = (uint64_t)(uintptr_t)pmm_bitmap;
+    spinlock_irqrestore(&pmm_lock, flags);
+    return base;
+}
+
+uint64_t pmm_get_bitmap_bytes(void) {
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
+    uint64_t bytes = (total_frames_count + 7) / 8;
+    spinlock_irqrestore(&pmm_lock, flags);
+    return bytes;
 }
