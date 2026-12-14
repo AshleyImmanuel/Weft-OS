@@ -351,6 +351,197 @@ static void test_vmm_demand_page_opt_rip_integration(void) {
            (unsigned long long)evicted_page);
 }
 
+struct opt_backing_slot {
+    uint64_t virt_addr;
+    bool valid;
+    uint8_t data[PAGE_SIZE];
+};
+
+struct opt_backing_store {
+    struct opt_backing_slot slots[16];
+    bool fail_writes;
+    size_t write_calls;
+};
+
+static int opt_test_backing_write(void *ctx, uint64_t virt_addr, const void *page_data) {
+    struct opt_backing_store *store = (struct opt_backing_store *)ctx;
+    store->write_calls++;
+    if (store->fail_writes) {
+        return -1;
+    }
+    for (size_t i = 0; i < 16; i++) {
+        if (store->slots[i].valid && store->slots[i].virt_addr == virt_addr) {
+            memcpy(store->slots[i].data, page_data, PAGE_SIZE);
+            return 0;
+        }
+    }
+    for (size_t i = 0; i < 16; i++) {
+        if (!store->slots[i].valid) {
+            store->slots[i].valid = true;
+            store->slots[i].virt_addr = virt_addr;
+            memcpy(store->slots[i].data, page_data, PAGE_SIZE);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int opt_test_backing_read(void *ctx, uint64_t virt_addr, void *page_data) {
+    struct opt_backing_store *store = (struct opt_backing_store *)ctx;
+    for (size_t i = 0; i < 16; i++) {
+        if (store->slots[i].valid && store->slots[i].virt_addr == virt_addr) {
+            memcpy(page_data, store->slots[i].data, PAGE_SIZE);
+            return 0;
+        }
+    }
+    return PAGE_BACKING_NOT_FOUND;
+}
+
+static void test_opt_zeroing_stale_hit_and_oom_rollback(void) {
+    memset(mock_memory_pool, 0x5A, sizeof(mock_memory_pool));
+    init_mock_pmm();
+    uint64_t pml4_phys = pmm_alloc_frame();
+    assert(pml4_phys != PMM_FRAME_INVALID);
+    page_table_t *pml4 = (page_table_t *)pml4_phys;
+    memset(pml4, 0, sizeof(page_table_t));
+
+    opt_state_t opt_state;
+    assert(opt_package_init(&opt_state, 3) == 0);
+    assert(opt_package_enable_rip_learner(&opt_state) == 0);
+
+    uint64_t evicted = 0;
+    const uint64_t RIP = 0x400200;
+
+    /* Fresh page must be zeroed even from non-zero PMM pool */
+    assert(vmm_demand_page_opt_rip(pml4, 0x100000, RIP, VMM_FLAG_WRITABLE, &opt_state, &evicted) == VMM_OK);
+    uint64_t p1 = vmm_virt_to_phys(pml4, 0x100000);
+    assert(p1 != 0);
+    uint8_t zeros[PAGE_SIZE];
+    memset(zeros, 0, sizeof(zeros));
+    assert(memcmp(vmm_phys_to_virt(p1), zeros, PAGE_SIZE) == 0);
+    const char *resident_msg = "OPT-RESIDENT-MSG";
+    memcpy(vmm_phys_to_virt(p1), resident_msg, strlen(resident_msg) + 1);
+
+    /* Stale entry in opt_state without PML4 mapping must allocate+map and record fault, not hit */
+    uint64_t stale_va = 0x200000;
+    assert(opt_package_reference_rip(&opt_state, stale_va, RIP, false, &evicted) == 1);
+    assert(vmm_virt_to_phys(pml4, stale_va) == 0);
+
+    page_replacement_stats_t before;
+    opt_package_get_stats(&opt_state, &before);
+    assert(vmm_demand_page_opt_rip(pml4, stale_va, RIP, VMM_FLAG_WRITABLE, &opt_state, &evicted) == VMM_OK);
+    uint64_t p_stale = vmm_virt_to_phys(pml4, stale_va);
+    assert(p_stale != 0);
+    assert(memcmp(vmm_phys_to_virt(p_stale), zeros, PAGE_SIZE) == 0);
+
+    page_replacement_stats_t after_stale;
+    opt_package_get_stats(&opt_state, &after_stale);
+    assert(after_stale.hits == before.hits);
+    assert(after_stale.faults == before.faults + 1);
+
+    /* Exhaust PMM completely: fault must fail without mutating stats or resident data */
+    uint64_t drained[256];
+    size_t drain_cnt = 0;
+    while (drain_cnt < 256) {
+        uint64_t f = pmm_alloc_frame();
+        if (f == PMM_FRAME_INVALID) break;
+        drained[drain_cnt++] = f;
+    }
+
+    assert(vmm_demand_page_opt_rip(pml4, 0x90000000ULL, RIP, VMM_FLAG_WRITABLE, &opt_state, &evicted) == VMM_ERR_OOM);
+    assert(vmm_virt_to_phys(pml4, 0x90000000ULL) == 0);
+    assert(vmm_virt_to_phys(pml4, 0x100000) == p1);
+    assert(strcmp((const char *)vmm_phys_to_virt(p1), resident_msg) == 0);
+
+    page_replacement_stats_t after_oom;
+    opt_package_get_stats(&opt_state, &after_oom);
+    assert(after_oom.total_references == after_stale.total_references);
+    assert(after_oom.faults == after_stale.faults);
+    assert(after_oom.evictions == after_stale.evictions);
+
+    /* Case 2: 1 frame available so data alloc succeeds but vmm_map_page PT alloc OOMs */
+    pmm_free_frame(drained[--drain_cnt]);
+    uint64_t free_before_pt_oom = pmm_get_free_frames();
+    assert(vmm_demand_page_opt_rip(pml4, 0x90000000ULL, RIP, VMM_FLAG_WRITABLE, &opt_state, &evicted) == VMM_ERR_OOM);
+    assert(pmm_get_free_frames() == free_before_pt_oom);
+    assert(vmm_virt_to_phys(pml4, 0x90000000ULL) == 0);
+    assert(vmm_virt_to_phys(pml4, 0x100000) == p1);
+    assert(strcmp((const char *)vmm_phys_to_virt(p1), resident_msg) == 0);
+
+    opt_package_get_stats(&opt_state, &after_oom);
+    assert(after_oom.total_references == after_stale.total_references);
+    assert(after_oom.faults == after_stale.faults);
+    assert(after_oom.evictions == after_stale.evictions);
+
+    while (drain_cnt > 0) {
+        pmm_free_frame(drained[--drain_cnt]);
+    }
+
+    printf("[PASS] test_opt_zeroing_stale_hit_and_oom_rollback\n");
+}
+
+static void test_opt_backing_and_pinning(void) {
+    init_mock_pmm();
+    uint64_t pml4_phys = pmm_alloc_frame();
+    assert(pml4_phys != PMM_FRAME_INVALID);
+    page_table_t *pml4 = (page_table_t *)pml4_phys;
+    memset(pml4, 0, sizeof(page_table_t));
+
+    opt_state_t opt_state;
+    assert(opt_package_init(&opt_state, 1) == 0);
+    assert(opt_package_enable_rip_learner(&opt_state) == 0);
+
+    uint64_t evicted = 0;
+    const uint64_t RIP = 0x400300;
+    assert(vmm_demand_page_opt_rip(pml4, 0x100000, RIP, VMM_FLAG_WRITABLE, &opt_state, &evicted) == VMM_OK);
+    uint64_t p1 = vmm_virt_to_phys(pml4, 0x100000);
+    const char *secret = "OPT-DIRTY-PAYLOAD";
+    memcpy(vmm_phys_to_virt(p1), secret, strlen(secret) + 1);
+
+    /* Unbacked dirty victim refuses eviction */
+    assert(vmm_demand_page_opt_rip(pml4, 0x200000, RIP, VMM_FLAG_WRITABLE, &opt_state, &evicted) == VMM_ERR_NO_BACKING);
+    assert(vmm_virt_to_phys(pml4, 0x100000) == p1);
+    assert(strcmp((const char *)vmm_phys_to_virt(p1), secret) == 0);
+
+    struct opt_backing_store store;
+    memset(&store, 0, sizeof(store));
+    page_backing_ops_t ops = {
+        .write_page = opt_test_backing_write,
+        .read_page = opt_test_backing_read,
+        .ctx = &store
+    };
+    assert(opt_package_set_backing(&opt_state, &ops) == 0);
+
+    /* Pinned entry refuses eviction */
+    assert(opt_package_set_pinned(&opt_state, 0x100000, true) == 0);
+    assert(opt_package_is_pinned(&opt_state, 0x100000) == true);
+    assert(vmm_demand_page_opt_rip(pml4, 0x200000, RIP, VMM_FLAG_WRITABLE, &opt_state, &evicted) == VMM_ERR_BUSY);
+    assert(store.write_calls == 0);
+
+    /* Unpinned with failing backing write rolls back new page and keeps victim */
+    assert(opt_package_set_pinned(&opt_state, 0x100000, false) == 0);
+    store.fail_writes = true;
+    uint64_t free_before_io = pmm_get_free_frames();
+    assert(vmm_demand_page_opt_rip(pml4, 0x200000, RIP, VMM_FLAG_WRITABLE, &opt_state, &evicted) == VMM_ERR_IO);
+    assert(pmm_get_free_frames() == free_before_io);
+    assert(vmm_virt_to_phys(pml4, 0x100000) == p1);
+    assert(vmm_virt_to_phys(pml4, 0x200000) == 0);
+
+    /* Unpinned with healthy backing preserves and restores known page content */
+    store.fail_writes = false;
+    assert(vmm_demand_page_opt_rip(pml4, 0x200000, RIP, VMM_FLAG_WRITABLE, &opt_state, &evicted) == VMM_OK);
+    assert(evicted == 0x100000);
+    assert(vmm_virt_to_phys(pml4, 0x100000) == 0);
+    assert(store.write_calls >= 1);
+
+    assert(vmm_demand_page_opt_rip(pml4, 0x100000, RIP, VMM_FLAG_WRITABLE, &opt_state, &evicted) == VMM_OK);
+    uint64_t p1_reloaded = vmm_virt_to_phys(pml4, 0x100000);
+    assert(p1_reloaded != 0);
+    assert(strcmp((const char *)vmm_phys_to_virt(p1_reloaded), secret) == 0);
+
+    printf("[PASS] test_opt_backing_and_pinning\n");
+}
+
 int main(void) {
     printf("=== Zefite OS Unit Tests: Online Belady OPT Package ===\n");
 
@@ -363,6 +554,8 @@ int main(void) {
     test_opt_package_rip_learner();
     test_opt_package_hybrid_engine();
     test_vmm_demand_page_opt_rip_integration();
+    test_opt_zeroing_stale_hit_and_oom_rollback();
+    test_opt_backing_and_pinning();
 
     printf("All Online Belady OPT Package tests PASSED successfully!\n");
     return 0;

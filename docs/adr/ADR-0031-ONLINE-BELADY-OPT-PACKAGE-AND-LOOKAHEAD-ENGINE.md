@@ -22,9 +22,9 @@ However, operating systems can realize online OPT in practice through concrete a
    - **Affine Solver**: Analytically calculates future iteration distance or tags dead pages ($\text{distance} = \infty$) in $O(1)$ operations.
    - **RIP Learner**: Evicts pages whose allocating instruction signature indicates dead/streaming data ($\text{counter} \le 3$).
    - **Hybrid**: Prioritizes infinite-distance candidates from affine solving and RIP learning before falling back to furthest-distance affine candidates.
-3. **Demand Paging Integration (`vmm.c`)**:
+3. **Transactional Demand Paging Integration (`vmm.c`)**:
    - Implement `vmm_demand_page_opt_rip(pml4, fault_addr, fault_rip, flags, opt_state, out_evicted_addr)`:
-     Connects the online OPT package directly into x86-64 4-level paging, passing the hardware faulting RIP, executing synchronous TLB shootdown (`vmm_invlpg`), and recycling physical frames via PMM.
+     Connects online OPT into x86-64 4-level paging with hardware residency verification (separating PML4 lookups from policy hit counters), mandatory zeroing of newly allocated anonymous frames, optional `page_backing_ops_t` writeback/restore, per-entry pinning (`pinned`), and pre-commit error handling so failed allocations, mappings, or unbacked dirty victims leave resident data and OPT accounting intact. Production `page_fault_dispatch()` remains decoupled until user-fault policy integration is explicitly authorized.
 4. **Safety and Freestanding Discipline**:
    - Zero dynamic heap allocations; all storage bounded by static constants (`OPT_MAX_CAPACITY`, `OPT_MAX_HORIZON`, `OPT_RIP_TABLE_SIZE`).
    - Thread safety enforced via spinlocks with interrupt disabling (`spinlock_irqsave`).

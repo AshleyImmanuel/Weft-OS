@@ -634,6 +634,304 @@ int vmm_set_page_flags_bits(page_table_t *pml4, uint64_t virt_addr, uint64_t set
     return VMM_OK;
 }
 
+typedef struct demand_policy_ops {
+    uint64_t invalid_addr;
+    size_t max_capacity;
+    size_t capacity;
+    page_backing_ops_t backing;
+    bool (*contains)(const void *state, uint64_t page_addr);
+    int (*preview_eviction)(const void *state, uint64_t page_addr, bool is_write,
+                            bool *out_would_evict, uint64_t *out_victim_addr);
+    int (*reference)(void *state, uint64_t page_addr, uint64_t fault_rip,
+                     bool is_write, uint64_t *out_evicted);
+    int (*record_reload)(void *state, uint64_t page_addr, uint64_t fault_rip, bool is_write);
+    bool (*is_pinned)(const void *state, uint64_t page_addr);
+} demand_policy_ops_t;
+
+static bool vmm_frame_is_zero(uint64_t phys_addr) {
+    const uint64_t *words = (const uint64_t *)vmm_phys_to_virt(phys_addr);
+    for (size_t i = 0; i < PAGE_SIZE / sizeof(uint64_t); i++) {
+        if (words[i] != 0ULL) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static int vmm_unmap_page_get_phys(page_table_t *pml4, uint64_t virt_addr, uint64_t *out_phys) {
+    if (out_phys) {
+        *out_phys = 0;
+    }
+    uint64_t irq_flags = spinlock_irqsave(&vmm_lock);
+    page_table_entry_t *pte = vmm_get_pte_unlocked(pml4, virt_addr);
+    if (!pte) {
+        spinlock_irqrestore(&vmm_lock, irq_flags);
+        return VMM_ERR_NOT_MAPPED;
+    }
+    uint64_t phys = (*pte) & VMM_FRAME_MASK;
+    int rc = vmm_unmap_page_unlocked(pml4, virt_addr, true);
+    spinlock_irqrestore(&vmm_lock, irq_flags);
+    if (rc == VMM_OK && out_phys) {
+        *out_phys = phys;
+    }
+    return rc;
+}
+
+static int vmm_check_victim_evictable(const page_table_t *pml4,
+                                      uint64_t victim_addr,
+                                      const demand_policy_ops_t *ops,
+                                      const void *policy_state,
+                                      uint64_t *out_victim_phys,
+                                      bool *out_victim_dirty) {
+    *out_victim_phys = 0;
+    *out_victim_dirty = false;
+
+    if (ops->is_pinned && ops->is_pinned(policy_state, victim_addr)) {
+        return VMM_ERR_BUSY;
+    }
+
+    uint64_t victim_phys = vmm_virt_to_phys(pml4, victim_addr);
+    if (victim_phys == 0) {
+        return VMM_OK;
+    }
+
+    uint64_t victim_flags = 0;
+    bool dirty = false;
+    if (vmm_get_page_flags(pml4, victim_addr, &victim_flags) == VMM_OK) {
+        if ((victim_flags & VMM_FLAG_DIRTY) != 0) {
+            dirty = true;
+        }
+    }
+    if (!dirty && !vmm_frame_is_zero(victim_phys)) {
+        dirty = true;
+    }
+
+    if (dirty && ops->backing.write_page == NULL) {
+        return VMM_ERR_NO_BACKING;
+    }
+
+    *out_victim_phys = victim_phys;
+    *out_victim_dirty = dirty;
+    return VMM_OK;
+}
+
+static int vmm_demand_page_tx(page_table_t *pml4,
+                              uint64_t fault_addr,
+                              uint64_t fault_rip,
+                              uint64_t flags,
+                              void *policy_state,
+                              const demand_policy_ops_t *ops,
+                              uint64_t *out_evicted_addr) {
+    if (!pml4 || !policy_state || !ops) {
+        return VMM_ERR_NULL;
+    }
+    if (!vmm_is_canonical(fault_addr)) {
+        return VMM_ERR_NON_CANONICAL;
+    }
+    if (ops->capacity == 0 || ops->capacity > ops->max_capacity) {
+        return VMM_ERR_POLICY;
+    }
+
+    uint64_t page_addr = fault_addr & ~(PAGE_SIZE - 1);
+    bool is_write = (flags & VMM_FLAG_WRITABLE) != 0;
+    uint64_t map_flags = flags | VMM_FLAG_PRESENT | VMM_FLAG_ACCESSED;
+
+    if (out_evicted_addr) {
+        *out_evicted_addr = ops->invalid_addr;
+    }
+
+    for (int attempt = 0; attempt < 4; attempt++) {
+        uint64_t existing_phys = vmm_virt_to_phys(pml4, page_addr);
+        bool in_policy = ops->contains(policy_state, page_addr);
+
+        if (existing_phys != 0 && in_policy) {
+            uint64_t dummy_evicted = ops->invalid_addr;
+            int ref_rc = ops->reference(policy_state, page_addr, fault_rip, is_write, &dummy_evicted);
+            if (ref_rc < 0) {
+                return (ref_rc == -2) ? VMM_ERR_BUSY : VMM_ERR_POLICY;
+            }
+            vmm_set_page_flags_bits(pml4, page_addr, VMM_FLAG_ACCESSED | (flags & VMM_FLAGS_MASK), 0);
+            if (ref_rc == 2 && dummy_evicted != ops->invalid_addr && dummy_evicted != page_addr) {
+                uint64_t vphys = 0;
+                if (vmm_unmap_page_get_phys(pml4, dummy_evicted, &vphys) == VMM_OK && vphys != 0) {
+                    pmm_free_frame(vphys);
+                }
+                if (out_evicted_addr) {
+                    *out_evicted_addr = dummy_evicted;
+                }
+            } else if (ref_rc == 2 && out_evicted_addr) {
+                *out_evicted_addr = dummy_evicted;
+            }
+            return VMM_OK;
+        }
+
+        bool would_evict = false;
+        uint64_t preview_victim = ops->invalid_addr;
+        uint64_t preview_victim_phys = 0;
+        bool preview_victim_dirty = false;
+
+        if (!in_policy) {
+            int pv_rc = ops->preview_eviction(policy_state, page_addr, is_write,
+                                              &would_evict, &preview_victim);
+            if (pv_rc == -2) {
+                return VMM_ERR_BUSY;
+            }
+            if (pv_rc < 0) {
+                return VMM_ERR_POLICY;
+            }
+            if (would_evict && preview_victim != ops->invalid_addr && preview_victim != page_addr) {
+                int ev_rc = vmm_check_victim_evictable(pml4, preview_victim, ops, policy_state,
+                                                       &preview_victim_phys, &preview_victim_dirty);
+                if (ev_rc != VMM_OK) {
+                    return ev_rc;
+                }
+            }
+        }
+
+        uint64_t new_phys = PMM_FRAME_INVALID;
+        if (existing_phys == 0) {
+            new_phys = pmm_alloc_frame();
+            if (new_phys == PMM_FRAME_INVALID) {
+                return VMM_ERR_OOM;
+            }
+            void *frame_virt = vmm_phys_to_virt(new_phys);
+            kmemset(frame_virt, 0, PAGE_SIZE);
+
+            if (ops->backing.read_page != NULL) {
+                int rd_rc = ops->backing.read_page(ops->backing.ctx, page_addr, frame_virt);
+                if (rd_rc < 0) {
+                    pmm_free_frame(new_phys);
+                    return VMM_ERR_IO;
+                }
+            }
+
+            int map_rc = vmm_map_page(pml4, page_addr, new_phys, map_flags);
+            if (map_rc == VMM_ERR_ALREADY_MAPPED) {
+                pmm_free_frame(new_phys);
+                continue;
+            }
+            if (map_rc != VMM_OK) {
+                pmm_free_frame(new_phys);
+                return map_rc;
+            }
+        } else {
+            vmm_set_page_flags_bits(pml4, page_addr, VMM_FLAG_ACCESSED | (flags & VMM_FLAGS_MASK), 0);
+        }
+
+        if (would_evict && preview_victim_phys != 0 && preview_victim_dirty &&
+            ops->backing.write_page != NULL) {
+            int wr_rc = ops->backing.write_page(ops->backing.ctx, preview_victim,
+                                                vmm_phys_to_virt(preview_victim_phys));
+            if (wr_rc != 0) {
+                if (new_phys != PMM_FRAME_INVALID) {
+                    vmm_unmap_page(pml4, page_addr);
+                    pmm_free_frame(new_phys);
+                }
+                return VMM_ERR_IO;
+            }
+        }
+
+        if (in_policy) {
+            int rel_rc = ops->record_reload(policy_state, page_addr, fault_rip, is_write);
+            if (rel_rc < 0) {
+                if (new_phys != PMM_FRAME_INVALID) {
+                    vmm_unmap_page(pml4, page_addr);
+                    pmm_free_frame(new_phys);
+                }
+                return (rel_rc == -2) ? VMM_ERR_BUSY : VMM_ERR_POLICY;
+            }
+            return VMM_OK;
+        }
+
+        uint64_t evicted_page = ops->invalid_addr;
+        int rep_rc = ops->reference(policy_state, page_addr, fault_rip, is_write, &evicted_page);
+        if (rep_rc < 0) {
+            if (new_phys != PMM_FRAME_INVALID) {
+                vmm_unmap_page(pml4, page_addr);
+                pmm_free_frame(new_phys);
+            }
+            return (rep_rc == -2) ? VMM_ERR_BUSY : VMM_ERR_POLICY;
+        }
+
+        if (rep_rc == 2 && evicted_page != ops->invalid_addr && evicted_page != page_addr) {
+            if (evicted_page != preview_victim) {
+                uint64_t alt_phys = 0;
+                bool alt_dirty = false;
+                if (vmm_check_victim_evictable(pml4, evicted_page, ops, policy_state,
+                                               &alt_phys, &alt_dirty) == VMM_OK &&
+                    alt_phys != 0 && alt_dirty && ops->backing.write_page != NULL) {
+                    ops->backing.write_page(ops->backing.ctx, evicted_page,
+                                            vmm_phys_to_virt(alt_phys));
+                }
+            }
+            uint64_t victim_phys = 0;
+            if (vmm_unmap_page_get_phys(pml4, evicted_page, &victim_phys) == VMM_OK &&
+                victim_phys != 0) {
+                pmm_free_frame(victim_phys);
+            }
+            if (out_evicted_addr) {
+                *out_evicted_addr = evicted_page;
+            }
+        } else if (rep_rc == 2 && evicted_page == page_addr) {
+            if (out_evicted_addr) {
+                *out_evicted_addr = evicted_page;
+            }
+        }
+
+        return VMM_OK;
+    }
+
+    return VMM_ERR_ALREADY_MAPPED;
+}
+
+static bool adaptive_contains_adapter(const void *state, uint64_t page_addr) {
+    return adaptive_policy_contains((const adaptive_state_t *)state, page_addr);
+}
+
+static int adaptive_preview_adapter(const void *state, uint64_t page_addr, bool is_write,
+                                    bool *out_would_evict, uint64_t *out_victim_addr) {
+    return adaptive_policy_preview_eviction((const adaptive_state_t *)state, page_addr, is_write,
+                                          out_would_evict, out_victim_addr);
+}
+
+static int adaptive_reference_adapter(void *state, uint64_t page_addr, uint64_t fault_rip,
+                                      bool is_write, uint64_t *out_evicted) {
+    (void)fault_rip;
+    return adaptive_policy_reference((adaptive_state_t *)state, page_addr, is_write, out_evicted);
+}
+
+static int adaptive_reload_adapter(void *state, uint64_t page_addr, uint64_t fault_rip, bool is_write) {
+    (void)fault_rip;
+    return adaptive_policy_record_reload((adaptive_state_t *)state, page_addr, is_write);
+}
+
+static bool adaptive_pinned_adapter(const void *state, uint64_t page_addr) {
+    return adaptive_policy_is_pinned((const adaptive_state_t *)state, page_addr);
+}
+
+static bool opt_contains_adapter(const void *state, uint64_t page_addr) {
+    return opt_package_contains((const opt_state_t *)state, page_addr);
+}
+
+static int opt_preview_adapter(const void *state, uint64_t page_addr, bool is_write,
+                               bool *out_would_evict, uint64_t *out_victim_addr) {
+    return opt_package_preview_eviction((const opt_state_t *)state, page_addr, is_write,
+                                        out_would_evict, out_victim_addr);
+}
+
+static int opt_reference_adapter(void *state, uint64_t page_addr, uint64_t fault_rip,
+                                 bool is_write, uint64_t *out_evicted) {
+    return opt_package_reference_rip((opt_state_t *)state, page_addr, fault_rip, is_write, out_evicted);
+}
+
+static int opt_reload_adapter(void *state, uint64_t page_addr, uint64_t fault_rip, bool is_write) {
+    return opt_package_record_reload_rip((opt_state_t *)state, page_addr, fault_rip, is_write);
+}
+
+static bool opt_pinned_adapter(const void *state, uint64_t page_addr) {
+    return opt_package_is_pinned((const opt_state_t *)state, page_addr);
+}
+
 int vmm_demand_page_adaptive(page_table_t *pml4,
                             uint64_t fault_addr,
                             uint64_t flags,
@@ -642,65 +940,20 @@ int vmm_demand_page_adaptive(page_table_t *pml4,
     if (!pml4 || !rep_state) {
         return VMM_ERR_NULL;
     }
-    if (!vmm_is_canonical(fault_addr)) {
-        return VMM_ERR_NON_CANONICAL;
-    }
 
-    uint64_t page_addr = fault_addr & ~(PAGE_SIZE - 1);
-    if (out_evicted_addr) {
-        *out_evicted_addr = REPLACEMENT_INVALID_ADDR;
-    }
+    demand_policy_ops_t ops = {
+        .invalid_addr = REPLACEMENT_INVALID_ADDR,
+        .max_capacity = REPLACEMENT_MAX_CAPACITY,
+        .capacity = rep_state->capacity,
+        .backing = rep_state->backing,
+        .contains = adaptive_contains_adapter,
+        .preview_eviction = adaptive_preview_adapter,
+        .reference = adaptive_reference_adapter,
+        .record_reload = adaptive_reload_adapter,
+        .is_pinned = adaptive_pinned_adapter
+    };
 
-    uint64_t evicted_page = REPLACEMENT_INVALID_ADDR;
-    int rep_rc = adaptive_policy_reference(rep_state, page_addr, (flags & VMM_FLAG_WRITABLE) != 0, &evicted_page);
-    if (rep_rc < 0) {
-        return -10;
-    }
-
-    if (rep_rc == 0) {
-        /* Already mapped and resident */
-        return VMM_OK;
-    }
-
-    /* Check if page is already mapped in PML4 (e.g. concurrent thread won race) */
-    uint64_t existing_phys = vmm_virt_to_phys(pml4, page_addr);
-    if (existing_phys != 0) {
-        vmm_set_page_flags_bits(pml4, page_addr, VMM_FLAG_ACCESSED | (flags & VMM_FLAGS_MASK), 0);
-        return VMM_OK;
-    }
-
-    /* Allocate physical frame for the faulting page */
-    uint64_t phys_frame = pmm_alloc_frame();
-    if (phys_frame == PMM_FRAME_INVALID) {
-        return VMM_ERR_OOM;
-    }
-
-    /* If eviction occurred and victim is an existing resident page */
-    if (rep_rc == 2 && evicted_page != REPLACEMENT_INVALID_ADDR && evicted_page != page_addr) {
-        uint64_t victim_phys = vmm_virt_to_phys(pml4, evicted_page);
-        if (victim_phys != 0) {
-            vmm_unmap_page(pml4, evicted_page);
-            pmm_free_frame(victim_phys);
-        }
-        if (out_evicted_addr) {
-            *out_evicted_addr = evicted_page;
-        }
-    } else if (rep_rc == 2 && evicted_page == page_addr) {
-        /* Transient / Scan bypass */
-        if (out_evicted_addr) {
-            *out_evicted_addr = evicted_page;
-        }
-    }
-
-    /* Map the virtual page */
-    uint64_t map_flags = flags | VMM_FLAG_PRESENT | VMM_FLAG_ACCESSED;
-    int map_rc = vmm_map_page(pml4, page_addr, phys_frame, map_flags);
-    if (map_rc != VMM_OK) {
-        pmm_free_frame(phys_frame);
-        return map_rc;
-    }
-
-    return VMM_OK;
+    return vmm_demand_page_tx(pml4, fault_addr, 0, flags, rep_state, &ops, out_evicted_addr);
 }
 
 int vmm_demand_page_opt_rip(page_table_t *pml4,
@@ -712,60 +965,20 @@ int vmm_demand_page_opt_rip(page_table_t *pml4,
     if (!pml4 || !opt_state) {
         return VMM_ERR_NULL;
     }
-    if (!vmm_is_canonical(fault_addr)) {
-        return VMM_ERR_NON_CANONICAL;
-    }
 
-    uint64_t page_addr = fault_addr & ~(PAGE_SIZE - 1);
-    if (out_evicted_addr) {
-        *out_evicted_addr = OPT_INVALID_ADDR;
-    }
+    demand_policy_ops_t ops = {
+        .invalid_addr = OPT_INVALID_ADDR,
+        .max_capacity = OPT_MAX_CAPACITY,
+        .capacity = opt_state->capacity,
+        .backing = opt_state->backing,
+        .contains = opt_contains_adapter,
+        .preview_eviction = opt_preview_adapter,
+        .reference = opt_reference_adapter,
+        .record_reload = opt_reload_adapter,
+        .is_pinned = opt_pinned_adapter
+    };
 
-    uint64_t evicted_page = OPT_INVALID_ADDR;
-    int rep_rc = opt_package_reference_rip(opt_state, page_addr, fault_rip, (flags & VMM_FLAG_WRITABLE) != 0, &evicted_page);
-    if (rep_rc < 0) {
-        return -10;
-    }
-
-    if (rep_rc == 0) {
-        /* Cache Hit: already resident in OPT state */
-        return VMM_OK;
-    }
-
-    /* Check if already present in hardware PML4 (e.g. concurrent race) */
-    uint64_t existing_phys = vmm_virt_to_phys(pml4, page_addr);
-    if (existing_phys != 0) {
-        vmm_set_page_flags_bits(pml4, page_addr, VMM_FLAG_ACCESSED | (flags & VMM_FLAGS_MASK), 0);
-        return VMM_OK;
-    }
-
-    /* Allocate physical frame for newly faulted page */
-    uint64_t phys_frame = pmm_alloc_frame();
-    if (phys_frame == PMM_FRAME_INVALID) {
-        return VMM_ERR_OOM;
-    }
-
-    /* If eviction occurred, unmap victim from PML4 and free frame */
-    if (rep_rc == 2 && evicted_page != OPT_INVALID_ADDR && evicted_page != page_addr) {
-        uint64_t victim_phys = vmm_virt_to_phys(pml4, evicted_page);
-        if (victim_phys != 0) {
-            vmm_unmap_page(pml4, evicted_page);
-            pmm_free_frame(victim_phys);
-        }
-        if (out_evicted_addr) {
-            *out_evicted_addr = evicted_page;
-        }
-    }
-
-    /* Map the virtual page */
-    uint64_t map_flags = flags | VMM_FLAG_PRESENT | VMM_FLAG_ACCESSED;
-    int map_rc = vmm_map_page(pml4, page_addr, phys_frame, map_flags);
-    if (map_rc != VMM_OK) {
-        pmm_free_frame(phys_frame);
-        return map_rc;
-    }
-
-    return VMM_OK;
+    return vmm_demand_page_tx(pml4, fault_addr, fault_rip, flags, opt_state, &ops, out_evicted_addr);
 }
 
 int vmm_demand_page_opt(page_table_t *pml4,

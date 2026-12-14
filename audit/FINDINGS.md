@@ -299,14 +299,13 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## EX01 · Confirmed defect · High
 
-- Owner items: 204-216,223-225. Status: OPEN.
+- Owner items: 204-216,223-225. Status: RESOLVED on the development branch.
 - Source: kernel/mm/vmm.c:638,647,659,669,683,708,729,739,748; kernel/mm/fault.c:94.
 - Functions or target: vmm_demand_page_adaptive, vmm_demand_page_opt_rip.
-- Execution path, root cause and observed behavior: Both experimental demand paths mutate policy before allocation or mapping. A policy hit returns before checking residency. Replacement frees a victim without preserving contents and maps the new frame without clearing it. The ordinary aspace_alloc path separately clears frames.
-- Expected behavior and consequence: A failed fault must leave resident data and accounting intact. Fresh anonymous pages must be zeroed. Production fault-handler integration remains unproven.
-- Proposed action: Define backing, pinning, zeroing and rollback before enabling either policy for user faults.
+- Execution path, root cause and observed behavior: Both experimental demand paths previously mutated policy before allocation or mapping, returned on policy hits without checking hardware PML4 residency, evicted victims without preserving dirty contents, and mapped newly allocated frames without zeroing them.
+- Fix: Added `page_backing_ops_t` (`write_page`/`read_page`) and pinning/preview/contains/reload policy APIs across [replacement.h](../kernel/include/zefite/mm/replacement.h), [replacement.c](../kernel/mm/replacement.c), [opt_package.h](../kernel/include/zefite/mm/opt_package.h), and [opt_package.c](../kernel/mm/opt_package.c), plus `VMM_ERR_BUSY`, `VMM_ERR_NO_BACKING`, `VMM_ERR_IO`, and `VMM_ERR_POLICY` in [vmm.h](../kernel/include/zefite/mm/vmm.h). Unified both paths in `vmm_demand_page_tx` in [vmm.c](../kernel/mm/vmm.c) to verify `vmm_virt_to_phys` independently of policy state, zero-fill newly allocated frames (and restore via `backing.read_page` when registered), preflight eviction/pinning/dirty-backing before allocation, commit `vmm_map_page` and dirty victim writeback before mutating policy state or unmapping/freeing the victim, and roll back new mappings/frames on writeback or policy failure. Documented the contract in [ADR-0030](../docs/adr/ADR-0030-ADAPTIVE-DEMAND-PAGING-AND-PRMS-EVICTION-INTEGRATION.md) and [ADR-0031](../docs/adr/ADR-0031-ONLINE-BELADY-OPT-PACKAGE-AND-LOOKAHEAD-ENGINE.md); `page_fault_dispatch()` remains decoupled until user-fault policy integration is explicitly authorized.
 - Regression check: Use simulated allocation failures and known page contents. Verify real mappings separately from policy hit counters.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `unit_tests_adaptive_demand_paging` (`9/9` sub-tests), `unit_tests_opt_package` (`11/11` sub-tests), `unit_tests_vmm` (`7/7`), `unit_tests_replacement` (`6/6`), `unit_tests_page_fault` (`6/6`), `138/138` CTest targets, freestanding C17 `-Wall -Wextra -Werror`, clean production build, and headless/VGA QEMU live-USB boots passed. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_EX01.md)
 
 ## EX02 · Confirmed defect · Medium
 

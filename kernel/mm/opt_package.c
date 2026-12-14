@@ -112,16 +112,44 @@ int opt_package_enable_hybrid(opt_state_t *state, uint64_t base_addr, int64_t st
     return 0;
 }
 
-static size_t select_victim_trace_guided(opt_state_t *state, bool *out_is_infinite) {
-    size_t victim_idx = 0;
+typedef enum opt_hybrid_reason {
+    OPT_HYBRID_NONE = 0,
+    OPT_HYBRID_AFFINE,
+    OPT_HYBRID_RIP
+} opt_hybrid_reason_t;
+
+static size_t opt_find_entry_unlocked(const opt_state_t *state, uint64_t virt_addr) {
+    for (size_t i = 0; i < state->count; i++) {
+        if (state->entries[i].virt_addr == virt_addr) {
+            return i;
+        }
+    }
+    return (size_t)-1;
+}
+
+static size_t opt_fallback_unpinned(const opt_state_t *state) {
+    for (size_t i = state->count; i > 0; i--) {
+        size_t k = i - 1;
+        if (!state->entries[k].pinned) {
+            return k;
+        }
+    }
+    return (size_t)-1;
+}
+
+static size_t select_victim_trace_guided(const opt_state_t *state, bool *out_is_infinite) {
+    size_t victim_idx = (size_t)-1;
     size_t furthest_distance = 0;
     *out_is_infinite = false;
 
     if (!state->trace || state->current_step >= state->trace_len) {
-        return state->count - 1; /* Fallback to tail */
+        return opt_fallback_unpinned(state);
     }
 
     for (size_t f = 0; f < state->count; f++) {
+        if (state->entries[f].pinned) {
+            continue;
+        }
         uint64_t candidate_page = state->entries[f].virt_addr;
         size_t next_use = (size_t)-1;
 
@@ -138,7 +166,7 @@ static size_t select_victim_trace_guided(opt_state_t *state, bool *out_is_infini
         }
 
         size_t distance = next_use - state->current_step;
-        if (distance > furthest_distance) {
+        if (victim_idx == (size_t)-1 || distance > furthest_distance) {
             furthest_distance = distance;
             victim_idx = f;
         }
@@ -147,8 +175,9 @@ static size_t select_victim_trace_guided(opt_state_t *state, bool *out_is_infini
     return victim_idx;
 }
 
-static size_t select_victim_predictive(opt_state_t *state, uint64_t current_page, bool *out_is_infinite) {
-    size_t victim_idx = 0;
+static size_t select_victim_predictive(const opt_state_t *state, pattern_tracker_t *tracker,
+                                       uint64_t current_page, bool *out_is_infinite) {
+    size_t victim_idx = (size_t)-1;
     size_t furthest_distance = 0;
     *out_is_infinite = false;
 
@@ -158,8 +187,8 @@ static size_t select_victim_predictive(opt_state_t *state, uint64_t current_page
         depth = OPT_MAX_HORIZON;
     }
 
-    mem_pattern_type_t pattern = pattern_tracker_get_pattern(&state->tracker);
-    int64_t stride = state->tracker.detected_stride;
+    mem_pattern_type_t pattern = pattern_tracker_get_pattern(tracker);
+    int64_t stride = tracker->detected_stride;
     if (stride == 0) {
         stride = 1;
     }
@@ -170,23 +199,26 @@ static size_t select_victim_predictive(opt_state_t *state, uint64_t current_page
             curr = (uint64_t)((int64_t)curr + stride);
             projected_horizon[i] = curr << 12;
         }
-    } else if (pattern == MEM_PATTERN_CYCLIC && state->tracker.detected_period > 0) {
-        uint32_t period = state->tracker.detected_period;
+    } else if (pattern == MEM_PATTERN_CYCLIC && tracker->detected_period > 0) {
+        uint32_t period = tracker->detected_period;
         for (size_t i = 0; i < depth; i++) {
             size_t hist_offset = (i % period);
             size_t slot;
-            if (state->tracker.window_count < PATTERN_WINDOW_SIZE) {
-                slot = (state->tracker.window_count >= period) ? (state->tracker.window_count - period + hist_offset) : 0;
+            if (tracker->window_count < PATTERN_WINDOW_SIZE) {
+                slot = (tracker->window_count >= period) ? (tracker->window_count - period + hist_offset) : 0;
             } else {
-                slot = (state->tracker.window_head + PATTERN_WINDOW_SIZE - period + hist_offset) % PATTERN_WINDOW_SIZE;
+                slot = (tracker->window_head + PATTERN_WINDOW_SIZE - period + hist_offset) % PATTERN_WINDOW_SIZE;
             }
-            projected_horizon[i] = state->tracker.window[slot].virt_page << 12;
+            projected_horizon[i] = tracker->window[slot].virt_page << 12;
         }
     } else {
-        return state->count - 1;
+        return opt_fallback_unpinned(state);
     }
 
     for (size_t f = 0; f < state->count; f++) {
+        if (state->entries[f].pinned) {
+            continue;
+        }
         uint64_t candidate_page = state->entries[f].virt_addr;
         size_t next_use = (size_t)-1;
 
@@ -202,7 +234,7 @@ static size_t select_victim_predictive(opt_state_t *state, uint64_t current_page
             return f;
         }
 
-        if (next_use > furthest_distance) {
+        if (victim_idx == (size_t)-1 || next_use > furthest_distance) {
             furthest_distance = next_use;
             victim_idx = f;
         }
@@ -246,12 +278,15 @@ static size_t calculate_affine_distance(const opt_affine_domain_t *dom, uint64_t
     }
 }
 
-static size_t select_victim_affine(opt_state_t *state, bool *out_is_infinite) {
-    size_t victim_idx = 0;
+static size_t select_victim_affine(const opt_state_t *state, bool *out_is_infinite) {
+    size_t victim_idx = (size_t)-1;
     size_t furthest_distance = 0;
     *out_is_infinite = false;
 
     for (size_t f = 0; f < state->count; f++) {
+        if (state->entries[f].pinned) {
+            continue;
+        }
         uint64_t page = state->entries[f].virt_addr;
         size_t dist = calculate_affine_distance(&state->affine_domain, page);
 
@@ -260,7 +295,7 @@ static size_t select_victim_affine(opt_state_t *state, bool *out_is_infinite) {
             return f;
         }
 
-        if (dist > furthest_distance) {
+        if (victim_idx == (size_t)-1 || dist > furthest_distance) {
             furthest_distance = dist;
             victim_idx = f;
         }
@@ -269,12 +304,15 @@ static size_t select_victim_affine(opt_state_t *state, bool *out_is_infinite) {
     return victim_idx;
 }
 
-static size_t select_victim_rip_learner(opt_state_t *state, bool *out_is_infinite) {
-    size_t victim_idx = 0;
+static size_t select_victim_rip_learner(const opt_state_t *state, bool *out_is_infinite) {
+    size_t victim_idx = (size_t)-1;
     uint8_t min_counter = 8;
     *out_is_infinite = false;
 
     for (size_t f = 0; f < state->count; f++) {
+        if (state->entries[f].pinned) {
+            continue;
+        }
         uint64_t rip = state->entries[f].faulting_rip;
         uint8_t c = 4;
         if (rip != 0) {
@@ -283,33 +321,41 @@ static size_t select_victim_rip_learner(opt_state_t *state, bool *out_is_infinit
                 c = state->rip_table[idx].counter;
             }
         }
-        if (c < min_counter) {
+        if (victim_idx == (size_t)-1 || c < min_counter) {
             min_counter = c;
             victim_idx = f;
         }
     }
 
-    if (min_counter <= 3) {
+    if (victim_idx != (size_t)-1 && min_counter <= 3) {
         *out_is_infinite = true;
     }
 
     return victim_idx;
 }
 
-static size_t select_victim_hybrid(opt_state_t *state, bool *out_is_infinite) {
+static size_t select_victim_hybrid(const opt_state_t *state, bool *out_is_infinite, opt_hybrid_reason_t *out_reason) {
+    *out_reason = OPT_HYBRID_NONE;
+
     /* 1. Try Affine Loop Solver first */
     if (state->affine_domain.active) {
         size_t aff_victim = select_victim_affine(state, out_is_infinite);
+        if (aff_victim == (size_t)-1) {
+            return (size_t)-1;
+        }
         if (*out_is_infinite) {
-            state->affine_optimal_evictions++;
+            *out_reason = OPT_HYBRID_AFFINE;
             return aff_victim;
         }
     }
 
     /* 2. Try RIP Learner */
     size_t rip_victim = select_victim_rip_learner(state, out_is_infinite);
+    if (rip_victim == (size_t)-1) {
+        return (size_t)-1;
+    }
     if (*out_is_infinite) {
-        state->rip_guided_evictions++;
+        *out_reason = OPT_HYBRID_RIP;
         return rip_victim;
     }
 
@@ -318,7 +364,28 @@ static size_t select_victim_hybrid(opt_state_t *state, bool *out_is_infinite) {
         return select_victim_affine(state, out_is_infinite);
     }
 
-    return state->count - 1;
+    return opt_fallback_unpinned(state);
+}
+
+static size_t opt_select_victim_unlocked(const opt_state_t *state,
+                                         pattern_tracker_t *tracker,
+                                         uint64_t virt_addr,
+                                         bool *out_is_infinite,
+                                         opt_hybrid_reason_t *out_hybrid_reason) {
+    *out_hybrid_reason = OPT_HYBRID_NONE;
+    switch (state->mode) {
+    case OPT_MODE_TRACE_GUIDED:
+        return select_victim_trace_guided(state, out_is_infinite);
+    case OPT_MODE_PREDICTIVE_HORIZON:
+        return select_victim_predictive(state, tracker, virt_addr, out_is_infinite);
+    case OPT_MODE_AFFINE_SOLVER:
+        return select_victim_affine(state, out_is_infinite);
+    case OPT_MODE_RIP_LEARNER:
+        return select_victim_rip_learner(state, out_is_infinite);
+    case OPT_MODE_HYBRID:
+    default:
+        return select_victim_hybrid(state, out_is_infinite, out_hybrid_reason);
+    }
 }
 
 int opt_package_reference_rip(opt_state_t *state, uint64_t virt_addr, uint64_t rip, bool is_write, uint64_t *out_evicted) {
@@ -332,54 +399,58 @@ int opt_package_reference_rip(opt_state_t *state, uint64_t virt_addr, uint64_t r
     }
 
     uint64_t flags = spinlock_irqsave(&state->lock);
-    state->stats.total_references++;
-    state->simulated_time += 10;
-
-    if (state->mode == OPT_MODE_PREDICTIVE_HORIZON) {
-        pattern_tracker_record(&state->tracker, virt_addr, is_write, state->simulated_time);
-    }
 
     /* Check for cache hit */
-    for (size_t i = 0; i < state->count; i++) {
-        if (state->entries[i].virt_addr == virt_addr) {
-            state->stats.hits++;
-            state->entries[i].accessed = 1;
-            if (is_write) {
-                state->entries[i].dirty = 1;
-            }
+    size_t existing_idx = opt_find_entry_unlocked(state, virt_addr);
+    if (existing_idx != (size_t)-1) {
+        state->stats.total_references++;
+        state->simulated_time += 10;
+        if (state->mode == OPT_MODE_PREDICTIVE_HORIZON) {
+            pattern_tracker_record(&state->tracker, virt_addr, is_write, state->simulated_time);
+        }
 
-            /* Reward RIP for cache hit */
-            if (state->entries[i].faulting_rip != 0) {
-                size_t h = rip_hash(state->entries[i].faulting_rip);
-                if (state->rip_table[h].valid && state->rip_table[h].rip_tag == state->entries[i].faulting_rip) {
-                    if (state->rip_table[h].counter < 7) {
-                        state->rip_table[h].counter += 2;
-                        if (state->rip_table[h].counter > 7) {
-                            state->rip_table[h].counter = 7;
-                        }
+        state->stats.hits++;
+        state->entries[existing_idx].accessed = 1;
+        if (is_write) {
+            state->entries[existing_idx].dirty = 1;
+        }
+
+        /* Reward RIP for cache hit */
+        if (state->entries[existing_idx].faulting_rip != 0) {
+            size_t h = rip_hash(state->entries[existing_idx].faulting_rip);
+            if (state->rip_table[h].valid && state->rip_table[h].rip_tag == state->entries[existing_idx].faulting_rip) {
+                if (state->rip_table[h].counter < 7) {
+                    state->rip_table[h].counter += 2;
+                    if (state->rip_table[h].counter > 7) {
+                        state->rip_table[h].counter = 7;
                     }
                 }
             }
-
-            state->current_step++;
-            if (state->affine_domain.active) {
-                state->affine_domain.current_iter++;
-            }
-            spinlock_irqrestore(&state->lock, flags);
-            return 0; /* Cache Hit */
         }
+
+        state->current_step++;
+        if (state->affine_domain.active) {
+            state->affine_domain.current_iter++;
+        }
+        spinlock_irqrestore(&state->lock, flags);
+        return 0; /* Cache Hit */
     }
 
-    /* Page Fault */
-    state->stats.faults++;
-
     if (state->count < state->capacity) {
+        state->stats.total_references++;
+        state->simulated_time += 10;
+        if (state->mode == OPT_MODE_PREDICTIVE_HORIZON) {
+            pattern_tracker_record(&state->tracker, virt_addr, is_write, state->simulated_time);
+        }
+        state->stats.faults++;
+
         /* Cold insertion without eviction */
         size_t idx = state->count++;
         state->entries[idx].virt_addr = virt_addr;
         state->entries[idx].faulting_rip = rip;
         state->entries[idx].accessed = 1;
         state->entries[idx].dirty = is_write ? 1 : 0;
+        state->entries[idx].pinned = 0;
 
         if (rip != 0) {
             size_t h = rip_hash(rip);
@@ -398,29 +469,37 @@ int opt_package_reference_rip(opt_state_t *state, uint64_t virt_addr, uint64_t r
         return 1; /* Fault without eviction */
     }
 
-    /* Eviction needed: execute online Belady MIN selection */
-    bool is_infinite = false;
-    size_t victim_idx;
+    /* Eviction needed: compute victim first so all-pinned failure leaves state intact */
+    pattern_tracker_t next_tracker = state->tracker;
+    spinlock_init(&next_tracker.lock);
+    uint64_t next_time = state->simulated_time + 10;
+    if (state->mode == OPT_MODE_PREDICTIVE_HORIZON) {
+        pattern_tracker_record(&next_tracker, virt_addr, is_write, next_time);
+    }
 
-    switch (state->mode) {
-    case OPT_MODE_TRACE_GUIDED:
-        victim_idx = select_victim_trace_guided(state, &is_infinite);
-        break;
-    case OPT_MODE_PREDICTIVE_HORIZON:
-        victim_idx = select_victim_predictive(state, virt_addr, &is_infinite);
-        break;
-    case OPT_MODE_AFFINE_SOLVER:
-        victim_idx = select_victim_affine(state, &is_infinite);
+    bool is_infinite = false;
+    opt_hybrid_reason_t hybrid_reason = OPT_HYBRID_NONE;
+    size_t victim_idx = opt_select_victim_unlocked(state, &next_tracker, virt_addr,
+                                                   &is_infinite, &hybrid_reason);
+    if (victim_idx == (size_t)-1) {
+        spinlock_irqrestore(&state->lock, flags);
+        return -2; /* All resident entries are pinned */
+    }
+
+    if (state->mode == OPT_MODE_PREDICTIVE_HORIZON) {
+        state->tracker = next_tracker;
+        spinlock_init(&state->tracker.lock);
+    }
+    state->simulated_time = next_time;
+    state->stats.total_references++;
+    state->stats.faults++;
+
+    if (state->mode == OPT_MODE_AFFINE_SOLVER ||
+        (state->mode == OPT_MODE_HYBRID && hybrid_reason == OPT_HYBRID_AFFINE)) {
         state->affine_optimal_evictions++;
-        break;
-    case OPT_MODE_RIP_LEARNER:
-        victim_idx = select_victim_rip_learner(state, &is_infinite);
+    } else if (state->mode == OPT_MODE_RIP_LEARNER ||
+               (state->mode == OPT_MODE_HYBRID && hybrid_reason == OPT_HYBRID_RIP)) {
         state->rip_guided_evictions++;
-        break;
-    case OPT_MODE_HYBRID:
-    default:
-        victim_idx = select_victim_hybrid(state, &is_infinite);
-        break;
     }
 
     /* Penalize victim RIP if evicted without sufficient reuses */
@@ -439,6 +518,7 @@ int opt_package_reference_rip(opt_state_t *state, uint64_t virt_addr, uint64_t r
     state->entries[victim_idx].faulting_rip = rip;
     state->entries[victim_idx].accessed = 1;
     state->entries[victim_idx].dirty = is_write ? 1 : 0;
+    state->entries[victim_idx].pinned = 0;
 
     if (rip != 0) {
         size_t h = rip_hash(rip);
@@ -497,4 +577,138 @@ void opt_package_reset(opt_state_t *state) {
     state->rip_guided_evictions = 0;
     state->affine_domain.active = false;
     spinlock_irqrestore(&state->lock, flags);
+}
+
+int opt_package_set_backing(opt_state_t *state, const page_backing_ops_t *backing) {
+    if (!state) {
+        return -1;
+    }
+    uint64_t flags = spinlock_irqsave(&state->lock);
+    if (backing) {
+        state->backing = *backing;
+    } else {
+        kmemset(&state->backing, 0, sizeof(state->backing));
+    }
+    spinlock_irqrestore(&state->lock, flags);
+    return 0;
+}
+
+int opt_package_set_pinned(opt_state_t *state, uint64_t virt_addr, bool pinned) {
+    if (!state) {
+        return -1;
+    }
+    virt_addr &= ~(4095ULL);
+    uint64_t flags = spinlock_irqsave(&state->lock);
+    size_t idx = opt_find_entry_unlocked(state, virt_addr);
+    if (idx == (size_t)-1) {
+        spinlock_irqrestore(&state->lock, flags);
+        return -1;
+    }
+    state->entries[idx].pinned = pinned ? 1 : 0;
+    spinlock_irqrestore(&state->lock, flags);
+    return 0;
+}
+
+bool opt_package_is_pinned(const opt_state_t *state, uint64_t virt_addr) {
+    if (!state) {
+        return false;
+    }
+    virt_addr &= ~(4095ULL);
+    opt_state_t *mut = (opt_state_t *)(uintptr_t)state;
+    uint64_t flags = spinlock_irqsave(&mut->lock);
+    size_t idx = opt_find_entry_unlocked(state, virt_addr);
+    bool pinned = (idx != (size_t)-1) && (state->entries[idx].pinned != 0);
+    spinlock_irqrestore(&mut->lock, flags);
+    return pinned;
+}
+
+bool opt_package_contains(const opt_state_t *state, uint64_t virt_addr) {
+    if (!state) {
+        return false;
+    }
+    virt_addr &= ~(4095ULL);
+    opt_state_t *mut = (opt_state_t *)(uintptr_t)state;
+    uint64_t flags = spinlock_irqsave(&mut->lock);
+    bool present = (opt_find_entry_unlocked(state, virt_addr) != (size_t)-1);
+    spinlock_irqrestore(&mut->lock, flags);
+    return present;
+}
+
+int opt_package_preview_eviction(const opt_state_t *state, uint64_t virt_addr, bool is_write,
+                                 bool *out_would_evict, uint64_t *out_victim_addr) {
+    if (!state || state->capacity == 0 || !out_would_evict || !out_victim_addr) {
+        return -1;
+    }
+    virt_addr &= ~(4095ULL);
+    *out_would_evict = false;
+    *out_victim_addr = OPT_INVALID_ADDR;
+
+    opt_state_t *mut = (opt_state_t *)(uintptr_t)state;
+    uint64_t flags = spinlock_irqsave(&mut->lock);
+
+    if (opt_find_entry_unlocked(state, virt_addr) != (size_t)-1 || state->count < state->capacity) {
+        spinlock_irqrestore(&mut->lock, flags);
+        return 0;
+    }
+
+    pattern_tracker_t tmp_tracker = state->tracker;
+    spinlock_init(&tmp_tracker.lock);
+    if (state->mode == OPT_MODE_PREDICTIVE_HORIZON) {
+        pattern_tracker_record(&tmp_tracker, virt_addr, is_write, state->simulated_time + 10);
+    }
+
+    bool is_infinite = false;
+    opt_hybrid_reason_t hybrid_reason = OPT_HYBRID_NONE;
+    size_t victim_idx = opt_select_victim_unlocked(state, &tmp_tracker, virt_addr,
+                                                   &is_infinite, &hybrid_reason);
+    if (victim_idx == (size_t)-1) {
+        spinlock_irqrestore(&mut->lock, flags);
+        return -2;
+    }
+
+    *out_would_evict = true;
+    *out_victim_addr = state->entries[victim_idx].virt_addr;
+    spinlock_irqrestore(&mut->lock, flags);
+    return 0;
+}
+
+int opt_package_record_reload_rip(opt_state_t *state, uint64_t virt_addr, uint64_t rip, bool is_write) {
+    if (!state || state->capacity == 0) {
+        return -1;
+    }
+    virt_addr &= ~(4095ULL);
+    uint64_t flags = spinlock_irqsave(&state->lock);
+    size_t idx = opt_find_entry_unlocked(state, virt_addr);
+    if (idx == (size_t)-1) {
+        spinlock_irqrestore(&state->lock, flags);
+        return opt_package_reference_rip(state, virt_addr, rip, is_write, NULL);
+    }
+
+    state->stats.total_references++;
+    state->stats.faults++;
+    state->simulated_time += 10;
+    if (state->mode == OPT_MODE_PREDICTIVE_HORIZON) {
+        pattern_tracker_record(&state->tracker, virt_addr, is_write, state->simulated_time);
+    }
+
+    state->entries[idx].accessed = 1;
+    if (is_write) {
+        state->entries[idx].dirty = 1;
+    }
+    if (rip != 0) {
+        state->entries[idx].faulting_rip = rip;
+        size_t h = rip_hash(rip);
+        if (!state->rip_table[h].valid || state->rip_table[h].rip_tag != rip) {
+            state->rip_table[h].rip_tag = rip;
+            state->rip_table[h].counter = 2;
+            state->rip_table[h].valid = 1;
+        }
+    }
+
+    state->current_step++;
+    if (state->affine_domain.active) {
+        state->affine_domain.current_iter++;
+    }
+    spinlock_irqrestore(&state->lock, flags);
+    return 0;
 }

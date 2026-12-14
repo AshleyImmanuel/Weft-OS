@@ -43,6 +43,7 @@ typedef struct opt_entry {
     uint64_t faulting_rip;
     uint8_t accessed;
     uint8_t dirty;
+    uint8_t pinned;
 } opt_entry_t;
 
 /* Online Belady OPT Package State */
@@ -75,6 +76,7 @@ typedef struct opt_state {
     uint64_t affine_optimal_evictions;
     uint64_t rip_guided_evictions;
 
+    page_backing_ops_t backing;
     spinlock_t lock;
 } opt_state_t;
 
@@ -91,5 +93,12 @@ int opt_package_reference_rip(opt_state_t *state, uint64_t virt_addr, uint64_t r
 
 void opt_package_get_stats(const opt_state_t *state, page_replacement_stats_t *out_stats);
 void opt_package_reset(opt_state_t *state);
+int opt_package_set_backing(opt_state_t *state, const page_backing_ops_t *backing);
+int opt_package_set_pinned(opt_state_t *state, uint64_t virt_addr, bool pinned);
+bool opt_package_is_pinned(const opt_state_t *state, uint64_t virt_addr);
+bool opt_package_contains(const opt_state_t *state, uint64_t virt_addr);
+int opt_package_preview_eviction(const opt_state_t *state, uint64_t virt_addr, bool is_write,
+                                 bool *out_would_evict, uint64_t *out_victim_addr);
+int opt_package_record_reload_rip(opt_state_t *state, uint64_t virt_addr, uint64_t rip, bool is_write);
 
 #endif /* ZEFITE_MM_OPT_PACKAGE_H */

@@ -50,6 +50,10 @@
 #define VMM_ERR_NOT_MAPPED      -4
 #define VMM_ERR_OOM             -5
 #define VMM_ERR_NULL            -6
+#define VMM_ERR_BUSY            -7
+#define VMM_ERR_NO_BACKING      -8
+#define VMM_ERR_IO              -9
+#define VMM_ERR_POLICY          -10
 
 typedef uint64_t page_table_entry_t;
 typedef page_table_entry_t page_table_t[VMM_ENTRIES_PER_TABLE];

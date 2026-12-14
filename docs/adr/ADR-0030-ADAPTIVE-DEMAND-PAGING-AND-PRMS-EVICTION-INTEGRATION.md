@@ -25,12 +25,13 @@ Phase EXP07 established the mathematical classification and pattern detection en
      - Under `MEM_PATTERN_LOCALIZED` (`ACTION_RETAIN_LIR`): Evict pages with the longest inter-reference interval, protecting low inter-reference recency (LIR) pages.
      - Under `MEM_PATTERN_UNKNOWN` / `MEM_PATTERN_RANDOM`: Fall back to second-chance CLOCK / LRU.
 
-3. **Demand Paging with Victim Invalidation (`vmm.c`)**:
+3. **Transactional Demand Paging, Zeroing, Pinning, and Backing (`vmm.c`)**:
    - `vmm_demand_page_adaptive(pml4, fault_addr, flags, adaptive_state, out_evicted_addr)`:
-     - Checks if resident pool is at capacity.
-     - If at capacity, executes adaptive eviction via PRMS recommendation.
-     - Unmaps the evicted virtual page from `pml4`, invalidates TLB via `vmm_invlpg()`, and recycles the physical frame.
-     - Maps the faulting address to the physical frame, marks it present and accessed, and inserts it into the adaptive pool.
+     - Verifies hardware `pml4` residency (`vmm_virt_to_phys`) independently of policy state so stale policy hits never return `VMM_OK` without a real present mapping or increment `hits`.
+     - Zero-fills every freshly allocated physical frame before mapping; if `backing.read_page` is registered, restores persisted contents (treating `PAGE_BACKING_NOT_FOUND` as fresh anonymous zero memory).
+     - Performs allocation, backing restore, and `vmm_map_page` before committing policy mutations or unmapping any victim, so OOM or mapping failure leaves resident data and policy accounting unchanged.
+     - Enforces resident pinning (`REPLACEMENT_ENTRY_PINNED` / `VMM_ERR_BUSY`) and victim preservation: dirty or non-zero victims require `backing.write_page` (`VMM_ERR_NO_BACKING` if absent; `VMM_ERR_IO` with full mapping rollback on write failure).
+     - `page_fault_dispatch()` remains telemetry/custom-handler based in production until user-fault policy integration is explicitly wired and authorized.
 
 4. **Zero Float / Pure Freestanding Compliance**:
    - All heuristics, fixed-point confidence weights, and statistics strictly use 64-bit integer arithmetic.

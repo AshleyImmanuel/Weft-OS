@@ -383,6 +383,74 @@ int opt_evaluate_trace(const uint64_t *trace, size_t trace_len, size_t capacity,
 /* 5. Adaptive Pattern-Aware Replacement Policy                               */
 /* -------------------------------------------------------------------------- */
 
+typedef enum adaptive_evict_kind {
+    ADAPTIVE_EVICT_LRU_OR_LIR = 0,
+    ADAPTIVE_EVICT_MRU,
+    ADAPTIVE_EVICT_BYPASS,
+    ADAPTIVE_EVICT_LIR_PROTECTED
+} adaptive_evict_kind_t;
+
+static size_t adaptive_find_entry_unlocked(const adaptive_state_t *state, uint64_t virt_addr) {
+    for (size_t i = 0; i < state->count; i++) {
+        if (state->entries[i].virt_addr == virt_addr) {
+            return i;
+        }
+    }
+    return (size_t)-1;
+}
+
+static int adaptive_select_victim_unlocked(const adaptive_state_t *state,
+                                         mem_pattern_action_t action,
+                                         uint64_t virt_addr,
+                                         size_t *out_victim_idx,
+                                         uint64_t *out_victim_addr,
+                                         adaptive_evict_kind_t *out_kind) {
+    if (action == ACTION_BYPASS_LRU) {
+        *out_victim_idx = (size_t)-1;
+        *out_victim_addr = virt_addr;
+        *out_kind = ADAPTIVE_EVICT_BYPASS;
+        return 0;
+    }
+
+    if (action == ACTION_MRU_DEFENSE) {
+        for (size_t k = 0; k < state->count; k++) {
+            if ((state->entries[k].flags & REPLACEMENT_ENTRY_PINNED) == 0) {
+                *out_victim_idx = k;
+                *out_victim_addr = state->entries[k].virt_addr;
+                *out_kind = ADAPTIVE_EVICT_MRU;
+                return 0;
+            }
+        }
+        return -2;
+    }
+
+    if (action == ACTION_RETAIN_LIR && state->capacity > 2 && state->count > 2) {
+        size_t search_start = state->count / 2;
+        for (size_t i = state->count; i > search_start; i--) {
+            size_t k = i - 1;
+            if (state->entries[k].accessed == 0 &&
+                (state->entries[k].flags & REPLACEMENT_ENTRY_PINNED) == 0) {
+                *out_victim_idx = k;
+                *out_victim_addr = state->entries[k].virt_addr;
+                *out_kind = ADAPTIVE_EVICT_LIR_PROTECTED;
+                return 0;
+            }
+        }
+    }
+
+    for (size_t i = state->count; i > 0; i--) {
+        size_t k = i - 1;
+        if ((state->entries[k].flags & REPLACEMENT_ENTRY_PINNED) == 0) {
+            *out_victim_idx = k;
+            *out_victim_addr = state->entries[k].virt_addr;
+            *out_kind = ADAPTIVE_EVICT_LRU_OR_LIR;
+            return 0;
+        }
+    }
+
+    return -2;
+}
+
 int adaptive_policy_init(adaptive_state_t *state, size_t capacity) {
     if (!state || capacity == 0 || capacity > REPLACEMENT_MAX_CAPACITY) {
         return -1;
@@ -406,44 +474,42 @@ int adaptive_policy_reference(adaptive_state_t *state, uint64_t virt_addr, bool 
     }
 
     uint64_t flags = spinlock_irqsave(&state->lock);
-    state->stats.total_references++;
-    state->simulated_time += 10;
-
-    /* Feed access to the pattern tracker */
-    pattern_tracker_record(&state->tracker, virt_addr, is_write, state->simulated_time);
-
-    uint64_t prefetch_page = 0;
-    mem_pattern_action_t action = pattern_tracker_get_action(&state->tracker, &prefetch_page);
 
     /* Check if page already exists in active frames */
-    for (size_t i = 0; i < state->count; i++) {
-        if (state->entries[i].virt_addr == virt_addr) {
-            state->stats.hits++;
-            page_frame_desc_t hit = state->entries[i];
-            hit.accessed = 1;
-            if (is_write) {
-                hit.dirty = 1;
-            }
+    size_t existing_idx = adaptive_find_entry_unlocked(state, virt_addr);
+    if (existing_idx != (size_t)-1) {
+        state->stats.total_references++;
+        state->simulated_time += 10;
+        pattern_tracker_record(&state->tracker, virt_addr, is_write, state->simulated_time);
+        state->stats.hits++;
 
-            /* MRU Promotion: shift down to position 0 */
-            for (size_t j = i; j > 0; j--) {
-                state->entries[j] = state->entries[j - 1];
-            }
-            state->entries[0] = hit;
-
-            spinlock_irqrestore(&state->lock, flags);
-            return 0; /* Cache Hit */
+        page_frame_desc_t hit = state->entries[existing_idx];
+        hit.accessed = 1;
+        if (is_write) {
+            hit.dirty = 1;
         }
+
+        /* MRU Promotion: shift down to position 0 */
+        for (size_t j = existing_idx; j > 0; j--) {
+            state->entries[j] = state->entries[j - 1];
+        }
+        state->entries[0] = hit;
+
+        spinlock_irqrestore(&state->lock, flags);
+        return 0; /* Cache Hit */
     }
 
-    /* Page Fault */
-    state->stats.faults++;
-
     if (state->count < state->capacity) {
+        state->stats.total_references++;
+        state->simulated_time += 10;
+        pattern_tracker_record(&state->tracker, virt_addr, is_write, state->simulated_time);
+        state->stats.faults++;
+
         /* Cold insertion at MRU (index 0) */
         for (size_t j = state->count; j > 0; j--) {
             state->entries[j] = state->entries[j - 1];
         }
+        kmemset(&state->entries[0], 0, sizeof(state->entries[0]));
         state->entries[0].virt_addr = virt_addr;
         state->entries[0].accessed = 1;
         state->entries[0].dirty = is_write ? 1 : 0;
@@ -453,53 +519,42 @@ int adaptive_policy_reference(adaptive_state_t *state, uint64_t virt_addr, bool 
         return 1; /* Fault without eviction */
     }
 
-    /* Eviction needed: Determine victim based on PRMS recommendation */
+    /* Eviction needed: compute action using temporary tracker so pinned failure never mutates state */
+    pattern_tracker_t next_tracker = state->tracker;
+    spinlock_init(&next_tracker.lock);
+    uint64_t next_time = state->simulated_time + 10;
+    pattern_tracker_record(&next_tracker, virt_addr, is_write, next_time);
+
+    uint64_t prefetch_page = 0;
+    mem_pattern_action_t action = pattern_tracker_get_action(&next_tracker, &prefetch_page);
+
+    size_t victim_idx = (size_t)-1;
     uint64_t victim_addr = REPLACEMENT_INVALID_ADDR;
+    adaptive_evict_kind_t evict_kind = ADAPTIVE_EVICT_LRU_OR_LIR;
+    if (adaptive_select_victim_unlocked(state, action, virt_addr,
+                                        &victim_idx, &victim_addr, &evict_kind) != 0) {
+        spinlock_irqrestore(&state->lock, flags);
+        return -2; /* All resident entries are pinned */
+    }
 
-    if (action == ACTION_BYPASS_LRU) {
-        /*
-         * Scan detected: Mark transient (HIR).
-         * Evict the newly referenced page directly to prevent polluting resident cache.
-         */
-        victim_addr = virt_addr;
+    state->tracker = next_tracker;
+    spinlock_init(&state->tracker.lock);
+    state->simulated_time = next_time;
+    state->stats.total_references++;
+    state->stats.faults++;
+
+    if (evict_kind == ADAPTIVE_EVICT_BYPASS) {
         state->scan_bypassed_evictions++;
-    } else if (action == ACTION_MRU_DEFENSE) {
-        /*
-         * Cyclical loop scan larger than cache detected (N > C).
-         * Under pure LRU, every reference misses (0% hit rate).
-         * Under MRU defense, evict the Most Recently Used page (index 0),
-         * preserving the older resident (C - 1) pages in cache.
-         */
-        victim_addr = state->entries[0].virt_addr;
-        state->entries[0].virt_addr = virt_addr;
-        state->entries[0].accessed = 1;
-        state->entries[0].dirty = is_write ? 1 : 0;
-        state->mru_defended_evictions++;
     } else {
-        /*
-         * Default / Localized / Strided:
-         * If ACTION_RETAIN_LIR, try to evict an entry from the older half
-         * whose accessed bit is zero, retaining low inter-reference recency pages.
-         */
-        size_t victim_idx = state->capacity - 1; /* Default LRU tail */
-
-        if (action == ACTION_RETAIN_LIR && state->capacity > 2) {
-            size_t search_start = state->capacity / 2;
-            for (size_t k = state->capacity - 1; k >= search_start; k--) {
-                if (state->entries[k].accessed == 0) {
-                    victim_idx = k;
-                    state->lir_protected_evictions++;
-                    break;
-                }
-            }
+        if (evict_kind == ADAPTIVE_EVICT_MRU) {
+            state->mru_defended_evictions++;
+        } else if (evict_kind == ADAPTIVE_EVICT_LIR_PROTECTED) {
+            state->lir_protected_evictions++;
         }
-
-        victim_addr = state->entries[victim_idx].virt_addr;
-
-        /* Shift entries down to victim_idx and insert new page at MRU (index 0) */
         for (size_t j = victim_idx; j > 0; j--) {
             state->entries[j] = state->entries[j - 1];
         }
+        kmemset(&state->entries[0], 0, sizeof(state->entries[0]));
         state->entries[0].virt_addr = virt_addr;
         state->entries[0].accessed = 1;
         state->entries[0].dirty = is_write ? 1 : 0;
@@ -530,9 +585,140 @@ void adaptive_policy_reset(adaptive_state_t *state) {
     }
     uint64_t flags = spinlock_irqsave(&state->lock);
     size_t cap = state->capacity;
+    page_backing_ops_t backing = state->backing;
     kmemset(state, 0, sizeof(adaptive_state_t));
     state->capacity = cap;
+    state->backing = backing;
     pattern_tracker_init(&state->tracker);
     spinlock_init(&state->lock);
     spinlock_irqrestore(&state->lock, flags);
+}
+
+int adaptive_policy_set_backing(adaptive_state_t *state, const page_backing_ops_t *backing) {
+    if (!state) {
+        return -1;
+    }
+    uint64_t flags = spinlock_irqsave(&state->lock);
+    if (backing) {
+        state->backing = *backing;
+    } else {
+        kmemset(&state->backing, 0, sizeof(state->backing));
+    }
+    spinlock_irqrestore(&state->lock, flags);
+    return 0;
+}
+
+int adaptive_policy_set_pinned(adaptive_state_t *state, uint64_t virt_addr, bool pinned) {
+    if (!state) {
+        return -1;
+    }
+    virt_addr &= ~(4095ULL);
+    uint64_t flags = spinlock_irqsave(&state->lock);
+    size_t idx = adaptive_find_entry_unlocked(state, virt_addr);
+    if (idx == (size_t)-1) {
+        spinlock_irqrestore(&state->lock, flags);
+        return -1;
+    }
+    if (pinned) {
+        state->entries[idx].flags |= REPLACEMENT_ENTRY_PINNED;
+    } else {
+        state->entries[idx].flags &= ~REPLACEMENT_ENTRY_PINNED;
+    }
+    spinlock_irqrestore(&state->lock, flags);
+    return 0;
+}
+
+bool adaptive_policy_is_pinned(const adaptive_state_t *state, uint64_t virt_addr) {
+    if (!state) {
+        return false;
+    }
+    virt_addr &= ~(4095ULL);
+    adaptive_state_t *mut = (adaptive_state_t *)(uintptr_t)state;
+    uint64_t flags = spinlock_irqsave(&mut->lock);
+    size_t idx = adaptive_find_entry_unlocked(state, virt_addr);
+    bool pinned = (idx != (size_t)-1) && ((state->entries[idx].flags & REPLACEMENT_ENTRY_PINNED) != 0);
+    spinlock_irqrestore(&mut->lock, flags);
+    return pinned;
+}
+
+bool adaptive_policy_contains(const adaptive_state_t *state, uint64_t virt_addr) {
+    if (!state) {
+        return false;
+    }
+    virt_addr &= ~(4095ULL);
+    adaptive_state_t *mut = (adaptive_state_t *)(uintptr_t)state;
+    uint64_t flags = spinlock_irqsave(&mut->lock);
+    bool present = (adaptive_find_entry_unlocked(state, virt_addr) != (size_t)-1);
+    spinlock_irqrestore(&mut->lock, flags);
+    return present;
+}
+
+int adaptive_policy_preview_eviction(const adaptive_state_t *state, uint64_t virt_addr, bool is_write,
+                                     bool *out_would_evict, uint64_t *out_victim_addr) {
+    if (!state || state->capacity == 0 || !out_would_evict || !out_victim_addr) {
+        return -1;
+    }
+    virt_addr &= ~(4095ULL);
+    *out_would_evict = false;
+    *out_victim_addr = REPLACEMENT_INVALID_ADDR;
+
+    adaptive_state_t *mut = (adaptive_state_t *)(uintptr_t)state;
+    uint64_t flags = spinlock_irqsave(&mut->lock);
+
+    if (adaptive_find_entry_unlocked(state, virt_addr) != (size_t)-1 || state->count < state->capacity) {
+        spinlock_irqrestore(&mut->lock, flags);
+        return 0;
+    }
+
+    pattern_tracker_t tmp_tracker = state->tracker;
+    spinlock_init(&tmp_tracker.lock);
+    pattern_tracker_record(&tmp_tracker, virt_addr, is_write, state->simulated_time + 10);
+
+    uint64_t prefetch_page = 0;
+    mem_pattern_action_t action = pattern_tracker_get_action(&tmp_tracker, &prefetch_page);
+
+    size_t victim_idx = (size_t)-1;
+    uint64_t victim_addr = REPLACEMENT_INVALID_ADDR;
+    adaptive_evict_kind_t evict_kind = ADAPTIVE_EVICT_LRU_OR_LIR;
+    int sel_rc = adaptive_select_victim_unlocked(state, action, virt_addr,
+                                                 &victim_idx, &victim_addr, &evict_kind);
+    spinlock_irqrestore(&mut->lock, flags);
+    if (sel_rc != 0) {
+        return -2;
+    }
+
+    *out_would_evict = true;
+    *out_victim_addr = victim_addr;
+    return 0;
+}
+
+int adaptive_policy_record_reload(adaptive_state_t *state, uint64_t virt_addr, bool is_write) {
+    if (!state || state->capacity == 0) {
+        return -1;
+    }
+    virt_addr &= ~(4095ULL);
+    uint64_t flags = spinlock_irqsave(&state->lock);
+    size_t idx = adaptive_find_entry_unlocked(state, virt_addr);
+    if (idx == (size_t)-1) {
+        spinlock_irqrestore(&state->lock, flags);
+        return adaptive_policy_reference(state, virt_addr, is_write, NULL);
+    }
+
+    state->stats.total_references++;
+    state->stats.faults++;
+    state->simulated_time += 10;
+    pattern_tracker_record(&state->tracker, virt_addr, is_write, state->simulated_time);
+
+    page_frame_desc_t reloaded = state->entries[idx];
+    reloaded.accessed = 1;
+    if (is_write) {
+        reloaded.dirty = 1;
+    }
+    for (size_t j = idx; j > 0; j--) {
+        state->entries[j] = state->entries[j - 1];
+    }
+    state->entries[0] = reloaded;
+
+    spinlock_irqrestore(&state->lock, flags);
+    return 0;
 }
