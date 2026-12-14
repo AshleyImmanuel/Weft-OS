@@ -389,14 +389,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## AR01 · Architectural gap · High
 
-- Owner items: 335-340,346-349. Status: OPEN.
+- Owner items: 335-340,346-349. Status: OPEN (boundary proposal ready for owner decision).
 - Source: kernel/CMakeLists.txt:5,19,30,45; CMakeLists.txt:283,290,302,305,308; kernel/sched/service.c:44,104,118; kernel/kernel_main.c:442.
 - Functions or target: service_launch_locked, kernel_main, zefite_kernel_objects (CMake target).
 - Execution path, root cause and observed behavior: Both kernel images consume one privileged object set containing drivers, filesystems, networking, desktop, AI and installer code. Service launch takes a kernel function pointer and can report running without a runnable worker.
 - Expected behavior and consequence: PRD invariants 3, 4 and 13 and ADR-0002 require isolation and an independent core. Packaging a separate archive does not establish a privilege boundary.
-- Proposed action: Decide the privileged boundary after memory, entry, scheduling and capability prerequisites. Require an execution acknowledgement before publishing running state.
+- Progress on the development branch: The link inventory was measured from the compiled object tree (146 objects, 4,690,088 object bytes; per-subsystem table in the proposal). The AI platform is already absent (ADR-0136 retirement verified in the inventory). Service liveness is enforced by the SV01 remediation (`SERVICE_STATE_RUNNING` only after a worker exists, fail-closed rollback). Component granularity is confirmed absent (only `ZEFITE_BUILD_KERNEL`/`ZEFITE_BUILD_TESTS` options exist). [ADR-0137](../docs/adr/ADR-0137-KERNEL-PRIVILEGED-BOUNDARY.md) proposes a three-stage boundary (severable build components; installer/desktop/bootmgr as Ring 3 services; driver isolation behind a kernel DMA/IRQ shim) with a target minimal privileged set and supervision/crash-isolation policy, marked PROPOSED pending the owner decision the architecture gate requires.
 - Regression check: Inspect the final link inventory, actual CPL and service liveness. Verify operation with optional services absent.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: Inventory, CPL documentation and service-liveness evidence complete. The "optional services absent" check is NOT RUN — not executable until Stage 1 component switches are approved and implemented. The boundary decision itself is owner-gated; this finding remains OPEN until a stage is approved, implemented and verified against the per-stage acceptance criteria in ADR-0137. [Phase report](../docs/phase-reports/PHASE_REPORT_AUDIT_AR01.md)
 
 ## TE01 · Architectural gap · High
 
