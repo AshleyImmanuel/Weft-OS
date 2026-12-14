@@ -22,7 +22,7 @@ int main(void) {
     pmm_set_base_address((uint64_t)g_phys);
     for (int i = 1; i < 512; i++) pmm_free_frame((uint64_t)g_phys + (uint64_t)i * PAGE_SIZE);
     kmalloc_init(g_heap, sizeof(g_heap));
-    vmm_init();
+    vmm_init(NULL);
     aspace_init_subsystem();
     timer_init(100);
     thread_init_subsystem();

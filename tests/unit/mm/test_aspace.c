@@ -35,7 +35,7 @@ static void init_test_environment(void) {
     kmalloc_init(mock_heap_arena, sizeof(mock_heap_arena));
 
     /* Initialize VMM */
-    vmm_init();
+    vmm_init(NULL);
 
     /* Initialize Aspace Subsystem */
     aspace_init_subsystem();

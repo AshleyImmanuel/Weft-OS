@@ -171,7 +171,7 @@ static inline void e2e_init_kernel_env(void) {
         pmm_free_frame((uint64_t)(uintptr_t)g_e2e_phys_pool + (uint64_t)i * PAGE_SIZE);
     }
     kmalloc_init(g_e2e_heap_pool, sizeof(g_e2e_heap_pool));
-    vmm_init();
+    vmm_init(NULL);
     aspace_init_subsystem();
     timer_init(100);
     thread_init_subsystem();

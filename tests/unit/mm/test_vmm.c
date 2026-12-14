@@ -35,16 +35,21 @@ static void test_bootstrap_allocation_failure(void) {
         for (size_t i = 1; i <= available; i++) {
             pmm_free_frame((uint64_t)mock_memory_pool + i * PAGE_SIZE);
         }
-        assert(vmm_init() == VMM_ERR_OOM);
+        assert(vmm_init(NULL) == VMM_ERR_OOM);
         assert(vmm_get_kernel_pml4() == NULL);
         assert(vmm_get_kernel_pml4_phys() == 0);
         assert(vmm_get_active_pml4() == 0);
         assert(pmm_get_free_frames() == available);
     }
     pmm_free_frame((uint64_t)mock_memory_pool + 4 * PAGE_SIZE);
-    assert(vmm_init() == VMM_OK);
-    assert(pmm_get_free_frames() == 0);
+    pmm_free_frame((uint64_t)mock_memory_pool + 5 * PAGE_SIZE);
+    assert(vmm_init(NULL) == VMM_OK);
+    /* Host construction consumes exactly PML4 + PDPT + PD + PT. */
+    assert(pmm_get_free_frames() == 1);
     assert(vmm_virt_to_phys(vmm_get_kernel_pml4(), PAGE_SIZE) == PAGE_SIZE);
+    assert(vmm_virt_to_phys(vmm_get_kernel_pml4(), 2 * PAGE_SIZE) == 2 * PAGE_SIZE);
+    /* Guard page 0 must remain unmapped. */
+    assert(vmm_virt_to_phys(vmm_get_kernel_pml4(), 0) == 0);
 }
 
 static void test_vmm_canonical(void) {
@@ -253,6 +258,109 @@ static void test_vmm_table_reclamation_and_bulk_flush(void) {
     printf("[PASS] test_vmm_table_reclamation_and_bulk_flush\n");
 }
 
+/* Phase-B regression: VMM_FLAG_HUGE requests are rejected at every entry
+   point (ADR-0135 amendment 2: 4 KiB leaves only). */
+static void test_vmm_huge_flag_rejected(void) {
+    init_mock_pmm();
+
+    uint64_t pml4_phys = pmm_alloc_frame();
+    page_table_t *pml4 = (page_table_t *)pml4_phys;
+    memset(pml4, 0, sizeof(page_table_t));
+
+    assert(vmm_map_page(pml4, 0x200000, 0x200000,
+                        VMM_FLAG_PRESENT | VMM_FLAG_HUGE) == VMM_ERR_UNSUPPORTED);
+    assert(vmm_map_range(pml4, 0x200000, 0x200000, 2 * 1024 * 1024,
+                         VMM_FLAG_PRESENT | VMM_FLAG_HUGE) == VMM_ERR_UNSUPPORTED);
+    /* set_permissions with HUGE must not corrupt an existing 4K mapping. */
+    assert(vmm_map_page(pml4, 0x200000, 0x300000, VMM_FLAG_PRESENT) == VMM_OK);
+    assert(vmm_set_permissions(pml4, 0x200000,
+                               VMM_FLAG_PRESENT | VMM_FLAG_HUGE) == VMM_ERR_UNSUPPORTED);
+    assert(vmm_virt_to_phys(pml4, 0x200000) == 0x300000);
+    assert(pmm_get_free_frames() > 0);
+
+    printf("[PASS] test_vmm_huge_flag_rejected\n");
+}
+
+/* Phase-B regression: range rounding overflow and physical width checks. */
+static void test_vmm_range_overflow_checks(void) {
+    init_mock_pmm();
+
+    uint64_t pml4_phys = pmm_alloc_frame();
+    page_table_t *pml4 = (page_table_t *)pml4_phys;
+    memset(pml4, 0, sizeof(page_table_t));
+
+    /* Size that wraps when rounded up to a page boundary. */
+    assert(vmm_map_range(pml4, 0x1000, 0x1000, SIZE_MAX - PAGE_SIZE + 2,
+                         VMM_FLAG_PRESENT) == VMM_ERR_OVERFLOW);
+    /* Size unrepresentable in pages. */
+    assert(vmm_map_range(pml4, 0x1000, 0x1000, SIZE_MAX,
+                         VMM_FLAG_PRESENT) == VMM_ERR_OVERFLOW);
+    /* Zero size is a no-op, not an error. */
+    assert(vmm_map_range(pml4, 0x1000, 0x1000, 0, VMM_FLAG_PRESENT) == VMM_OK);
+    assert(vmm_unmap_range(pml4, 0x1000, 0) == VMM_OK);
+
+    /* Physical address beyond the reported width (host reports 52 bits). */
+    assert(vmm_map_page(pml4, 0x1000, 1ULL << 53,
+                        VMM_FLAG_PRESENT) == VMM_ERR_OVERFLOW);
+    assert(vmm_map_range(pml4, 0x1000, 1ULL << 53, PAGE_SIZE,
+                         VMM_FLAG_PRESENT) == VMM_ERR_OVERFLOW);
+    /* The failed calls must not have consumed or mapped anything. */
+    assert(vmm_virt_to_phys(pml4, 0x1000) == 0);
+
+    printf("[PASS] test_vmm_range_overflow_checks\n");
+}
+
+/* Phase-B regression: unmap_range aggregates the first error but still
+   unmaps every valid page (VM05). */
+static void test_vmm_unmap_range_error_aggregation(void) {
+    init_mock_pmm();
+
+    uint64_t pml4_phys = pmm_alloc_frame();
+    page_table_t *pml4 = (page_table_t *)pml4_phys;
+    memset(pml4, 0, sizeof(page_table_t));
+
+    assert(vmm_map_range(pml4, 0x100000, 0x100000, 4 * PAGE_SIZE,
+                         VMM_FLAG_PRESENT) == VMM_OK);
+    /* Punch a hole in the middle. */
+    assert(vmm_unmap_page(pml4, 0x102000) == VMM_OK);
+
+    assert(vmm_unmap_range(pml4, 0x100000, 4 * PAGE_SIZE) == VMM_ERR_NOT_MAPPED);
+    /* Every page is gone despite the aggregated error. */
+    for (uint64_t v = 0x100000; v < 0x104000; v += PAGE_SIZE) {
+        assert(vmm_virt_to_phys(pml4, v) == 0);
+    }
+
+    printf("[PASS] test_vmm_unmap_range_error_aggregation\n");
+}
+
+/* Phase-B regression: unmap_page_ex reports the frame that was released. */
+static void test_vmm_unmap_page_ex_reports_frame(void) {
+    init_mock_pmm();
+
+    uint64_t pml4_phys = pmm_alloc_frame();
+    page_table_t *pml4 = (page_table_t *)pml4_phys;
+    memset(pml4, 0, sizeof(page_table_t));
+
+    assert(vmm_map_page(pml4, 0x100000, 0xABC000, VMM_FLAG_PRESENT) == VMM_OK);
+    uint64_t freed_phys = 0xDEAD0000;
+    assert(vmm_unmap_page_ex(pml4, 0x100000, false, &freed_phys) == VMM_OK);
+    assert(freed_phys == 0xABC000);
+    assert(vmm_unmap_page_ex(pml4, 0x100000, false, &freed_phys) == VMM_ERR_NOT_MAPPED);
+
+    printf("[PASS] test_vmm_unmap_page_ex_reports_frame\n");
+}
+
+/* Host translation contract: physical addresses translate identity so page
+   tables in the mock pool stay dereferenceable. The direct-map translation
+   mode is target behavior verified in QEMU. */
+static void test_vmm_phys_to_virt_host_contract(void) {
+    assert(vmm_direct_map_active() == false);
+    assert((uintptr_t)vmm_phys_to_virt(0x2000) == 0x2000);
+    assert((uintptr_t)vmm_phys_to_virt(0x100000ULL) == 0x100000ULL);
+
+    printf("[PASS] test_vmm_phys_to_virt_host_contract\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Virtual Memory Manager (4-Level Paging)\n");
     test_vmm_canonical();
@@ -264,6 +372,11 @@ int main(void) {
     test_vmm_permission_update();
     test_vmm_invalid_inputs();
     test_vmm_table_reclamation_and_bulk_flush();
+    test_vmm_huge_flag_rejected();
+    test_vmm_range_overflow_checks();
+    test_vmm_unmap_range_error_aggregation();
+    test_vmm_unmap_page_ex_reports_frame();
+    test_vmm_phys_to_virt_host_contract();
     printf("All virtual memory manager unit tests passed successfully!\n");
     return 0;
 }

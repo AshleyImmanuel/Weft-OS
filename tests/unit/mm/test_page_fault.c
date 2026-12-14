@@ -308,7 +308,7 @@ static uint64_t test_fault_clock(void) {
 static void test_per_aspace_fault_isolation_and_real_clock(void) {
     init_mock_pmm();
     assert(kmalloc_init(mock_heap_arena, sizeof(mock_heap_arena)) == 0);
-    assert(vmm_init() == VMM_OK);
+    assert(vmm_init(NULL) == VMM_OK);
     assert(aspace_init_subsystem() == ASPACE_OK);
 
     aspace_t *as_a = aspace_create();

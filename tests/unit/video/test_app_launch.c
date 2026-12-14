@@ -52,7 +52,7 @@ static void init_test_environment(void) {
         pmm_free_frame((uint64_t)g_phys_pool + (uint64_t)i * PAGE_SIZE);
     }
     kmalloc_init(g_heap_pool, sizeof(g_heap_pool));
-    vmm_init();
+    vmm_init(NULL);
     aspace_init_subsystem();
     timer_init(100);
     thread_init_subsystem();

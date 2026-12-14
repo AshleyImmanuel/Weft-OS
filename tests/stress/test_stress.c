@@ -113,7 +113,7 @@ static void test_vmm_stress(void) {
         pmm_free_frame(pmm_get_base_address() + i * PAGE_SIZE);
     }
 
-    vmm_init();
+    vmm_init(NULL);
     page_table_t *pml4 = vmm_get_kernel_pml4();
     assert(pml4 != NULL);
 

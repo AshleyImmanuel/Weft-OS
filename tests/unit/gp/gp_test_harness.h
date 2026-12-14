@@ -26,7 +26,7 @@ static inline void gp_test_init_kernel_env(void) {
         pmm_free_frame((uint64_t)g_gp_phys_pool + (uint64_t)i * PAGE_SIZE);
     }
     kmalloc_init(g_gp_heap_pool, sizeof(g_gp_heap_pool));
-    vmm_init();
+    vmm_init(NULL);
     aspace_init_subsystem();
     timer_init(100);
     thread_init_subsystem();
