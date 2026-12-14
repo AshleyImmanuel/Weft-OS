@@ -5,6 +5,7 @@
 #include "zefite/sched.h"
 #include "zefite/thread.h"
 #include "zefite/process.h"
+#include "zefite/identity.h"
 #include "zefite/timer.h"
 #include "zefite/mm/aspace.h"
 #include "zefite/mm/pmm.h"
@@ -195,7 +196,7 @@ static int64_t sys_mmap_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     }
 
     process_t *proc = process_get_current();
-    aspace_t *aspace = (proc != NULL && proc->aspace != NULL) ? proc->aspace : aspace_get_current();
+    aspace_t *aspace = (proc != NULL) ? proc->aspace : NULL;
     if (aspace == NULL) {
         return -ENOMEM;
     }
@@ -256,7 +257,7 @@ static int64_t sys_munmap_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     }
 
     process_t *proc = process_get_current();
-    aspace_t *aspace = (proc != NULL && proc->aspace != NULL) ? proc->aspace : aspace_get_current();
+    aspace_t *aspace = (proc != NULL) ? proc->aspace : NULL;
     if (aspace == NULL) {
         return -EINVAL;
     }
@@ -283,7 +284,7 @@ static int64_t sys_mprotect_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     }
 
     process_t *proc = process_get_current();
-    aspace_t *aspace = (proc != NULL && proc->aspace != NULL) ? proc->aspace : aspace_get_current();
+    aspace_t *aspace = (proc != NULL) ? proc->aspace : NULL;
     if (aspace == NULL) {
         return -EINVAL;
     }
@@ -501,7 +502,7 @@ static int64_t sys_open_handler(uint64_t a0, uint64_t a1, uint64_t a2,
 
     process_t *proc = process_get_current();
     if (proc == NULL) {
-        return -EINVAL;
+        return -EPERM;
     }
 
     size_t path_len = 0;
@@ -574,7 +575,16 @@ static int64_t sys_mount_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     }
 
     if (flags & VFS_MNT_REMOUNT) {
+        process_t *proc = process_get_current();
+        if (proc == NULL || proc->uid != UID_ROOT) {
+            return -EPERM;
+        }
         return (int64_t)vfs_remount(kmount_point, flags);
+    }
+
+    process_t *proc = process_get_current();
+    if (proc == NULL || proc->uid != UID_ROOT) {
+        return -EPERM;
     }
 
     char kdev[64];
@@ -613,6 +623,11 @@ static int64_t sys_umount_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     }
     if (copy_from_user(kmount_point, (const void *)umount_point, mp_len + 1) != 0) {
         return -EFAULT;
+    }
+
+    process_t *proc = process_get_current();
+    if (proc == NULL || proc->uid != UID_ROOT) {
+        return -EPERM;
     }
 
     return (int64_t)vfs_unmount(kmount_point);
@@ -765,14 +780,29 @@ static int64_t sys_service_ctrl_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     virt_addr_t uptr = (virt_addr_t)a2;
 
     switch (op) {
-        case SERVICE_CTRL_START:
+        case SERVICE_CTRL_START: {
+            process_t *proc = process_get_current();
+            if (proc == NULL || proc->uid != UID_ROOT) {
+                return -EPERM;
+            }
             return (int64_t)service_start(id);
+        }
 
-        case SERVICE_CTRL_STOP:
+        case SERVICE_CTRL_STOP: {
+            process_t *proc = process_get_current();
+            if (proc == NULL || proc->uid != UID_ROOT) {
+                return -EPERM;
+            }
             return (int64_t)service_stop(id, (int)a2);
+        }
 
-        case SERVICE_CTRL_RESTART:
+        case SERVICE_CTRL_RESTART: {
+            process_t *proc = process_get_current();
+            if (proc == NULL || proc->uid != UID_ROOT) {
+                return -EPERM;
+            }
             return (int64_t)service_restart(id);
+        }
 
         case SERVICE_CTRL_STATUS: {
             if (uptr == 0) {

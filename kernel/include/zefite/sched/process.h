@@ -49,6 +49,9 @@ typedef struct process {
 
     uid_t uid;                    /* User ID owner */
     gid_t gid;                    /* Primary group ID owner */
+
+    uint32_t ref_count;           /* Lifetime references (1 for live table entry + active lookups) */
+    bool published;               /* True once fully initialized and published in process_table */
 } process_t;
 
 /* Subsystem initialization */
@@ -56,7 +59,12 @@ int process_init_subsystem(void);
 
 /* Process creation and lookup */
 process_t *process_create(const char *name, process_t *parent, aspace_t *aspace);
+process_t *process_create_kernel(const char *name, aspace_t *aspace);
 process_t *process_lookup(pid_t pid);
+process_t *process_lookup_ref(pid_t pid);
+void process_ref(process_t *proc);
+void process_unref(process_t *proc);
+uint32_t process_get_ref_count(const process_t *proc);
 process_t *process_get_kernel_process(void);
 process_t *process_get_current(void);
 void process_set_current(process_t *proc);

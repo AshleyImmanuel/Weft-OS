@@ -4,6 +4,7 @@
 #include <string.h>
 #include <assert.h>
 #include "zefite/process.h"
+#include "zefite/identity.h"
 #include "zefite/thread.h"
 #include "zefite/sched.h"
 #include "zefite/timer.h"
@@ -266,6 +267,125 @@ static void test_process_orphan_reparenting(void) {
     printf("[PASS] test_process_orphan_reparenting\n");
 }
 
+static void test_process_deferred_publication_and_failed_creation(void) {
+    setup_test_environment();
+
+    size_t baseline_count = process_get_count();
+    process_t *live = process_create("live_proc", NULL, NULL);
+    assert(live != NULL);
+    assert(live->published == true);
+    assert(live->state == PROCESS_STATE_READY);
+    assert(process_get_ref_count(live) == 1);
+    assert(process_get_count() == baseline_count + 1);
+
+    /* Drain remaining PMM frames so aspace_create() fails inside process_create */
+    uint64_t drained_frames[MOCK_FRAMES];
+    size_t drained_count = 0;
+    while (drained_count < MOCK_FRAMES) {
+        uint64_t f = pmm_alloc_frame();
+        if (f == PMM_FRAME_INVALID) {
+            break;
+        }
+        drained_frames[drained_count++] = f;
+    }
+
+    process_t *failed = process_create("oom_proc", NULL, NULL);
+    assert(failed == NULL);
+    assert(process_get_count() == baseline_count + 1);
+
+    /* Ensure no partial PCB was published in process_table */
+    for (pid_t pid = 1; pid < 32; pid++) {
+        if (pid != live->pid) {
+            assert(process_lookup(pid) == NULL);
+            assert(process_lookup_ref(pid) == NULL);
+        }
+    }
+
+    for (size_t i = 0; i < drained_count; i++) {
+        pmm_free_frame(drained_frames[i]);
+    }
+
+    process_destroy(live);
+    assert(process_get_count() == baseline_count);
+    assert(process_create("after_dead_parent", live, NULL) == NULL);
+
+    printf("[PASS] test_process_deferred_publication_and_failed_creation\n");
+}
+
+static void test_process_retained_lookup_across_reap(void) {
+    setup_test_environment();
+
+    process_t *parent = process_create("retain_parent", NULL, NULL);
+    assert(parent != NULL);
+    process_t *child = process_create("retain_child", parent, NULL);
+    assert(child != NULL);
+    pid_t child_pid = child->pid;
+
+    process_exit(child, 55);
+
+    /* Retained lookup acquires an extra reference surviving concurrent reap/destroy */
+    process_t *held = process_lookup_ref(child_pid);
+    assert(held == child);
+    assert(process_get_ref_count(held) == 2);
+
+    int status = 0;
+    assert(process_wait(parent, child_pid, &status) == child_pid);
+    assert(status == 55);
+
+    /* Unlinked from table immediately, but PCB remains valid while held reference lives */
+    assert(process_lookup(child_pid) == NULL);
+    assert(process_lookup_ref(child_pid) == NULL);
+    assert(held->state == PROCESS_STATE_DEAD);
+    assert(process_get_ref_count(held) == 1);
+
+    process_unref(held);
+    process_destroy(parent);
+
+    printf("[PASS] test_process_retained_lookup_across_reap\n");
+}
+
+static void test_process_credential_defaults_and_current_isolation(void) {
+    setup_test_environment();
+
+    process_t *kproc = process_get_kernel_process();
+    assert(kproc != NULL);
+    assert(process_get_uid(kproc) == UID_ROOT);
+    assert(process_get_gid(kproc) == GID_ROOT);
+
+    /* Parentless user process must default to unprivileged UID_USER/GID_USER */
+    process_t *user_proc = process_create("unpriv_app", NULL, NULL);
+    assert(user_proc != NULL);
+    assert(process_get_uid(user_proc) == UID_USER);
+    assert(process_get_gid(user_proc) == GID_USER);
+
+    /* Trusted kernel bootstrap creates privileged UID_ROOT/GID_ROOT process */
+    process_t *kern_svc = process_create_kernel("trusted_svc", NULL);
+    assert(kern_svc != NULL);
+    assert(process_get_uid(kern_svc) == UID_ROOT);
+    assert(process_get_gid(kern_svc) == GID_ROOT);
+    assert(kern_svc->parent == kproc);
+
+    /* Missing current process must return NULL rather than falling back to kernel_process */
+    process_set_current(NULL);
+    assert(process_get_current() == NULL);
+    assert(process_set_credentials(user_proc, UID_ROOT, GID_ROOT) == -EPERM);
+
+    /* Unprivileged process cannot elevate credentials */
+    process_set_current(user_proc);
+    assert(process_set_credentials(user_proc, UID_ROOT, GID_ROOT) == -EPERM);
+
+    /* Root kernel process can set credentials */
+    process_set_current(kproc);
+    assert(process_set_credentials(user_proc, 2000, 2000) == 0);
+    assert(process_get_uid(user_proc) == 2000);
+    assert(process_get_gid(user_proc) == 2000);
+
+    process_destroy(user_proc);
+    process_destroy(kern_svc);
+
+    printf("[PASS] test_process_credential_defaults_and_current_isolation\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Process Lifecycle Model (process_t)\n");
     test_process_init();
@@ -274,6 +394,9 @@ int main(void) {
     test_process_exit_and_wait();
     test_process_wait_any();
     test_process_orphan_reparenting();
+    test_process_deferred_publication_and_failed_creation();
+    test_process_retained_lookup_across_reap();
+    test_process_credential_defaults_and_current_isolation();
     printf("All process lifecycle unit tests passed successfully!\n");
     return 0;
 }

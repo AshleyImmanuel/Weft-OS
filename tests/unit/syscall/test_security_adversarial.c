@@ -5,6 +5,7 @@
 #include <assert.h>
 
 #include "zefite/syscall.h"
+#include "zefite/identity.h"
 #include "zefite/capability.h"
 #include "zefite/ipc.h"
 #include "zefite/service.h"
@@ -274,6 +275,7 @@ static void test_adversarial_syscall_abi_fuzzing(void) {
 
 static void test_adversarial_supervisor_crash_storm(void) {
     printf("[TEST] Supervisor Crash Storm: rapid crash bursts, unauthorized control ops... ");
+    process_set_current(process_get_kernel_process());
 
     service_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -291,9 +293,10 @@ static void test_adversarial_supervisor_crash_storm(void) {
     for (int i = 0; i < 20; i++) {
         service_status_t status;
         if (service_get_status(id, &status) == 0 && status.pid != PROCESS_INVALID_PID) {
-            process_t *proc = process_lookup(status.pid);
+            process_t *proc = process_lookup_ref(status.pid);
             if (proc != NULL) {
                 process_exit(proc, -1);
+                process_unref(proc);
             }
         }
     }
@@ -414,6 +417,50 @@ static void test_mmap_process_isolation_and_wx_policy(void) {
     printf("PASS\n");
 }
 
+static void test_unprivileged_and_missing_current_isolation(void) {
+    printf("[TEST] Process Credentials: missing-current and unprivileged parentless isolation... ");
+
+    service_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    strncpy(cfg.name, "sys.priv_guard", sizeof(cfg.name));
+    cfg.restart_policy = SERVICE_RESTART_NEVER;
+    service_id_t svc_id = 0;
+    assert(service_register(&cfg, &svc_id) == 0);
+
+    const char *dev = "/dev/vda";
+    const char *mp = "/mnt/test";
+    const char *fs = "ext2";
+    const char *path = "/etc/version";
+
+    /* Missing-current process must fail closed without falling back to kernel_process */
+    process_set_current(NULL);
+    assert(process_get_current() == NULL);
+    assert(syscall_dispatch(SYS_open, (uint64_t)path, 0, 0, 0, 0, 0) == -EPERM);
+    assert(syscall_dispatch(SYS_mmap, 0, PAGE_SIZE, SYS_PROT_READ, 0, 0, 0) == -ENOMEM);
+    assert(syscall_dispatch(SYS_mount, (uint64_t)dev, (uint64_t)mp, (uint64_t)fs, 0, 0, 0) == -EPERM);
+    assert(syscall_dispatch(SYS_umount, (uint64_t)mp, 0, 0, 0, 0, 0) == -EPERM);
+    assert(syscall_dispatch(SYS_service_ctrl, SERVICE_CTRL_START, svc_id, 0, 0, 0, 0) == -EPERM);
+
+    /* Parentless process defaults to UID_USER and cannot invoke privileged syscalls */
+    process_t *unpriv = process_create("unpriv_proc", NULL, NULL);
+    assert(unpriv != NULL);
+    assert(process_get_uid(unpriv) == UID_USER);
+    assert(process_get_gid(unpriv) == GID_USER);
+
+    process_set_current(unpriv);
+    assert(syscall_dispatch(SYS_mount, (uint64_t)dev, (uint64_t)mp, (uint64_t)fs, 0, 0, 0) == -EPERM);
+    assert(syscall_dispatch(SYS_umount, (uint64_t)mp, 0, 0, 0, 0, 0) == -EPERM);
+    assert(syscall_dispatch(SYS_service_ctrl, SERVICE_CTRL_START, svc_id, 0, 0, 0, 0) == -EPERM);
+    assert(syscall_dispatch(SYS_service_ctrl, SERVICE_CTRL_STOP, svc_id, 0, 0, 0, 0) == -EPERM);
+    assert(syscall_dispatch(SYS_service_ctrl, SERVICE_CTRL_RESTART, svc_id, 0, 0, 0, 0) == -EPERM);
+    assert(process_set_credentials(unpriv, UID_ROOT, GID_ROOT) == -EPERM);
+
+    process_set_current(process_get_kernel_process());
+    process_destroy(unpriv);
+    assert(service_unregister(svc_id) == 0);
+    printf("PASS\n");
+}
+
 int main(void) {
     printf("=== Zefite OS Unit Tests: Phase P11 Security Boundary Adversarial Testing ===\n");
     setup_test_environment();
@@ -425,6 +472,7 @@ int main(void) {
     test_adversarial_supervisor_crash_storm();
     test_waitpid_failed_status_preserves_reap();
     test_mmap_process_isolation_and_wx_policy();
+    test_unprivileged_and_missing_current_isolation();
 
     printf("All Phase P11 Security Boundary Adversarial Tests Passed Successfully!\n");
     return 0;

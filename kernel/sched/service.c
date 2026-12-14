@@ -55,11 +55,11 @@ static int service_launch_locked(service_descriptor_t *desc, bool is_restart) {
     }
 
     aspace_t *asp = aspace_create();
-    process_t *proc = process_create(desc->config.name, process_get_kernel_process(), asp);
+    process_t *proc = process_create_kernel(desc->config.name, asp);
+    if (asp != NULL) {
+        aspace_unref(asp);
+    }
     if (proc == NULL) {
-        if (asp != NULL) {
-            aspace_unref(asp);
-        }
         desc->state = SERVICE_STATE_FAILED;
         return -ENOMEM;
     }
@@ -288,9 +288,10 @@ int service_stop(service_id_t id, int exit_code) {
     spinlock_irqrestore(&supervisor_lock, flags);
 
     if (target_pid != PROCESS_INVALID_PID) {
-        process_t *proc = process_lookup(target_pid);
+        process_t *proc = process_lookup_ref(target_pid);
         if (proc != NULL) {
             process_exit(proc, exit_code);
+            process_unref(proc);
         }
     }
 

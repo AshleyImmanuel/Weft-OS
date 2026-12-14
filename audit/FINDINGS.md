@@ -269,14 +269,13 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## PR01 · Confirmed defect · High
 
-- Owner items: 162,167-169,172,176,179-180. Status: OPEN.
+- Owner items: 162,167-169,172,176,179-180. Status: RESOLVED on the development branch.
 - Source: kernel/sched/process.c:65,119,135,139,149,153,179,184.
 - Functions or target: process_create, process_lookup, process_get_current.
-- Execution path, root cause and observed behavior: process_create publishes a table pointer before credentials, handles and address space finish initialization. process_lookup returns a borrowed pointer after unlocking. Parentless and missing-current paths also use privileged defaults.
-- Expected behavior and consequence: Only initialized live objects may be discoverable. Failure must not expose a partial PCB. Whether privileged defaults are reachable by users needs separate verification.
-- Proposed action: Publish only on successful completion and define retained lookup and trusted kernel bootstrap APIs.
+- Execution path, root cause and observed behavior: `process_create` previously inserted `proc` into `process_table` and incremented `active_process_count` before initializing credentials, handles, address space, and parent linkage; `process_lookup` returned an unretained borrowed pointer after unlocking; `process_get_current` silently fell back to `&kernel_process` on missing-current paths, parentless `process_create` assigned `uid=0`/`gid=0`, and privileged syscalls (`SYS_mount`, `SYS_umount`, `SYS_service_ctrl`) and `process_set_credentials` lacked strict root checks.
+- Fix: Updated [process.h](../kernel/include/zefite/sched/process.h) and [process.c](../kernel/sched/process.c) so `process_create` initializes PCB state, handles, credentials, and `aspace` in `PROCESS_STATE_EMBRYO` and links/publishes into `process_table` only on complete success; added retained-lifetime APIs (`process_lookup_ref`, `process_ref`, `process_unref`, `process_get_ref_count`) and gated `process_free_resources` on `ref_count == 0 && !published`; defaulted parentless `process_create` to `UID_USER`/`GID_USER` while adding trusted `process_create_kernel` (`UID_ROOT`/`GID_ROOT`); removed the `&kernel_process` fallback from `process_get_current`; updated [service.c](../kernel/sched/service.c) to launch via `process_create_kernel` and look up via `process_lookup_ref`/`process_unref`; enforced `curr != NULL && curr->uid == UID_ROOT` in `process_set_credentials` and in [syscall.c](../kernel/syscall/syscall.c) (`sys_mount_handler`, `sys_umount_handler`, `sys_service_ctrl_handler` mutating ops, plus non-NULL `proc` / `proc->aspace` in `sys_open_handler` and `sys_mmap`/`sys_munmap`/`sys_mprotect`).
 - Regression check: Observe visibility across failed creation and concurrent lookup/reap. Verify credentials at each legitimate entry.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `unit_tests_process` (including `test_process_deferred_publication_and_failed_creation`, `test_process_retained_lookup_across_reap`, `test_process_credential_defaults_and_current_isolation`), `unit_tests_security_adversarial` (including `test_unprivileged_and_missing_current_isolation`), `138/138` CTest targets, clean production build, and headless/VGA QEMU live-USB boots passed. Existing borrowed `process_lookup` remains for synchronous single-thread unit tests; kernel callers should use `process_lookup_ref`/`process_unref`. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_PR01.md)
 
 ## CP01 · Confirmed defect · Critical
 
