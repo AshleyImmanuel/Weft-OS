@@ -175,6 +175,7 @@ static int init_memory(struct zefite_boot_info *info, uintptr_t image_start, uin
 static int init_tasks(void) {
     /* Initialize Timer Subsystem (100 Hz = 10 ms per tick) */
     timer_init(TIMER_DEFAULT_FREQ_HZ);
+    page_fault_set_clock_hook(timer_get_uptime_ms);
 
     /* Initialize Thread Subsystem */
     if (thread_init_subsystem() != 0) return -1;

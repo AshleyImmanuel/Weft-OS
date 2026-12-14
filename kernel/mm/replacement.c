@@ -88,10 +88,11 @@ void fifo_policy_reset(fifo_state_t *state) {
         return;
     }
     uint64_t flags = spinlock_irqsave(&state->lock);
-    size_t cap = state->capacity;
-    kmemset(state, 0, sizeof(fifo_state_t));
-    state->capacity = cap;
-    spinlock_init(&state->lock);
+    kmemset(state->entries, 0, sizeof(state->entries));
+    state->count = 0;
+    state->head = 0;
+    state->tail = 0;
+    kmemset(&state->stats, 0, sizeof(state->stats));
     spinlock_irqrestore(&state->lock, flags);
 }
 
@@ -195,10 +196,9 @@ void lru_policy_reset(lru_state_t *state) {
         return;
     }
     uint64_t flags = spinlock_irqsave(&state->lock);
-    size_t cap = state->capacity;
-    kmemset(state, 0, sizeof(lru_state_t));
-    state->capacity = cap;
-    spinlock_init(&state->lock);
+    kmemset(state->entries, 0, sizeof(state->entries));
+    state->count = 0;
+    kmemset(&state->stats, 0, sizeof(state->stats));
     spinlock_irqrestore(&state->lock, flags);
 }
 
@@ -299,10 +299,10 @@ void clock_policy_reset(clock_state_t *state) {
         return;
     }
     uint64_t flags = spinlock_irqsave(&state->lock);
-    size_t cap = state->capacity;
-    kmemset(state, 0, sizeof(clock_state_t));
-    state->capacity = cap;
-    spinlock_init(&state->lock);
+    kmemset(state->entries, 0, sizeof(state->entries));
+    state->count = 0;
+    state->hand = 0;
+    kmemset(&state->stats, 0, sizeof(state->stats));
     spinlock_irqrestore(&state->lock, flags);
 }
 
@@ -584,13 +584,14 @@ void adaptive_policy_reset(adaptive_state_t *state) {
         return;
     }
     uint64_t flags = spinlock_irqsave(&state->lock);
-    size_t cap = state->capacity;
-    page_backing_ops_t backing = state->backing;
-    kmemset(state, 0, sizeof(adaptive_state_t));
-    state->capacity = cap;
-    state->backing = backing;
-    pattern_tracker_init(&state->tracker);
-    spinlock_init(&state->lock);
+    kmemset(state->entries, 0, sizeof(state->entries));
+    state->count = 0;
+    pattern_tracker_reset(&state->tracker);
+    kmemset(&state->stats, 0, sizeof(state->stats));
+    state->simulated_time = 0;
+    state->mru_defended_evictions = 0;
+    state->scan_bypassed_evictions = 0;
+    state->lir_protected_evictions = 0;
     spinlock_irqrestore(&state->lock, flags);
 }
 

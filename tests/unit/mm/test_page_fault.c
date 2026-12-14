@@ -7,6 +7,8 @@
 #include <string.h>
 
 #include "zefite/mm/fault.h"
+#include "zefite/mm/aspace.h"
+#include "zefite/mm/heap.h"
 #include "zefite/mm/vmm.h"
 #include "zefite/mm/pmm.h"
 
@@ -296,6 +298,106 @@ static void test_boundary_error_handling(void) {
     printf("[PASS] test_boundary_error_handling\n");
 }
 
+static uint8_t mock_heap_arena[64 * 1024];
+static uint64_t mock_clock_ms = 0;
+
+static uint64_t test_fault_clock(void) {
+    return mock_clock_ms;
+}
+
+static void test_per_aspace_fault_isolation_and_real_clock(void) {
+    init_mock_pmm();
+    assert(kmalloc_init(mock_heap_arena, sizeof(mock_heap_arena)) == 0);
+    assert(vmm_init() == VMM_OK);
+    assert(aspace_init_subsystem() == ASPACE_OK);
+
+    aspace_t *as_a = aspace_create();
+    aspace_t *as_b = aspace_create();
+    assert(as_a != NULL && as_b != NULL);
+
+    page_fault_reset_stats();
+    page_fault_enable_prms(true);
+
+    struct interrupt_frame frame;
+    memset(&frame, 0, sizeof(frame));
+    frame.int_no = 14;
+
+    /* Without clock hook, elapsed interval remains 0 (no synthetic +=10 increments) */
+    page_fault_set_clock_hook(NULL);
+    for (uint64_t i = 0; i < 4; i++) {
+        page_fault_dispatch_for(as_a, 0x100000ULL + i * PAGE_SIZE, PF_ERR_USER, &frame);
+    }
+
+    int64_t mean_unwired = -1;
+    uint64_t refs_a = 0;
+    pattern_tracker_get_stats(page_fault_get_aspace_tracker(as_a), &refs_a, NULL, &mean_unwired, NULL);
+    assert(refs_a == 4);
+    assert(mean_unwired == 0);
+
+    /* With real monotonic clock hook, inter-fault mean reflects real elapsed ms */
+    page_fault_reset_aspace_stats(as_a);
+    page_fault_set_clock_hook(test_fault_clock);
+    const uint64_t seq_times[5] = { 100, 130, 160, 190, 220 };
+    for (uint64_t i = 0; i < 5; i++) {
+        mock_clock_ms = seq_times[i];
+        page_fault_dispatch_for(as_a, 0x200000ULL + i * PAGE_SIZE, PF_ERR_USER, &frame);
+    }
+
+    struct page_fault_stats stats_a;
+    struct page_fault_stats stats_b;
+    page_fault_get_aspace_stats(as_a, &stats_a);
+    page_fault_get_aspace_stats(as_b, &stats_b);
+    assert(stats_a.total_faults == 5);
+    assert(stats_a.fault_event_samples == 5);
+    assert(stats_a.prms_evaluations == 5);
+    assert(stats_b.total_faults == 0);
+    assert(stats_b.fault_event_samples == 0);
+
+    int64_t mean_a = 0;
+    pattern_tracker_get_stats(page_fault_get_aspace_tracker(as_a), &refs_a, NULL, &mean_a, NULL);
+    assert(refs_a == 5);
+    assert(mean_a == 30);
+    assert(pattern_tracker_get_pattern(page_fault_get_aspace_tracker(as_a)) == MEM_PATTERN_SEQUENTIAL);
+    assert(pattern_tracker_get_pattern(page_fault_get_aspace_tracker(as_b)) == MEM_PATTERN_UNKNOWN);
+
+    /* Switching active address space routes page_fault_dispatch() to as_b without polluting as_a */
+    assert(aspace_switch(as_b) == ASPACE_OK);
+    const uint64_t cyc_pages[6] = { 0x400000, 0x500000, 0x600000, 0x400000, 0x500000, 0x600000 };
+    for (size_t i = 0; i < 6; i++) {
+        mock_clock_ms = 500 + (uint64_t)i * 50;
+        page_fault_dispatch(cyc_pages[i], PF_ERR_USER | PF_ERR_WRITE, &frame);
+    }
+
+    page_fault_get_aspace_stats(as_a, &stats_a);
+    page_fault_get_aspace_stats(as_b, &stats_b);
+    assert(stats_a.total_faults == 5);
+    assert(stats_b.total_faults == 6);
+    assert(stats_b.write_faults == 6);
+    assert(stats_b.fault_event_samples == 6);
+    assert(pattern_tracker_get_pattern(page_fault_get_aspace_tracker(as_a)) == MEM_PATTERN_SEQUENTIAL);
+    assert(pattern_tracker_get_pattern(page_fault_get_aspace_tracker(as_b)) == MEM_PATTERN_CYCLIC);
+
+    int64_t mean_b = 0;
+    pattern_tracker_get_stats(page_fault_get_aspace_tracker(as_b), NULL, NULL, &mean_b, NULL);
+    assert(mean_b == 50);
+
+    /* Resetting as_a does not disturb as_b */
+    page_fault_reset_aspace_stats(as_a);
+    page_fault_get_aspace_stats(as_a, &stats_a);
+    page_fault_get_aspace_stats(as_b, &stats_b);
+    assert(stats_a.total_faults == 0);
+    assert(stats_b.total_faults == 6);
+
+    page_fault_set_clock_hook(NULL);
+    page_fault_enable_prms(false);
+    assert(aspace_switch_kernel() == ASPACE_OK);
+    aspace_unref(as_a);
+    aspace_unref(as_b);
+    page_fault_reset_stats();
+
+    printf("[PASS] test_per_aspace_fault_isolation_and_real_clock\n");
+}
+
 int main(void) {
     printf("Starting Zefite OS Unit Tests: Page Fault Dispatcher & Telemetry...\n");
 
@@ -305,6 +407,7 @@ int main(void) {
     test_pte_accessed_and_dirty_telemetry();
     test_demand_paging_simulation();
     test_boundary_error_handling();
+    test_per_aspace_fault_isolation_and_real_clock();
 
     printf("All Unit Tests Passed Successfully!\n");
     return 0;

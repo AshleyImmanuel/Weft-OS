@@ -116,7 +116,8 @@ PRMS detects a **Phase Transition**, signaling that the working set has expanded
 
 ## Invariants and Safety Guarantees
 
-1. **Static Memory Bound**: All internal tables, sliding windows, and statistical structures are statically sized ($N = 16$, max tracked processes = 32). Zero runtime `kmalloc`.
+1. **Static Memory Bound**: All internal tables, sliding windows, and statistical structures are statically sized ($N = 16$). Zero runtime `kmalloc` during fault evaluation.
 2. **Deterministic Time Complexity**: Every reference update and pattern evaluation executes in $O(N)$ operations where $N \le 16$, guaranteeing $O(1)$ worst-case execution time ($< 1$ microsecond).
 3. **Scan Immunity Guarantee**: A sequential scan of arbitrary size $M \gg C$ cannot evict more than 1 localized hot page.
-4. **Concurrency Safety**: Protected by `spinlock_t` with IRQ preservation (`spinlock_irqsave`).
+4. **Concurrency Safety & Lock-Preserving Reset**: Protected by `spinlock_t` with IRQ preservation (`spinlock_irqsave`). Policy reset routines (`fifo_policy_reset`, `lru_policy_reset`, `clock_policy_reset`, `adaptive_policy_reset`, `pattern_tracker_reset`, `page_fault_telemetry_reset`) reset data fields under lock without reinitializing or clearing the held lock itself.
+5. **Per-Address-Space Fault Telemetry & Real Clock Semantics**: Fault-dispatcher telemetry (`fault_telemetry_t` embedded in `aspace_t`) isolates fault counts and `pattern_tracker_t` state per address space (`page_fault_dispatch` routes to `aspace_get_current()`, with explicit `page_fault_dispatch_for` / `page_fault_get_aspace_stats` / `page_fault_get_aspace_tracker`). Fault samples represent observed page-fault events (`fault_event_samples`), not complete CPU memory-reference traces, and timestamps are sampled from `page_fault_set_clock_hook(timer_get_uptime_ms)` rather than synthetic increments.

@@ -37,6 +37,7 @@ int aspace_init_subsystem(void) {
     kernel_aspace.refcount = 1;
     kernel_aspace.mapped_pages = 0;
     kernel_aspace.is_kernel = true;
+    page_fault_telemetry_init(&kernel_aspace.fault_telemetry);
 
     current_aspace = &kernel_aspace;
 
@@ -71,6 +72,7 @@ aspace_t *aspace_create(void) {
     aspace->refcount = 1;
     aspace->mapped_pages = 0;
     aspace->is_kernel = false;
+    page_fault_telemetry_init(&aspace->fault_telemetry);
 
     return aspace;
 }

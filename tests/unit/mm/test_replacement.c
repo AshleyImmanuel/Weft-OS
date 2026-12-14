@@ -6,6 +6,25 @@
 #include <assert.h>
 #include <string.h>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define handle_t win_rpc_handle_t
+#include <windows.h>
+#undef handle_t
+typedef HANDLE repl_thread_t;
+typedef DWORD (WINAPI *repl_thread_fn_t)(LPVOID);
+#define REPL_THREAD_CALL WINAPI
+#define REPL_THREAD_RET DWORD
+#define REPL_THREAD_ARG LPVOID
+#else
+#include <pthread.h>
+typedef pthread_t repl_thread_t;
+typedef void *(*repl_thread_fn_t)(void *);
+#define REPL_THREAD_CALL
+#define REPL_THREAD_RET void *
+#define REPL_THREAD_ARG void *
+#endif
+
 #include "zefite/mm/replacement.h"
 
 /* Serial stubs for host test execution */
@@ -251,6 +270,95 @@ static void test_edge_cases_and_boundaries(void) {
     printf("[PASS] test_edge_cases_and_boundaries\n");
 }
 
+struct reset_race_ctx {
+    fifo_state_t fifo;
+    lru_state_t lru;
+    clock_state_t clk;
+    adaptive_state_t adaptive;
+    volatile int stop;
+};
+
+static REPL_THREAD_RET REPL_THREAD_CALL reset_worker_refs(REPL_THREAD_ARG arg) {
+    struct reset_race_ctx *ctx = (struct reset_race_ctx *)arg;
+    uint64_t evicted = 0;
+    page_replacement_stats_t stats;
+    for (uint64_t i = 0; i < 400 && !ctx->stop; i++) {
+        uint64_t page = (0x1000ULL * ((i % 8) + 1));
+        fifo_policy_reference(&ctx->fifo, page, (i & 1) != 0, &evicted);
+        lru_policy_reference(&ctx->lru, page, (i & 1) != 0, &evicted);
+        clock_policy_reference(&ctx->clk, page, (i & 1) != 0, &evicted);
+        adaptive_policy_reference(&ctx->adaptive, page, (i & 1) != 0, &evicted);
+        if ((i % 16) == 0) {
+            fifo_policy_get_stats(&ctx->fifo, &stats);
+            lru_policy_get_stats(&ctx->lru, &stats);
+            clock_policy_get_stats(&ctx->clk, &stats);
+            adaptive_policy_get_stats(&ctx->adaptive, &stats);
+        }
+    }
+    return 0;
+}
+
+static void test_policy_reset_preserves_lock_and_mutual_exclusion(void) {
+    static struct reset_race_ctx ctx;
+    assert(fifo_policy_init(&ctx.fifo, 4) == 0);
+    assert(lru_policy_init(&ctx.lru, 4) == 0);
+    assert(clock_policy_init(&ctx.clk, 4) == 0);
+    assert(adaptive_policy_init(&ctx.adaptive, 4) == 0);
+    ctx.stop = 0;
+
+    repl_thread_t workers[2];
+    for (int t = 0; t < 2; t++) {
+#ifdef _WIN32
+        workers[t] = CreateThread(NULL, 0, reset_worker_refs, &ctx, 0, NULL);
+        assert(workers[t] != NULL);
+#else
+        assert(pthread_create(&workers[t], NULL, reset_worker_refs, &ctx) == 0);
+#endif
+    }
+
+    for (int r = 0; r < 60; r++) {
+        fifo_policy_reset(&ctx.fifo);
+        lru_policy_reset(&ctx.lru);
+        clock_policy_reset(&ctx.clk);
+        adaptive_policy_reset(&ctx.adaptive);
+    }
+
+#ifdef _WIN32
+    assert(WaitForMultipleObjects(2, workers, TRUE, 5000) == WAIT_OBJECT_0);
+    for (int t = 0; t < 2; t++) {
+        CloseHandle(workers[t]);
+    }
+#else
+    for (int t = 0; t < 2; t++) {
+        assert(pthread_join(workers[t], NULL) == 0);
+    }
+#endif
+
+    /* Final quiescent reset must clear counts/stats while preserving capacity and unlocked mutex state */
+    fifo_policy_reset(&ctx.fifo);
+    lru_policy_reset(&ctx.lru);
+    clock_policy_reset(&ctx.clk);
+    adaptive_policy_reset(&ctx.adaptive);
+
+    assert(ctx.fifo.capacity == 4 && ctx.fifo.count == 0 && !spinlock_is_locked(&ctx.fifo.lock));
+    assert(ctx.lru.capacity == 4 && ctx.lru.count == 0 && !spinlock_is_locked(&ctx.lru.lock));
+    assert(ctx.clk.capacity == 4 && ctx.clk.count == 0 && !spinlock_is_locked(&ctx.clk.lock));
+    assert(ctx.adaptive.capacity == 4 && ctx.adaptive.count == 0 &&
+           !spinlock_is_locked(&ctx.adaptive.lock) && !spinlock_is_locked(&ctx.adaptive.tracker.lock));
+
+    page_replacement_stats_t s;
+    fifo_policy_get_stats(&ctx.fifo, &s);
+    assert(s.total_references == 0 && s.hits == 0 && s.faults == 0 && s.evictions == 0);
+    lru_policy_get_stats(&ctx.lru, &s);
+    assert(s.total_references == 0 && s.hits == 0 && s.faults == 0 && s.evictions == 0);
+    clock_policy_get_stats(&ctx.clk, &s);
+    assert(s.total_references == 0 && s.hits == 0 && s.faults == 0 && s.evictions == 0);
+    adaptive_policy_get_stats(&ctx.adaptive, &s);
+    assert(s.total_references == 0 && s.hits == 0 && s.faults == 0 && s.evictions == 0);
+
+    printf("[PASS] test_policy_reset_preserves_lock_and_mutual_exclusion\n");
+}
+
 int main(void) {
     printf("Starting Zefite OS Unit Tests: Page Replacement Policies & OPT Evaluator...\n");
 
@@ -260,6 +368,7 @@ int main(void) {
     test_belady_opt_classic_trace();
     test_comparative_policy_evaluation();
     test_edge_cases_and_boundaries();
+    test_policy_reset_preserves_lock_and_mutual_exclusion();
 
     printf("All Unit Tests Passed Successfully!\n");
     return 0;

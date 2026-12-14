@@ -3,6 +3,7 @@
 
 #include "zefite/types.h"
 #include "zefite/mm/vmm.h"
+#include "zefite/mm/fault.h"
 #include "zefite/sync.h"
 
 #define ASPACE_USER_MIN_ADDR 0x1000ULL                  /* 4 KiB null guard page */
@@ -25,6 +26,7 @@ typedef struct aspace {
     int32_t refcount;            /* Active references (threads / handles) */
     size_t mapped_pages;         /* Active user pages mapped */
     bool is_kernel;              /* True if this is the kernel singleton aspace */
+    fault_telemetry_t fault_telemetry; /* Per-address-space fault & pattern telemetry */
 } aspace_t;
 
 /* Address space subsystem lifecycle */

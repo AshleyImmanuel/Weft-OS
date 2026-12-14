@@ -309,14 +309,13 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## EX02 · Confirmed defect · Medium
 
-- Owner items: 217-220,222. Status: OPEN.
+- Owner items: 217-220,222. Status: RESOLVED on the development branch.
 - Source: kernel/mm/fault.c:6,64,65,68; kernel/mm/replacement.c:86,90,92,193,199.
 - Functions or target: page_fault_dispatch, fifo_policy_reset, lru_policy_reset.
-- Execution path, root cause and observed behavior: Fault telemetry uses a global tracker and increments a synthetic clock. Reset clears the policy structure, including its held lock. Samples represent fault events across the tracker, not full memory-reference traces.
-- Expected behavior and consequence: Metrics need a defined population and clock. Mutual exclusion must survive reset.
-- Proposed action: Separate lock from resettable data and document or replace the simulated clock and global scope.
+- Execution path, root cause and observed behavior: Fault telemetry previously relied on a global pattern tracker and synthetic `+= 10` ticks, while `fifo_policy_reset`, `lru_policy_reset`, `clock_policy_reset`, and `adaptive_policy_reset` zeroed their entire state structures (including held spinlocks) under lock.
+- Fix: Added `fault_telemetry_t` and `fault_event_samples` in [fault.h](../kernel/include/zefite/mm/fault.h), embedded per-address-space telemetry in `aspace_t` in [aspace.h](../kernel/include/zefite/mm/aspace.h) and [aspace.c](../kernel/mm/aspace.c), and added `page_fault_set_clock_hook`, `page_fault_dispatch_for`, `page_fault_get_aspace_stats`, `page_fault_reset_aspace_stats`, and `page_fault_get_aspace_tracker` in [fault.c](../kernel/mm/fault.c) so `page_fault_dispatch` isolates per-address-space stats and pattern tracking (when `aspace_get_current()` is active) and samples real elapsed milliseconds via `page_fault_set_clock_hook(timer_get_uptime_ms)` wired in [kernel_main.c](../kernel/kernel_main.c). Updated `fifo_policy_reset`, `lru_policy_reset`, `clock_policy_reset`, and `adaptive_policy_reset` in [replacement.c](../kernel/mm/replacement.c) to reset data fields under lock without overwriting held spinlocks. Documented sample scope and clock semantics in [ADR-0029](../docs/adr/ADR-0029-PATTERN-RECOGNIZING-MEMORY-MANAGEMENT-AND-ADAPTIVE-PAGING.md).
 - Regression check: Test resetting populated state and verify separate task telemetry and elapsed-time semantics.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `unit_tests_page_fault` (`7/7`, including `test_per_aspace_fault_isolation_and_real_clock`), `unit_tests_replacement` (`7/7`, including multi-threaded `test_policy_reset_preserves_lock_and_mutual_exclusion`), `unit_tests_adaptive_demand_paging` (`9/9`), `unit_tests_memory_deadlock_and_concurrency` (`5/5`), `unit_tests_aspace` (`7/7`), `unit_tests_pressure` (`10/10`), `138/138` CTest targets, freestanding C17 `-Wall -Wextra -Werror`, clean production build, and headless/VGA QEMU live-USB boots passed. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_EX02.md)
 
 ## FS01 · Confirmed defect · Critical
 
