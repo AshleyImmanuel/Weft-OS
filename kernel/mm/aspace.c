@@ -170,29 +170,37 @@ int aspace_unmap(aspace_t *aspace, uint64_t virt_addr, size_t size, bool free_fr
     }
 
     size_t page_count = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+    int first_error = ASPACE_OK;
+    size_t removed = 0;
 
     uint64_t irq_flags = spinlock_irqsave(&aspace->lock);
 
-    if (free_frames) {
-        for (size_t i = 0; i < page_count; i++) {
-            uint64_t page_va = virt_addr + i * PAGE_SIZE;
-            uint64_t page_pa = vmm_virt_to_phys(aspace->pml4_virt, page_va);
-            if (page_pa != 0) {
+    /* Remove translations first and release frames only afterwards, so a
+       frame can never be reused while its mapping still exists (VM05). */
+    for (size_t i = 0; i < page_count; i++) {
+        uint64_t page_va = virt_addr + i * PAGE_SIZE;
+        uint64_t page_pa = 0;
+        int rc = vmm_unmap_page_ex(aspace->pml4_virt, page_va, true, &page_pa);
+        if (rc == VMM_OK) {
+            removed++;
+            if (free_frames && page_pa != 0) {
                 pmm_free_frame(page_pa & VMM_FRAME_MASK);
             }
+        } else if (rc != VMM_ERR_NOT_MAPPED && first_error == ASPACE_OK) {
+            first_error = ASPACE_ERR_INVALID;
         }
     }
 
-    int rc = vmm_unmap_range(aspace->pml4_virt, virt_addr, size);
-    if (aspace->mapped_pages >= page_count) {
-        aspace->mapped_pages -= page_count;
+    /* Accounting reflects mappings actually removed, not the requested range. */
+    if (aspace->mapped_pages >= removed) {
+        aspace->mapped_pages -= removed;
     } else {
         aspace->mapped_pages = 0;
     }
 
     spinlock_irqrestore(&aspace->lock, irq_flags);
 
-    return (rc == VMM_OK) ? ASPACE_OK : ASPACE_ERR_INVALID;
+    return first_error;
 }
 
 int aspace_alloc(aspace_t *aspace, uint64_t virt_addr, size_t size, uint64_t flags) {
@@ -292,6 +300,18 @@ int aspace_set_permissions(aspace_t *aspace, uint64_t virt_addr, size_t size, ui
     uint64_t perm_flags = flags | VMM_FLAG_USER | VMM_FLAG_PRESENT;
 
     uint64_t irq_flags = spinlock_irqsave(&aspace->lock);
+
+    /* Preflight the whole range before mutating anything so a failure cannot
+       leave an already-modified prefix (VM06). */
+    for (size_t i = 0; i < page_count; i++) {
+        uint64_t page_va = virt_addr + i * PAGE_SIZE;
+        uint64_t current_flags = 0;
+        int rc = vmm_get_page_flags(aspace->pml4_virt, page_va, &current_flags);
+        if (rc != VMM_OK) {
+            spinlock_irqrestore(&aspace->lock, irq_flags);
+            return ASPACE_ERR_NOT_FOUND;
+        }
+    }
 
     for (size_t i = 0; i < page_count; i++) {
         uint64_t page_va = virt_addr + i * PAGE_SIZE;
