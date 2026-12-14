@@ -75,11 +75,9 @@ def observe(qemu, firmware, variables, image, output):
                     observations.append({"cr3": hex(cr3), "if_enabled": bool(flags & 0x200), "halted": halted})
                 print(json.dumps({"qemu": greeting["QMP"]["version"], "serial_kernel_root": hex(expected),
                                   "samples": observations}, indent=2))
-                # Phase B acceptance: hardware CR3 must equal the advertised
-                # kernel root. Interrupt enablement at the halt loop is BT02,
-                # deferred to the Phase C IRQ/scheduler contract (ADR-0135),
-                # so it is reported but does not fail this check.
-                return int(any(int(s["cr3"], 16) != expected for s in observations))
+                # Phase C acceptance (VM01 + BT02): hardware CR3 must equal the
+                # advertised kernel root and maskable interrupts must be enabled.
+                return int(any(int(s["cr3"], 16) != expected or not s["if_enabled"] for s in observations))
             finally:
                 guest.kill()
                 guest.wait()

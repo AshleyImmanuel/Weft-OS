@@ -128,6 +128,31 @@ static void test_thread_multiple_instances(void) {
     printf("[PASS] test_thread_multiple_instances\n");
 }
 
+static void test_thread_min_stack_and_abi_frame(void) {
+    /* Small nonzero stack sizes below THREAD_MIN_STACK_SIZE must be rejected. */
+    assert(thread_create("tiny_1", dummy_worker, NULL, 1) == NULL);
+    assert(thread_create("tiny_512", dummy_worker, NULL, 512) == NULL);
+    assert(thread_create("tiny_edge", dummy_worker, NULL, THREAD_MIN_STACK_SIZE - 1U) == NULL);
+
+    thread_t *th = thread_create("abi_ok", dummy_worker, NULL, THREAD_MIN_STACK_SIZE);
+    assert(th != NULL);
+    assert((th->kernel_stack_top & 0xFULL) == 0ULL);
+
+    /* Upon ret into thread_trampoline, RSP points to rsp[9] (caller_ret) and
+       must satisfy (RSP % 16) == 8 with 32 bytes of shadow space above it. */
+    uintptr_t entry_rsp = (uintptr_t)&th->rsp[9];
+    uintptr_t shadow_end = (uintptr_t)&th->rsp[13] + sizeof(uint64_t);
+    uintptr_t buf_start = (uintptr_t)th->stack_base;
+    uintptr_t buf_end = buf_start + th->stack_size;
+
+    assert(th->rsp[8] == (uint64_t)thread_trampoline);
+    assert((entry_rsp & 0xFULL) == 8ULL);
+    assert(shadow_end <= buf_end && (uintptr_t)th->rsp >= buf_start);
+
+    thread_destroy(th);
+    printf("[PASS] test_thread_min_stack_and_abi_frame\n");
+}
+
 int main(void) {
     printf("=== Zefite OS Thread Subsystem Unit Tests ===\n");
     test_thread_subsystem_init();
@@ -135,6 +160,7 @@ int main(void) {
     test_thread_null_entry_defense();
     test_thread_execution_simulation();
     test_thread_multiple_instances();
+    test_thread_min_stack_and_abi_frame();
     printf("All Thread Subsystem tests PASSED successfully.\n");
     return 0;
 }

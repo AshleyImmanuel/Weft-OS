@@ -95,7 +95,29 @@ void process_set_current(process_t *proc) {
     }
 }
 
+static void process_reclaim_all_threads(process_t *proc) {
+    uint64_t flags = spinlock_irqsave(&proc->lock);
+    thread_t *list = proc->threads;
+    proc->threads = NULL;
+    proc->thread_count = 0;
+    thread_t *t = list;
+    while (t != NULL) {
+        t->process = NULL;
+        t->state = THREAD_STATE_TERMINATED;
+        t = t->proc_next;
+    }
+    spinlock_irqrestore(&proc->lock, flags);
+
+    while (list != NULL) {
+        thread_t *next = list->proc_next;
+        list->proc_next = NULL;
+        sched_reclaim_thread(list);
+        list = next;
+    }
+}
+
 static void process_free_resources(process_t *proc) {
+    process_reclaim_all_threads(proc);
     handle_table_destroy(&proc->handles);
 
     if (proc->aspace != NULL) {
@@ -274,6 +296,8 @@ void process_unref(process_t *proc) {
 
     if (free_now) {
         process_free_resources(proc);
+    } else {
+        process_reclaim_all_threads(proc);
     }
 }
 
@@ -367,10 +391,11 @@ void process_exit(process_t *proc, int exit_code) {
         child = next_child;
     }
 
-    /* Terminate associated threads */
+    /* Terminate associated threads and detach them from the ready queue (SC02). */
     thread_t *t = proc->threads;
     while (t != NULL) {
         t->state = THREAD_STATE_TERMINATED;
+        sched_remove_thread(t);
         t = t->proc_next;
     }
 
@@ -536,6 +561,8 @@ void process_destroy(process_t *proc) {
 
     if (free_now) {
         process_free_resources(proc);
+    } else {
+        process_reclaim_all_threads(proc);
     }
 }
 

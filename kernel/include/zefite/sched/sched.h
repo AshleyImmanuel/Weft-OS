@@ -9,6 +9,8 @@
 int sched_init(void);
 void sched_add_thread(thread_t *thread);
 void sched_remove_thread(thread_t *thread);
+void sched_reclaim_thread(thread_t *thread);
+size_t sched_reap_terminated(void);
 void sched_yield(void);
 void sched_schedule(void);
 thread_t *sched_get_idle_thread(void);

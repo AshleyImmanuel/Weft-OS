@@ -3,15 +3,18 @@
 #include "zefite/timer.h"
 #include "zefite/irq.h"
 #include "zefite/process.h"
+#include "zefite/arch/x86_64/cpu.h"
 #include "zefite/serial.h"
 
 static thread_t *idle_thread = NULL;
 static thread_t *ready_queue_head = NULL;
 static thread_t *ready_queue_tail = NULL;
+static thread_t *reap_queue_head = NULL;
 static size_t ready_count = 0;
 static spinlock_t sched_lock = SPINLOCK_INIT;
 static bool preemption_enabled = true;
 static bool irq_resched_switch = false;
+static bool switch_enable_irq = false;
 static sched_rsp0_hook_fn active_rsp0_hook = NULL;
 static uint64_t fallback_kernel_rsp0 = 0;
 
@@ -30,7 +33,12 @@ static void sched_on_irq_exit(void) {
 static void idle_worker(void *arg) {
     (void)arg;
     while (1) {
-        pause();
+        sched_reap_terminated();
+        if (cpu_interrupts_enabled()) {
+            hlt();
+        } else {
+            pause();
+        }
     }
 }
 
@@ -39,9 +47,11 @@ int sched_init(void) {
 
     ready_queue_head = NULL;
     ready_queue_tail = NULL;
+    reap_queue_head = NULL;
     ready_count = 0;
     preemption_enabled = true;
     irq_resched_switch = false;
+    switch_enable_irq = false;
     active_rsp0_hook = NULL;
     fallback_kernel_rsp0 = 0;
 
@@ -60,7 +70,12 @@ int sched_init(void) {
 }
 
 static void enqueue_ready_locked(thread_t *thread) {
+    if (thread->in_ready_queue || thread->in_reap_queue ||
+        thread->state == THREAD_STATE_TERMINATED) {
+        return;
+    }
     thread->state = THREAD_STATE_READY;
+    thread->in_ready_queue = true;
     thread->next = NULL;
     if (ready_queue_tail == NULL) {
         ready_queue_head = thread;
@@ -80,6 +95,7 @@ static thread_t *dequeue_ready_locked(void) {
             ready_queue_tail = NULL;
         }
         thread->next = NULL;
+        thread->in_ready_queue = false;
         if (ready_count > 0) {
             ready_count--;
         }
@@ -87,23 +103,10 @@ static thread_t *dequeue_ready_locked(void) {
     return thread;
 }
 
-void sched_add_thread(thread_t *thread) {
-    if (thread == NULL || thread == idle_thread) {
+static void remove_ready_locked(thread_t *thread) {
+    if (!thread || !thread->in_ready_queue) {
         return;
     }
-
-    uint64_t flags = spinlock_irqsave(&sched_lock);
-    enqueue_ready_locked(thread);
-    spinlock_irqrestore(&sched_lock, flags);
-}
-
-void sched_remove_thread(thread_t *thread) {
-    if (thread == NULL) {
-        return;
-    }
-
-    uint64_t flags = spinlock_irqsave(&sched_lock);
-
     thread_t *curr = ready_queue_head;
     thread_t *prev = NULL;
 
@@ -118,16 +121,99 @@ void sched_remove_thread(thread_t *thread) {
                 ready_queue_tail = prev;
             }
             curr->next = NULL;
+            curr->in_ready_queue = false;
             if (ready_count > 0) {
                 ready_count--;
             }
-            break;
+            return;
         }
         prev = curr;
         curr = curr->next;
     }
+    thread->in_ready_queue = false;
+}
 
+void sched_add_thread(thread_t *thread) {
+    if (thread == NULL || thread == idle_thread) {
+        return;
+    }
+
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    if (!thread->in_ready_queue && !thread->in_reap_queue &&
+        thread->state != THREAD_STATE_TERMINATED &&
+        thread->state != THREAD_STATE_RUNNING) {
+        enqueue_ready_locked(thread);
+    }
     spinlock_irqrestore(&sched_lock, flags);
+}
+
+void sched_remove_thread(thread_t *thread) {
+    if (thread == NULL) {
+        return;
+    }
+
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    remove_ready_locked(thread);
+    spinlock_irqrestore(&sched_lock, flags);
+}
+
+void sched_reclaim_thread(thread_t *thread) {
+    if (thread == NULL || thread == idle_thread) {
+        return;
+    }
+
+    bool destroy_now = false;
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    thread->state = THREAD_STATE_TERMINATED;
+    remove_ready_locked(thread);
+    if (thread != thread_get_current() && !thread->in_reap_queue) {
+        destroy_now = true;
+    } else if (!thread->in_reap_queue) {
+        thread->in_reap_queue = true;
+        thread->next = reap_queue_head;
+        reap_queue_head = thread;
+    }
+    spinlock_irqrestore(&sched_lock, flags);
+
+    if (destroy_now) {
+        thread_destroy(thread);
+    }
+}
+
+size_t sched_reap_terminated(void) {
+    thread_t *to_free = NULL;
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    thread_t *curr_active = thread_get_current();
+    thread_t *prev = NULL;
+    thread_t *node = reap_queue_head;
+
+    while (node != NULL) {
+        thread_t *next = node->next;
+        if (node != curr_active) {
+            if (prev == NULL) {
+                reap_queue_head = next;
+            } else {
+                prev->next = next;
+            }
+            node->in_reap_queue = false;
+            node->next = to_free;
+            to_free = node;
+        } else {
+            prev = node;
+        }
+        node = next;
+    }
+    spinlock_irqrestore(&sched_lock, flags);
+
+    size_t reaped = 0;
+    while (to_free != NULL) {
+        thread_t *next = to_free->next;
+        to_free->next = NULL;
+        thread_destroy(to_free);
+        reaped++;
+        to_free = next;
+    }
+    return reaped;
 }
 
 thread_t *sched_get_idle_thread(void) {
@@ -139,6 +225,26 @@ size_t sched_get_ready_count(void) {
     size_t count = ready_count;
     spinlock_irqrestore(&sched_lock, flags);
     return count;
+}
+
+static int switch_kernel_aspace(void) {
+#if defined(ZEFITE_HOST_TEST)
+    return ASPACE_OK;
+#else
+    return aspace_switch_kernel();
+#endif
+}
+
+static int switch_thread_aspace(thread_t *next) {
+#if defined(ZEFITE_HOST_TEST)
+    (void)next;
+    return ASPACE_OK;
+#else
+    if (next->process != NULL && next->process->aspace != NULL) {
+        return aspace_switch(next->process->aspace);
+    }
+    return switch_kernel_aspace();
+#endif
 }
 
 void sched_yield(void) {
@@ -154,38 +260,70 @@ void sched_yield(void) {
         enqueue_ready_locked(curr);
     }
 
-    thread_t *next = dequeue_ready_locked();
+    thread_t *next = NULL;
+    while (ready_queue_head != NULL) {
+        thread_t *cand = dequeue_ready_locked();
+        if (cand != NULL && cand->state == THREAD_STATE_READY) {
+            next = cand;
+            break;
+        }
+    }
     if (next == NULL) {
         next = idle_thread;
     }
 
-    if (next != NULL) {
-        next->state = THREAD_STATE_RUNNING;
-        next->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
-        thread_set_current(next);
-        if (active_rsp0_hook != NULL) {
-            uint64_t target_rsp0 = (next->kernel_stack_top != 0) ? next->kernel_stack_top : fallback_kernel_rsp0;
-            if (target_rsp0 != 0) {
-                active_rsp0_hook(target_rsp0);
-            }
+    if (next == NULL || next == curr) {
+        if (curr != NULL && curr->state == THREAD_STATE_RUNNING) {
+            curr->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
         }
-#if !defined(ZEFITE_HOST_TEST)
-        if (next->process != NULL && next->process->aspace != NULL) {
-            aspace_switch(next->process->aspace);
-        } else {
-            aspace_switch_kernel();
-        }
-#endif
+        spinlock_irqrestore(&sched_lock, flags);
+        sched_reap_terminated();
+        return;
     }
 
-    if (curr != NULL && next != NULL && curr != next) {
+    /* Switch address space before publishing next or updating RSP0 (SC01). */
+    if (switch_thread_aspace(next) != ASPACE_OK) {
+        if (next != idle_thread && next->state == THREAD_STATE_READY) {
+            enqueue_ready_locked(next);
+        }
+        if (curr != NULL && curr->state == THREAD_STATE_READY && curr != idle_thread) {
+            remove_ready_locked(curr);
+            curr->state = THREAD_STATE_RUNNING;
+            curr->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
+            spinlock_irqrestore(&sched_lock, flags);
+            return;
+        }
+        if (idle_thread != NULL && switch_kernel_aspace() == ASPACE_OK) {
+            next = idle_thread;
+        } else {
+            spinlock_irqrestore(&sched_lock, flags);
+            return;
+        }
+    }
+
+    next->state = THREAD_STATE_RUNNING;
+    next->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
+    thread_set_current(next);
+    if (active_rsp0_hook != NULL) {
+        uint64_t target_rsp0 = (next->kernel_stack_top != 0) ? next->kernel_stack_top : fallback_kernel_rsp0;
+        if (target_rsp0 != 0) {
+            active_rsp0_hook(target_rsp0);
+        }
+    }
+    switch_enable_irq = irq_resched_switch || ((flags & (1ULL << 9)) != 0);
+
+    if (curr != NULL) {
 #if !defined(ZEFITE_HOST_TEST)
-        spinlock_irqrestore(&sched_lock, flags);
+        /* Keep interrupts masked until thread_switch_asm finishes on next's stack. */
+        spinlock_release(&sched_lock);
         thread_switch_asm(&curr->rsp, next->rsp);
+        cpu_interrupts_restore(flags);
+        sched_reap_terminated();
         return;
 #endif
     }
     spinlock_irqrestore(&sched_lock, flags);
+    sched_reap_terminated();
 }
 
 void sched_schedule(void) {
@@ -207,8 +345,9 @@ bool sched_is_preemption_enabled(void) {
 
 bool sched_consume_irq_resched_switch(void) {
     uint64_t flags = spinlock_irqsave(&sched_lock);
-    bool was_irq = irq_resched_switch;
+    bool was_irq = irq_resched_switch || switch_enable_irq;
     irq_resched_switch = false;
+    switch_enable_irq = false;
     spinlock_irqrestore(&sched_lock, flags);
     return was_irq;
 }
@@ -221,25 +360,24 @@ void sched_set_rsp0_hook(sched_rsp0_hook_fn hook, uint64_t fallback_rsp0) {
 }
 
 void sched_on_timer_tick(void) {
+    bool should_yield = false;
+    uint64_t flags = spinlock_irqsave(&sched_lock);
     thread_t *curr = thread_get_current();
-    if (curr == NULL) {
-        return;
-    }
-
-    curr->runtime_ticks++;
-
-    if (!preemption_enabled) {
-        return;
-    }
-
-    if (curr->time_slice_remaining > 0) {
-        curr->time_slice_remaining--;
-    }
-
-    if (curr->time_slice_remaining == 0) {
-        curr->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
-        if (ready_count > 0) {
-            sched_yield();
+    if (curr != NULL) {
+        curr->runtime_ticks++;
+        if (preemption_enabled) {
+            if (curr->time_slice_remaining > 0) {
+                curr->time_slice_remaining--;
+            }
+            if (curr->time_slice_remaining == 0) {
+                curr->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
+                should_yield = (ready_count > 0);
+            }
         }
+    }
+    spinlock_irqrestore(&sched_lock, flags);
+
+    if (should_yield) {
+        sched_yield();
     }
 }

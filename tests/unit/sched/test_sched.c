@@ -182,6 +182,51 @@ static void test_sched_null_defense(void) {
     printf("[PASS] test_sched_null_defense\n");
 }
 
+static void test_sched_membership_and_deferred_reclaim(void) {
+    kmalloc_init(host_heap_pool, sizeof(host_heap_pool));
+    thread_init_subsystem();
+    assert(sched_init() == 0);
+
+    size_t heap_baseline = kmalloc_get_used_bytes();
+
+    thread_t *t1 = thread_create("dup_t1", dummy_task, NULL, THREAD_MIN_STACK_SIZE);
+    thread_t *t2 = thread_create("dup_t2", dummy_task, NULL, THREAD_MIN_STACK_SIZE);
+    assert(t1 != NULL && t2 != NULL);
+
+    /* Duplicate enqueue is rejected (SC02). */
+    sched_add_thread(t1);
+    sched_add_thread(t1);
+    assert(sched_get_ready_count() == 1);
+
+    /* Terminated or already-running threads cannot be added. */
+    t2->state = THREAD_STATE_TERMINATED;
+    sched_add_thread(t2);
+    assert(sched_get_ready_count() == 1);
+
+    /* If a queued thread becomes terminated before dispatch, yield skips it. */
+    t1->state = THREAD_STATE_TERMINATED;
+    thread_t *main_th = thread_get_current();
+    main_th->state = THREAD_STATE_TERMINATED;
+    sched_yield();
+    assert(thread_get_current() == sched_get_idle_thread());
+    assert(sched_get_ready_count() == 0);
+
+    /* Deferred reclaim when destroying current thread must wait until switch away. */
+    t2->state = THREAD_STATE_RUNNING;
+    thread_set_current(t2);
+    sched_reclaim_thread(t2);
+    assert(t2->in_reap_queue == true);
+
+    /* Destroy non-current t1 immediately, then yield off t2 so t2 is reaped. */
+    sched_reclaim_thread(t1);
+    sched_yield();
+    assert(thread_get_current() == sched_get_idle_thread());
+    assert(sched_reap_terminated() == 0);
+    assert(kmalloc_get_used_bytes() == heap_baseline);
+
+    printf("[PASS] test_sched_membership_and_deferred_reclaim\n");
+}
+
 int main(void) {
     printf("=== Zefite OS Cooperative Scheduler Unit Tests ===\n");
     test_sched_init_and_idle();
@@ -190,6 +235,7 @@ int main(void) {
     test_sched_rsp0_hook_updates_on_switch();
     test_sched_empty_queue_yields_to_idle();
     test_sched_null_defense();
+    test_sched_membership_and_deferred_reclaim();
     printf("All Cooperative Scheduler tests PASSED successfully.\n");
     return 0;
 }

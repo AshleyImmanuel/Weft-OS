@@ -8,6 +8,7 @@ struct process;
 
 typedef uint32_t tid_t;
 #define THREAD_INVALID_TID 0
+#define THREAD_MIN_STACK_SIZE 4096U
 #define THREAD_DEFAULT_STACK_SIZE (16 * 1024) /* 16 KiB */
 #define THREAD_NAME_MAX 32
 
@@ -24,7 +25,9 @@ typedef enum thread_state {
 
 typedef void (*thread_entry_fn)(void *arg);
 
-/* Saved callee registers on stack during voluntary context switch */
+/* Saved callee registers on stack during voluntary context switch.
+   Kernel C compiles with -mgeneral-regs-only, so XMM/SSE state is absent
+   inside kernel threads; Ring 3 user transitions save extended state separately. */
 typedef struct thread_context {
     uint64_t rsi;
     uint64_t rdi;
@@ -35,6 +38,8 @@ typedef struct thread_context {
     uint64_t rbx;
     uint64_t rbp;
     uint64_t rip;
+    uint64_t caller_ret;     /* Dummy return slot so entry RSP is 8 mod 16 */
+    uint64_t shadow_space[4];/* 32-byte Microsoft x64 home space */
 } thread_context_t;
 
 typedef struct thread {
@@ -50,6 +55,8 @@ typedef struct thread {
     uint32_t priority;            /* Scheduling priority */
     uint32_t time_slice_remaining;/* Remaining ticks in scheduling quantum */
     uint64_t runtime_ticks;       /* Monotonic ticks consumed */
+    bool in_ready_queue;          /* Explicit ready-queue membership guard */
+    bool in_reap_queue;           /* Deferred reclamation membership guard */
     struct process *process;      /* Owning process */
     struct thread *next;          /* Scheduler list linkage */
     struct thread *proc_next;     /* Process-local thread list linkage */

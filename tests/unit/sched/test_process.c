@@ -386,6 +386,49 @@ static void test_process_credential_defaults_and_current_isolation(void) {
     printf("[PASS] test_process_credential_defaults_and_current_isolation\n");
 }
 
+static void test_process_exit_detaches_and_destroy_reclaims_threads(void) {
+    setup_test_environment();
+    sched_init();
+
+    process_t *kproc = process_get_kernel_process();
+    size_t used_before_proc = kmalloc_get_used_bytes();
+
+    process_t *proc = process_create("reap_proc", kproc, NULL);
+    assert(proc != NULL);
+
+    thread_t *t_queued = thread_create("proc_queued", dummy_thread_fn, NULL, THREAD_MIN_STACK_SIZE);
+    thread_t *t_active = thread_create("proc_active", dummy_thread_fn, NULL, THREAD_MIN_STACK_SIZE);
+    assert(t_queued != NULL && t_active != NULL);
+    assert(process_add_thread(proc, t_queued) == 0);
+    assert(process_add_thread(proc, t_active) == 0);
+
+    sched_add_thread(t_queued);
+    assert(sched_get_ready_count() == 1);
+
+    /* Exit must terminate and dequeue queued threads so they never run again. */
+    process_exit(proc, 9);
+    assert(t_queued->state == THREAD_STATE_TERMINATED);
+    assert(t_active->state == THREAD_STATE_TERMINATED);
+    assert(sched_get_ready_count() == 0);
+
+    /* Simulate destroying while t_active is current: t_queued reclaims now,
+       t_active defers until scheduler switches away. */
+    thread_t *saved_curr = thread_get_current();
+    t_active->state = THREAD_STATE_RUNNING;
+    thread_set_current(t_active);
+    int status = 0;
+    assert(process_wait(kproc, proc->pid, &status) == proc->pid);
+    assert(status == 9);
+    assert(t_active->in_reap_queue == true);
+    assert(t_active->process == NULL);
+
+    thread_set_current(saved_curr);
+    assert(sched_reap_terminated() == 1);
+    assert(kmalloc_get_used_bytes() == used_before_proc);
+
+    printf("[PASS] test_process_exit_detaches_and_destroy_reclaims_threads\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Process Lifecycle Model (process_t)\n");
     test_process_init();
@@ -397,6 +440,7 @@ int main(void) {
     test_process_deferred_publication_and_failed_creation();
     test_process_retained_lookup_across_reap();
     test_process_credential_defaults_and_current_isolation();
+    test_process_exit_detaches_and_destroy_reclaims_threads();
     printf("All process lifecycle unit tests passed successfully!\n");
     return 0;
 }

@@ -49,12 +49,17 @@ void thread_trampoline(void) {
 }
 
 void thread_exit(void) {
+    thread_t *curr = NULL;
     uint64_t flags = spinlock_irqsave(&thread_subsystem_lock);
-    if (current_thread != NULL) {
-        current_thread->state = THREAD_STATE_TERMINATED;
+    curr = current_thread;
+    if (curr != NULL) {
+        curr->state = THREAD_STATE_TERMINATED;
     }
     spinlock_irqrestore(&thread_subsystem_lock, flags);
 
+    if (curr != NULL) {
+        sched_remove_thread(curr);
+    }
     sched_yield();
 
     while (1) {
@@ -69,6 +74,8 @@ thread_t *thread_create(const char *name, thread_entry_fn entry, void *arg, size
 
     if (stack_size == 0) {
         stack_size = THREAD_DEFAULT_STACK_SIZE;
+    } else if (stack_size < THREAD_MIN_STACK_SIZE) {
+        return NULL;
     }
 
     /* Allocate Thread Control Block */
@@ -102,33 +109,17 @@ thread_t *thread_create(const char *name, thread_entry_fn entry, void *arg, size
     thread->runtime_ticks = 0;
     thread->next = NULL;
 
-    /* Setup initial execution context on thread's stack */
+    /* Setup initial execution context on thread's stack obeying Microsoft x64 ABI:
+       stack_top is 16-byte aligned; reserve 32 bytes shadow space + 8-byte
+       dummy return slot so RSP is (8 mod 16) at entry to thread_trampoline. */
     uint64_t *stack_top = (uint64_t *)(((uintptr_t)stack + stack_size) & ~(uintptr_t)0xF);
     thread->kernel_stack_top = (uint64_t)(uintptr_t)stack_top;
 
-    /*
-     * Stack layout matching thread_switch_asm:
-     * [stack_top - 1] = thread_trampoline (RIP returned to via ret)
-     * [stack_top - 2] = rbp (0)
-     * [stack_top - 3] = rbx (0)
-     * [stack_top - 4] = r12 (0)
-     * [stack_top - 5] = r13 (0)
-     * [stack_top - 6] = r14 (0)
-     * [stack_top - 7] = r15 (0)
-     * [stack_top - 8] = rdi (0)
-     * [stack_top - 9] = rsi (0)
-     */
-    stack_top[-1] = (uint64_t)thread_trampoline;
-    stack_top[-2] = 0; /* rbp */
-    stack_top[-3] = 0; /* rbx */
-    stack_top[-4] = 0; /* r12 */
-    stack_top[-5] = 0; /* r13 */
-    stack_top[-6] = 0; /* r14 */
-    stack_top[-7] = 0; /* r15 */
-    stack_top[-8] = 0; /* rdi */
-    stack_top[-9] = 0; /* rsi */
+    thread_context_t *ctx = (thread_context_t *)(stack_top - (sizeof(thread_context_t) / sizeof(uint64_t)));
+    kmemset(ctx, 0, sizeof(*ctx));
+    ctx->rip = (uint64_t)(uintptr_t)thread_trampoline;
 
-    thread->rsp = &stack_top[-9];
+    thread->rsp = (uint64_t *)ctx;
 
     return thread;
 }

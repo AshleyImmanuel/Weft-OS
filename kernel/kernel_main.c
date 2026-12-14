@@ -489,10 +489,24 @@ void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t
     init_display(info);
     init_network();
     init_hardware_platform();
+
+    /* All boot initialization and IRQ handlers are ready: unmask CPU
+       interrupts and confirm PIT timer progress before declaring boot OK (BT02). */
+    cpu_interrupts_enable();
+    uint64_t t0 = timer_get_ticks();
+    for (uint32_t spin = 0; timer_get_ticks() == t0 && spin < 1000000U; spin++) {
+        hlt();
+    }
+    if (!cpu_interrupts_enabled() || timer_get_ticks() == t0) {
+        serial_puts("[ZEFITE_KERNEL_BOOT_FAILED] irq\n");
+        return;
+    }
+    serial_puts("[IRQ] Interrupts enabled (PIT tick verified)\n");
     serial_puts("[ZEFITE_KERNEL_BOOT_OK]\n");
 
     /* Production event pump + halt loop */
     while (1) {
+        sched_reap_terminated();
         ps2_poll();
         virtio_net_pci_poll_all();
         if (g_desktop_session.initialized) {
