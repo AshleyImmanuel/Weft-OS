@@ -20,91 +20,91 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## VM01 · Confirmed defect · Critical
 
-- Owner items: 1-8,29-33,42,292. Status: OPEN.
+- Owner items: 1-8,29-33,42,292. Status: RESOLVED on the development branch.
 - Source: kernel/mm/vmm.c:315,322,328,348,375; kernel/include/zefite/mm/vmm.h:37,81; kernel/mm/aspace.c:26,85; kernel/kernel_main.c:131.
 - Functions or target: vmm_init, vmm_phys_to_virt, vmm_create_user_pml4, vmm_switch_pml4, aspace_init_subsystem.
 - Execution path, root cause and observed behavior: vmm_init publishes a root before mapping succeeds. It builds a 16 MiB low identity range, while the physical-address helper returns a high alias for later frames. Only vmm_switch_pml4 loads CR3. aspace_init_subsystem accepts the published root and a user root copies only the upper half.
 - Expected behavior and consequence: All live code, stacks, metadata and MMIO used after a switch must be mapped. Boot code and hardware must agree on the active root. A failed construction can be mistaken for a usable root.
-- Proposed action: Specify handoff mappings and ownership in the Phase B ADR. Construct privately, validate transition mappings, activate, then publish. Propagate failure to boot.
+- Fix: Build and activate a verified kernel root per [ADR-0135](../docs/adr/ADR-0135-BOOT-PAGE-TABLE-HANDOFF.md): `vmm_init` builds a private root ([`struct vmm_handoff`](../kernel/include/zefite/mm/vmm.h)), physically verifies every required span, activates with `cli`/`write_cr3` plus a CR3 readback, and publishes globals only after activation (construction tree freed on failure); `kernel_main` propagates the failure and gates `[ZEFITE_KERNEL_BOOT_OK]` on it.
 - Regression check: Compare hardware CR3 to the advertised root and verify continued execution through a supported context switch. Exercise allocation failure before publication.
-- Result and limits: FAIL. Production QEMU reported kernel PML4 0x3000 and hardware CR3 0x0f801000 in both samples. User-root switching and allocation failure were source-reviewed only.
+- Result and limits: PASS. QEMU boots log `[VMM] Kernel root active: 0x0000000000004000` and the [`observe_boot.py`](../audit/observe_boot.py) QMP probe sampled `cr3=0x4000` on both samples, matching the serial-advertised root; host suite passed 138/138 at report time and 139/139 on the current HEAD; live re-sampling in the December 14 session reproduced the match. [Remediation report](../docs/phase-reports/PHASE_REPORT_B02_VMM_ACTIVATION.md)
 
 ## VM02 · Confirmed defect · High
 
-- Owner items: 9-11. Status: OPEN.
+- Owner items: 9-11. Status: RESOLVED on the development branch.
 - Source: kernel/mm/vmm.c:125,249,269,426,442.
 - Functions or target: vmm_virt_to_phys, vmm_unmap_page_unlocked, vmm_set_permissions, vmm_destroy_user_pml4.
 - Execution path, root cause and observed behavior: vmm_virt_to_phys recognizes a 2 MiB leaf. Other walks, including vmm_set_permissions, descend as if every directory were a table. The destruction branches release one base frame for a huge leaf.
 - Expected behavior and consequence: Walkers must agree on leaf size and ownership. With large leaves these operations can touch unrelated data or leak frames. The normal mapper builds 4 KiB leaves.
-- Proposed action: Share a level-aware walk and reject unsupported operations before mutation. Specify the allocation ownership of any supported huge mapping.
+- Fix: Shared level-aware walker `vmm_walk_leaf_unlocked` with level-indexed `vmm_leaf_phys` translation; `vmm_set_permissions` and the unmap paths reject `VMM_FLAG_HUGE` before mutation; `vmm_destroy_user_pml4` warns and skips huge subtrees instead of freeing one base frame.
 - Regression check: Use synthetic page tables with each supported leaf size and assert permissions, translation and frame accounting.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `test_vmm_huge_flag_rejected` ([test_vmm.c:263](../tests/unit/mm/test_vmm.c)) asserts entry-point rejection without corruption; 138/138 CTest at report time. Limit: translation through pre-existing 2 MiB/1 GiB leaves is source-verified only; no synthetic huge-leaf translation unit test exists yet. [Remediation report](../docs/phase-reports/PHASE_REPORT_B02_VMM_ACTIVATION.md)
 
 ## VM03 · Confirmed defect · Medium
 
-- Owner items: 12-13. Status: OPEN.
+- Owner items: 12-13. Status: RESOLVED on the development branch.
 - Source: kernel/mm/vmm.c:36,44,73,78,186.
 - Functions or target: get_or_create_table, vmm_map_page_unlocked, vmm_map_range.
 - Execution path, root cause and observed behavior: get_or_create_table links each successful allocation immediately. vmm_map_page_unlocked returns on subsequent allocation failure. Range rollback visits earlier mapped leaves and misses intermediate tables of the failing page.
 - Expected behavior and consequence: A failed mapping should restore its starting page-table state. Repeated allocation failures can consume table frames.
-- Proposed action: Track newly linked tables for the operation and release empty tables on unwind.
+- Fix: `vmm_map_page_unlocked` tracks newly linked parent tables (`first_new`) and unwinds only those on allocation failure; `vmm_map_range` rolls back via `vmm_unmap_page_unlocked`, which reclaims emptied intermediate tables.
 - Regression check: Fail each intermediate allocation separately and compare the root and free-frame count before and after.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. The B01 criterion exhausted the allocator at root/PDPT/PD/PT levels with exact free-count checks and then completed a successful retry; a range straddling two page tables rolled back its new leaf and preserved the neighbor. `test_bootstrap_allocation_failure` ([test_vmm.c:31](../tests/unit/mm/test_vmm.c)) and `test_range_failure_preserves_neighbor` ([test_vmm.c:73](../tests/unit/mm/test_vmm.c)); 153/153 CTest at report time. The B01 scope note about root activation is closed by the B02 report. [Remediation reports](../docs/phase-reports/PHASE_REPORT_AUDIT_B01.md)
 
 ## VM04 · Potential defect · High
 
-- Owner items: 14-16. Status: OPEN.
+- Owner items: 14-16. Status: RESOLVED on the development branch.
 - Source: kernel/mm/vmm.c:177,181,184,201,205; kernel/include/zefite/mm/vmm.h:21.
 - Functions or target: vmm_map_range, vmm_unmap_range, vmm_map_page_unlocked.
 - Execution path, root cause and observed behavior: Range operations round lengths by addition and form per-page addresses without first validating the entire interval. PTE construction masks address bits instead of checking the CPU's supported physical width.
 - Expected behavior and consequence: An unrepresentable range must fail before any mapping changes. Reachability depends on the caller and CPU.
-- Proposed action: Validate rounded page counts, both half-open ranges and detected physical-address width before mutation.
+- Fix: `vmm_range_pages` performs overflow-safe page rounding with canonical half-open bounds; `vmm_check_phys_range` rejects physical addresses beyond the CPUID 0x80000008 width; `vmm_align_span` uses checked rounding; map and unmap run both preflights before any mutation.
 - Regression check: Boundary tests on the mapping contract should check rejection and unchanged page tables.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `test_vmm_range_overflow_checks` ([test_vmm.c:285](../tests/unit/mm/test_vmm.c)) asserts rejection with unchanged page tables; 138/138 CTest and QEMU boots at report time. [Remediation report](../docs/phase-reports/PHASE_REPORT_B02_VMM_ACTIVATION.md)
 
 ## VM05 · Confirmed defect · High
 
-- Owner items: 17-18,34-35. Status: OPEN.
+- Owner items: 17-18,34-35. Status: RESOLVED on the development branch.
 - Source: kernel/mm/vmm.c:201,211,219; kernel/mm/aspace.c:169,174,179,180.
 - Functions or target: vmm_unmap_range, aspace_unmap.
 - Execution path, root cause and observed behavior: aspace_unmap frees frames before removing translations. vmm_unmap_range discards individual results. The caller decrements mapped_pages using the requested range even if some pages were absent.
 - Expected behavior and consequence: Mapping removal and accounting must refer to mappings actually removed. A hole can conceal failure or reduce unrelated accounting.
-- Proposed action: Define the range contract, invalidate before frame reuse, and count successful removals under one ownership rule.
+- Fix: `aspace_unmap` removes each translation with `vmm_unmap_page_ex` before releasing the frame, counts actual removals, and adjusts `mapped_pages` by what was really removed; `vmm_unmap_range` tracks per-page results in `first_error` instead of discarding them.
 - Regression check: Unmap resident, mixed and missing ranges and compare page-table state, ownership and mapped_pages.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `test_aspace_unmap_holes_and_perm_preflight` ([test_aspace.c:294](../tests/unit/mm/test_aspace.c)) matches the finding's regression check; 138/138 CTest, headless and VGA QEMU boots, deterministic image SHA-256 at report time. [Remediation report](../docs/phase-reports/PHASE_REPORT_B02_VMM_ACTIVATION.md)
 
 ## VM06 · Confirmed defect · Medium
 
-- Owner items: 36. Status: OPEN.
+- Owner items: 36. Status: RESOLVED on the development branch.
 - Source: kernel/mm/aspace.c:268,289,291,294.
 - Functions or target: aspace_set_permissions.
 - Execution path, root cause and observed behavior: aspace_set_permissions changes each page before checking the next. A later lookup failure leaves an already-modified prefix.
 - Expected behavior and consequence: Failure must preserve the documented protection contract. The caller cannot tell which earlier pages changed.
-- Proposed action: Preflight the whole range under the same exclusion or record old flags for rollback.
+- Fix: `aspace_set_permissions` preflights the full range through `vmm_get_page_flags` under the same spinlock before any mutation.
 - Regression check: A range with a missing final page should preserve the initial permissions on failure.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. The regression at [test_aspace.c:313](../tests/unit/mm/test_aspace.c) asserts a three-page update whose final page is missing returns `ASPACE_ERR_NOT_FOUND` and preserves the initial flags. [Remediation report](../docs/phase-reports/PHASE_REPORT_B02_VMM_ACTIVATION.md)
 
 ## VM07 · Confirmed defect · Medium
 
-- Owner items: 27. Status: OPEN.
+- Owner items: 27. Status: RESOLVED on the development branch.
 - Source: kernel/mm/vmm.c:328; kernel/mm/mmap.c:37.
 - Functions or target: vmm_init.
 - Execution path, root cause and observed behavior: vmm_init requests a present, writable identity mapping starting at VA zero, although the allocator reserves physical page zero.
 - Expected behavior and consequence: The constructed kernel root should guard null access. Runtime behavior under firmware CR3 is a separate question.
-- Proposed action: Exclude VA zero from the kernel root and document any early boot exception.
+- Fix: The host identity map starts at `PAGE_SIZE`, excluding virtual address zero, and the live path fails with `VMM_ERR_UNSUPPORTED` before the CR3 switch if any leaf PTE exists at VA 0.
 - Regression check: Inspect the constructed PTE present bit directly. A zero translation result alone is ambiguous.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. [test_vmm.c:51](../tests/unit/mm/test_vmm.c) inspects the constructed root and asserts the guard page at VA 0 remains unmapped; QEMU boots show the root active and the CR3 probe matching. [Remediation report](../docs/phase-reports/PHASE_REPORT_B02_VMM_ACTIVATION.md)
 
 ## PM01 · Confirmed defect · High
 
-- Owner items: 43-47,57. Status: OPEN.
+- Owner items: 43-47,57. Status: RESOLVED on the development branch.
 - Source: kernel/mm/pmm.c:27,57,122,229,240.
 - Functions or target: pmm_init_from_mmap, pmm_free_frame, pmm_free_frames, mark_frame_free_unlocked.
 - Execution path, root cause and observed behavior: pmm_init marks all frames used and selectively frees usable frames. pmm_free_frame clears the same bit for any in-range nonzero used frame. pmm_free_frames checks individual resulting indices but does not validate the complete range before mutation.
 - Expected behavior and consequence: Only live, allocator-owned frames may return to the pool. A reservation can be lost and partial releases can change accounting. Repeated free of an already clear bit does not decrement twice.
-- Proposed action: Represent eligibility separately from allocation, validate complete ranges first and define invalid-free reporting.
+- Fix: Dedicated PMM free-status codes ([pmm.h](../kernel/include/zefite/mm/pmm.h)); `validate_release_unlocked` checks frame zero, range, reservation and allocation state; `pmm_free_frame`/`pmm_free_frames` validate the complete range before any mutation; page 0 and the bitmap backing are registered as permanent reservations.
 - Regression check: Test reserved, allocated, already-free and partially invalid ranges. Compare allocator counts and reservation state.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `test_pmm_invalid_free` ([test_pmm.c:110](../tests/unit/mm/test_pmm.c)) covers unaligned, zero, out-of-bounds, double-free (`ERR_STATE`) and partially invalid ranges; 2624 build targets, 138/138 CTest at report time. Limit: `PMM_FREE_ERR_RESERVED` is exercised only indirectly (frame 0 returns `ERR_RANGE`; reservations registered at init), with no direct assertion of that code yet. [Remediation report](../docs/phase-reports/PHASE_REPORT_B02_VMM_ACTIVATION.md)
 
 ## PM02 · False positive · Low
 
@@ -119,91 +119,91 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## PM03 · Performance concern · Medium
 
-- Owner items: 52-55. Status: OPEN.
+- Owner items: 52-55. Status: RESOLVED on the development branch.
 - Source: kernel/mm/pmm.c:88,153,189,199,225.
 - Functions or target: pmm_init_from_mmap, pmm_alloc_frame, pmm_alloc_frames.
 - Execution path, root cause and observed behavior: The bitmap spans the highest usable address. Contiguous allocation starts scanning at frame one with interrupts masked. Single-frame allocation already uses a search hint.
 - Expected behavior and consequence: Sparse maps and fragmented contiguous requests can increase memory and latency. No measured regression or replacement algorithm is established.
-- Proposed action: Measure bitmap bytes and worst interrupt-disabled time on representative maps before changing the allocator.
+- Fix: Single-frame allocation resumes at a persistent cursor (`last_search_idx`) with wrap-around instead of restarting at bit zero; `pmm_alloc_frame_below` enforces ceiling-constrained scans; bitmap introspection helpers expose the allocator's footprint.
 - Regression check: Compare contiguous and single-frame requests on dense, sparse and fragmented maps.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `test_pmm_cursor_wrap_and_alloc_below` ([test_pmm.c:206](../tests/unit/mm/test_pmm.c)) preserves a straddling run and enforces the ceiling. Limit: the measured bitmap-bytes and worst interrupt-disabled-time study the finding proposed was not produced; scalability and fragmentation measurement remains open under this performance-concern classification. [Remediation report](../docs/phase-reports/PHASE_REPORT_B02_VMM_ACTIVATION.md)
 
 ## HP01 · Confirmed defect · High
 
-- Owner items: 59-61,65-68. Status: OPEN.
+- Owner items: 59-61,65-68. Status: RESOLVED on the development branch.
 - Source: kernel/mm/heap.c:40,51,78,89,128,137,151,227,261.
 - Functions or target: kmalloc_expand, heap_coalesce_block_unlocked, ptr_to_valid_block, kfree, krealloc.
 - Execution path, root cause and observed behavior: kmalloc_expand appends an arena to the block list without checking overlap or adjacency. Coalescing uses list neighbors, and pointer lookup uses global bounds and a magic value. krealloc does not require an allocated block.
 - Expected behavior and consequence: Coalescing must stay within contiguous storage. Only a live allocation may be resized. The current bookkeeping can claim a gap as usable heap.
-- Proposed action: Validate new extents before writing their headers, prove adjacency before merging, and validate live block membership.
+- Fix: Heap arenas are registered with overlap rejection (`arena_overlaps`/`arena_register`) and `kmalloc_expand` validates the extent before writing headers; coalescing merges only physically adjacent blocks and clears absorbed magic values; `kfree`/`krealloc` require live block-membership proof via `lookup_block_unlocked`.
 - Regression check: Use disjoint and overlapping test arenas. Check that allocations stay within one arena and resizing a freed allocation fails.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. [test_heap.c:212-248](../tests/unit/mm/test_heap.c) covers disjoint and overlapping arenas, cross-gap non-coalescing, and freed-pointer `krealloc` returning NULL; CTest 138/138, clean build byte-identical, headless and VGA QEMU boots at report time. [Remediation report](../docs/phase-reports/PHASE_REPORT_B02_VMM_ACTIVATION.md)
 
 ## HP02 · Confirmed defect · High
 
-- Owner items: 62-64. Status: OPEN.
+- Owner items: 62-64. Status: RESOLVED on the development branch.
 - Source: kernel/mm/heap.c:15,29,59,117,158,175,233.
 - Functions or target: align_memory_region, heap_split_block_unlocked, kmalloc, krealloc.
 - Execution path, root cause and observed behavior: Alignment, split thresholds and region ends use unchecked addition. An oversized request can have a much smaller rounded size.
 - Expected behavior and consequence: Every successful allocation must cover the full request. Overflow must leave the arena untouched.
-- Proposed action: Use checked addition and subtraction-based capacity comparisons in the shared allocator paths.
+- Fix: `align_memory_region` uses checked addition, `checked_align_up` bounds rounding, `kmalloc` rejects sizes above `SIZE_MAX/2` before arithmetic, and block splitting uses a subtraction-based threshold.
 - Regression check: Boundary tests for align, split and region end must check unchanged accounting.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. [test_heap.c:250-267](../tests/unit/mm/test_heap.c) asserts `SIZE_MAX` and `SIZE_MAX-8` allocation and reallocation are rejected with unchanged free-byte accounting; align-boundary initialization rejections are covered at [test_heap.c:20](../tests/unit/mm/test_heap.c). [Remediation report](../docs/phase-reports/PHASE_REPORT_B02_VMM_ACTIVATION.md)
 
 ## BT01 · Confirmed defect · High
 
-- Owner items: 70,290-291,293-295. Status: OPEN.
+- Owner items: 70,290-291,293-295. Status: RESOLVED on the development branch.
 - Source: kernel/kernel_main.c:58,117,148,157,180,442,455; kernel/mm/heap.c:100.
 - Functions or target: init_arch, init_memory, init_tasks, kernel_main, kmalloc_init.
 - Execution path, root cause and observed behavior: init_arch emits BOOT_OK before memory validation. init_memory skips heap setup on contiguous allocation failure and still returns success. kernel_main enters its polling/halt loop even when memory or task setup fails.
 - Expected behavior and consequence: Readiness must follow essential stages. Failure should identify the stage and stop before dependent work.
-- Proposed action: Separate entry and readiness signals, propagate mandatory initialization failures, and define a distinct failure stop.
+- Fix: `init_memory`/`init_tasks` failures print `[ZEFITE_KERNEL_BOOT_FAILED] memory/tasks` and return before the event loop; `vmm_init` and heap allocation failures propagate as errors; `[ZEFITE_KERNEL_BOOT_OK]` is emitted only after memory and task setup succeed and no longer from `init_arch`.
 - Regression check: Boot normally and with controlled failed stages. Check the last stage, absence of readiness on failure, and event-loop entry.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. The QEMU heap-exhaustion fixture reaches `HLT=1` with no task, VFS or boot-success markers in the serial trace ([PHASE_REPORT_AUDIT_B01.md](../docs/phase-reports/PHASE_REPORT_AUDIT_B01.md)); the fixture driver `tests/e2e/test_boot_heap_exhaustion.py` prints `PASS: heap allocation failure stopped boot before tasks and readiness; guest halted`, reproduced again in the December 14 session. [Remediation report](../docs/phase-reports/PHASE_REPORT_B02_VMM_ACTIVATION.md)
 
 ## BT02 · Confirmed defect · High
 
-- Owner items: 126-127. Status: OPEN.
+- Owner items: 126-127. Status: RESOLVED on the development branch.
 - Source: kernel/arch/x86_64/boot.asm:12; kernel/arch/x86_64/pit.c:25; kernel/core/sync.c:35; kernel/kernel_main.c:455,461.
 - Functions or target: _start, pit_init, spinlock_irqrestore, kernel_main.
 - Execution path, root cause and observed behavior: _start clears IF. PIT setup unmasks its PIC line. Lock exit restores saved flags. The normal event loop executes HLT with no explicit global interrupt-enable step on this path.
 - Expected behavior and consequence: After safe initialization, timer interrupts must make observable progress and wake the idle CPU.
-- Proposed action: Define the first safe interrupt-enable point together with scheduler and IRQ entry prerequisites.
+- Fix: `kernel_main` calls `cpu_interrupts_enable` only after all boot and IRQ initialization, then verifies PIT tick progress across `hlt()`; no progress prints `[ZEFITE_KERNEL_BOOT_FAILED] irq` and returns; `[IRQ] Interrupts enabled (PIT tick verified)` precedes `[ZEFITE_KERNEL_BOOT_OK]`.
 - Regression check: Sample actual IF, halt state and progress after initialization in a disposable guest.
-- Result and limits: FAIL. Both post-initialization QEMU samples showed HLT=1, RFL=0x2, CPL=0 and the same RIP. Ordinary maskable interrupts could not wake that CPU.
+- Result and limits: PASS. The C01 verification row `Hardware CR3 & BT02 interrupt probe` returned exit 0 with `if_enabled=true, halted=1`; the observer ([observe_boot.py](../audit/observe_boot.py)) fails when IF reads disabled; serial log ordering matches code order at [kernel_main.c:509](../kernel/kernel_main.c). [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_C01.md)
 
 ## SC01 · Confirmed defect · High
 
-- Owner items: 77-81,94-95,101-102,352. Status: OPEN.
+- Owner items: 77-81,94-95,101-102,352. Status: RESOLVED on the development branch.
 - Source: kernel/sched/sched.c:124,140,143,152,153,185,195; kernel/arch/x86_64/switch.asm:15; kernel/sched/thread.c:7.
 - Functions or target: sched_yield, sched_on_timer_tick, thread_switch_asm.
 - Execution path, root cause and observed behavior: sched_yield publishes next and ignores address-space switch status before restoring interrupt state on the old stack. The host branch omits the hardware operations. Timer-hook readers also bypass the setter locks.
 - Expected behavior and consequence: Current thread, stack and address space must describe one execution context. Conditional interrupt restoration creates a transition window when IF was set.
-- Proposed action: Specify the switch and IRQ-exit contract. Commit thread identity in the protected transition and handle failed address-space switches.
+- Fix: The scheduler completes the address-space switch before publishing the next current thread, restores interrupts only after the assembly stack switch on the resumed stack, and runs the timer tick under `spinlock_irqsave`.
 - Regression check: Exercise actual switch-and-resume with a timer and verify stack owner, address space and flags at resumption.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `unit_tests_sched` 7/7 and the QEMU switch/preemption probe `[C01_QEMU_SWITCH_PASS]` verifying stack alignment, IF=1, `TSS.RSP0` and CR3 at resume ([PHASE_REPORT_AUDIT_C01.md](../docs/phase-reports/PHASE_REPORT_AUDIT_C01.md)). Limit: per-CPU scheduler state for future SMP remains tracked under SC04.
 
 ## SC02 · Confirmed defect · High
 
-- Owner items: 82-85,96,163-166. Status: OPEN.
+- Owner items: 82-85,96,163-166. Status: RESOLVED on the development branch.
 - Source: kernel/sched/sched.c:42,70,132; kernel/sched/process.c:267,364,378; kernel/sched/thread.c:131.
 - Functions or target: sched_add_thread, sched_yield, process_exit, process_destroy, thread_destroy.
 - Execution path, root cause and observed behavior: Enqueue overwrites state without checking membership. Process exit marks threads terminated without dequeuing them. Selection marks the head running without a state check. Process destruction releases handles and address space without reclaiming its threads.
 - Expected behavior and consequence: An exited thread must never run again and its resources must outlive the last scheduler reference.
-- Proposed action: Give queues explicit membership, detach exiting threads, and defer stack reclamation until no CPU uses it.
+- Fix: Ready-queue and reap-queue membership flags plus enqueue guards prevent duplicate insertion and queueing of terminated threads; `sched_reclaim_thread` defers freeing the current thread; process exit and destroy detach and reclaim their threads; the boot loop reaps terminated threads each iteration.
 - Regression check: Test duplicate enqueue, exit while queued, and final resource counts after reap.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `test_sched_membership_and_deferred_reclaim` and `test_process_exit_detaches_and_destroy_reclaims_threads` confirmed in the C01 PASS table; idle-loop reap at [kernel_main.c:514](../kernel/kernel_main.c). [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_C01.md)
 
 ## SC03 · Confirmed defect · High
 
-- Owner items: 86-91,313. Status: OPEN.
+- Owner items: 86-91,313. Status: RESOLVED on the development branch.
 - Source: kernel/sched/thread.c:61,78,102,116,126; kernel/arch/x86_64/switch.asm:15,31; CMakeLists.txt:18.
 - Functions or target: thread_create, thread_switch_asm, thread_trampoline.
 - Execution path, root cause and observed behavior: A new thread restores eight GPRs and returns to a C trampoline at the aligned top of the allocation. The initial frame lacks normal C-entry alignment and caller home space. A small nonzero stack size is accepted. The switch saves no XMM state.
 - Expected behavior and consequence: New stacks must fit the bootstrap frame and obey the Microsoft x64 ABI. Nonvolatile state must survive a switch.
-- Proposed action: Specify minimum stack and initial frame, plus compiler and extended-state policy. Make stack-guard requirements explicit.
+- Fix: `THREAD_MIN_STACK_SIZE` (4096 bytes) is enforced at thread creation; the initial frame carries `caller_ret` plus a 32-byte shadow space with entry RSP congruent to 8 mod 16; the kernel compiles with `-mgeneral-regs-only` so no XMM state crosses the switch.
 - Regression check: Check assembly-to-C entry alignment, minimum-size rejection and preservation of nonvolatile register values.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `test_thread_min_stack_and_abi_frame` ([test_thread.c:131](../tests/unit/sched/test_thread.c)) checks min-size rejection and the 8-mod-16 alignment plus shadow space; a clean-build objdump scan found zero SSE/XMM instructions in the switch path; QEMU boots pass. Limits: stack guard pages and Ring 3 extended-state saving remain deferred to VM08 and Ring 3 bring-up. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_C01.md)
 
 ## IR01 · Confirmed defect · High
 
@@ -238,14 +238,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## UA01 · Confirmed defect · Critical
 
-- Owner items: 128-131,133-139. Status: OPEN.
+- Owner items: 128-131,133-139. Status: RESOLVED on the development branch.
 - Source: kernel/syscall/uaccess.c:5,34,51,63,77,81,95; kernel/arch/x86_64/exceptions.c:51,60; kernel/mm/fault.c:6,94.
 - Functions or target: validate_user_ptr, validate_user_string, copy_from_user, copy_to_user, exception_handler, page_fault_dispatch.
 - Execution path, root cause and observed behavior: Range and alignment checks precede direct user-memory accesses. They do not establish mapping, effective write access or fault recovery. Unhandled exceptions reach kpanic_with_frame. No production registration of a recovery handler was found in the linked boot path.
 - Expected behavior and consequence: An invalid user buffer should give a bounded syscall error. An ordinary app fault must remain local to that process.
-- Proposed action: Define fault-safe copies and task fault handling together with page-table lifetime and privilege checks.
+- Fix: `uaccess_validate_range_in_aspace` validates page-by-page PTE permissions, [`uaccess_asm.asm`](../kernel/arch/x86_64/uaccess_asm.asm) provides fault-safe copy and string helpers with fixup-slot recovery, Ring 3 page faults are contained via `exception_contain_user_fault` while Ring 0 faults still panic, and the handler is registered during `init_memory`.
 - Regression check: Check inaccessible, cross-page and read-only buffers with isolated user tasks. A peer and the kernel must keep making progress.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `unit_tests_uaccess_fault` and a bare-metal Ring 3 #PF probe with `handled_faults=3/unhandled=0`; 139/139 CTest; QEMU live-USB boot and determinism hashes ([PHASE_REPORT_AUDIT_UA01.md](../docs/phase-reports/PHASE_REPORT_AUDIT_UA01.md))
 
 ## SY01 · Confirmed defect · High
 
@@ -319,15 +319,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## FS01 · Confirmed defect · Critical
 
-- Owner items: 229-231,239-241,254,257. Status: OPEN.
+- Owner items: 229-231,239-241,254,257. Status: RESOLVED on the development branch.
 - Source: kernel/fs/vfs.c:345,894,896,911,937,942; kernel/fs/ext2.c:53,60,163,166,173,179.
 - Functions or target: ext2_vfs_mount, ext2_mount, ext2_unmount, ext2_commit_metadata, ext2_vfs_unmount.
 - Execution path, root cause and observed behavior: The VFS adapter discards flags. On a writable device, ext2 mount and unmount issue metadata writes and ignore commit and flush failures. VFS checks on ordinary writes occur after the mount has already performed I/O.
 - Expected behavior and consequence: Read-only mount and unmount must issue zero writes, including metadata. A failed persistence operation must not report a clean unmount.
-- Proposed action: Carry effective read-only policy into the filesystem, gate every metadata path, and propagate writeback failures before releasing mount state.
+- Fix: The effective read-only policy lives in `ext2_read_only()` (`fs->read_only || fs->active_marker_pending || (fs->dev->flags & DEV_FLAG_READONLY)`) and gates every metadata path with `-EROFS`; `ext2_set_read_only` retains dirty state through `active_marker_pending` when a clean-marker restore fails; commit and flush failures propagate and keep the mount in a state that rejects mutations until a successful sync. The VFS adapter carries mount flags into the filesystem.
 - Regression check: Count writes on writable disposable backing through a read-only mount/unmount. Inject failed commits and retain dirty state.
-- Result and limits: FAIL. The host observation using a writable RAM-backed virtual block device found changed backing bytes at both VFS_MNT_RDONLY mount and unmount. Commit/flush failure branches were source-reviewed only.
-- Follow-up on the development branch resolved the observed mount-lifecycle defect. The same probe reports zero changes at mount and unmount. Fault injection also covers cache writeback, device flush, short clean-marker writes, and retry. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_FS01.md)
+- Result and limits: PASS. The original FAIL observation (changed backing bytes on a writable RAM-backed virtual block device at `VFS_MNT_RDONLY` mount and unmount) was resolved by the follow-up remediation: the same probe reports zero changes at mount and unmount, fault injection covers cache writeback, device flush, short clean-marker writes and retry, and the read-only lifecycle test kept write-fault and flush counters at zero through mount, allocation, sync and unmount. The report's `Paging and interrupt progress FAIL` row described the pre-activation boot state (constructed root `0x3000`), closed by VM01/BT02 (CR3 probe now returns `0x4000` active with IF enabled). [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_FS01.md)
 
 ## FS02 · Confirmed defect · Critical
 
@@ -500,14 +499,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## FS05 · Potential defect · High
 
-- Owner items: 258-259,305,309-310. Status: OPEN.
+- Owner items: 258-259,305,309-310. Status: RESOLVED on the development branch.
 - Source: kernel/kernel_main.c:193,201,205,210,229,237,320,365; kernel/drivers/device.c:313; kernel/live/live_policy.c:59,69.
 - Functions or target: mount_legacy_root, init_storage_and_devices, live_policy_register_device, device_write.
 - Execution path, root cause and observed behavior: The legacy path classifies internal devices by fixed names. AHCI, NVMe and VirtIO write paths honor device flags, but that does not show every disk receives the policy. A software NIC fallback can also print a successful NIC initialization.
 - Expected behavior and consequence: Internal storage must default to the intended policy across discovery, attach and mount lifetimes. Boot messages should distinguish emulated software devices from a usable external link.
-- Proposed action: Classify devices by provenance and role before write access, and distinguish fallback availability from a verified hardware operation.
+- Fix: Device write policy is enforced by provenance classification (`live_policy_classify_device`) applied before the `DEV_FLAG_READONLY` check; the policy is armed before ATA, AHCI, NVMe and VirtIO block initialization; the name-based hda/hdb internal-disk registration was removed.
 - Regression check: Use disposable writable backends for each bus with write counters. A QEMU read-only attachment cannot establish guest-side enforcement.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `test_fs05_multibus_provenance_enforcement` covers ahci0, nvme0n1 and vdblk0 backends with `total_blocked_writes==4` under a `-Werror` gate; QEMU headless and VGA boots with determinism hashes ([PHASE_REPORT_AUDIT_FS05.md](../docs/phase-reports/PHASE_REPORT_AUDIT_FS05.md))
 
 ## NT03 · Confirmed defect · Medium
 
@@ -566,14 +565,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## FS06 · Potential defect · High
 
-- Owner items: 245-246. Status: OPEN.
+- Owner items: 245-246. Status: RESOLVED on the development branch.
 - Source: kernel/fs/vfs.c:590,613,629,631,638,657,661,663,669; kernel/syscall/capability.c:60.
 - Functions or target: vfs_read, vfs_write, vfs_seek, handle_table_clone.
 - Execution path, root cause and observed behavior: vfs_read and vfs_write use the current file offset across a driver call and then increment it. Seek and append change the same field. Cloned capabilities can share the file object.
 - Expected behavior and consequence: Concurrent operations on one file description need defined position and reference semantics. The current read-update pair is unsynchronized.
-- Proposed action: Serialize shared file position and retain the file throughout the operation.
+- Fix: Each `vfs_file` carries an `io_lock`; read, write and seek snapshot the offset, run the driver operation, and update the offset serialized under the lock with the file reference retained throughout; seek target computation is overflow-safe.
 - Regression check: Interleave reads, append, seek and close on a shared file description using a RAM device.
-- Result and limits: Source verification only. The focused regression has not run.
+- Result and limits: PASS. `test_vfs_shared_description_and_inflight_close` ([test_vfs.c:499](../tests/unit/fs/test_vfs.c)) and `unit_tests_vfs` 10/10; QEMU boot and determinism hashes ([PHASE_REPORT_AUDIT_FS06.md](../docs/phase-reports/PHASE_REPORT_AUDIT_FS06.md))
 
 ## NT04 · Architectural gap · Medium
 
@@ -588,14 +587,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## SV01 · Confirmed defect · High
 
-- Owner items: 339-340. Status: OPEN.
+- Owner items: 339-340. Status: RESOLVED on the development branch.
 - Source: kernel/sched/service.c:59,61,103,105,118; kernel/sched/process.c:147.
 - Functions or target: service_launch_locked, process_create.
 - Execution path, root cause and observed behavior: service_launch_locked can mark the service running when a requested worker could not be created. When the caller supplies an address space, process_create takes a further reference and successful launch retains the original one.
 - Expected behavior and consequence: A running service must have a runnable worker and an owner for each retained allocation.
-- Proposed action: Roll back failed starts across process, channel and thread creation. Transfer or release the temporary address-space reference.
+- Fix: `service_launch_locked` rolls back failed starts (closing the supervisor channel and endpoint, cleaning up process and thread) and marks the service running only after a worker is created; kernel services are created directly without a temporary address-space reference.
 - Regression check: Force a failed worker allocation and verify service status, endpoint owners and free resources.
-- Result and limits: Source verification only. The focused regression has not run.
+- Result and limits: PASS. `test_worker_creation_failure_rollback_and_handle_cleanup` forces `-ENOMEM` worker failures and verifies rollback, zero leaks and 20 start/stop cycles; `unit_tests_service_supervisor` 11/11 ([PHASE_REPORT_AUDIT_SV01.md](../docs/phase-reports/PHASE_REPORT_AUDIT_SV01.md))
 
 ## IR05 · Potential defect · Medium
 
