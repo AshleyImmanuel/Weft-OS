@@ -8,6 +8,7 @@
 #include "zefite/kstring.h"
 #include "zefite/timer.h"
 #include "zefite/process.h"
+#include "zefite/thread.h"
 #include "zefite/capability.h"
 #include "zefite/ipc.h"
 #include "zefite/mm/aspace.h"
@@ -41,24 +42,40 @@ static spinlock_t supervisor_lock;
 static bool supervisor_initialized = false;
 static size_t active_service_count = 0;
 
+#if defined(ZEFITE_HOST_TEST)
+static bool host_fail_next_worker_create = false;
+
+void service_set_host_fail_next_worker_create(bool fail) {
+    host_fail_next_worker_create = fail;
+}
+#endif
+
+static void service_release_supervisor_channel_locked(service_descriptor_t *desc) {
+    process_t *kproc = process_get_kernel_process();
+    if (kproc != NULL && desc->supervisor_channel != INVALID_HANDLE) {
+        (void)handle_close(&kproc->handles, desc->supervisor_channel);
+    }
+    desc->supervisor_channel = INVALID_HANDLE;
+
+    if (desc->supervisor_endpoint != NULL) {
+        channel_endpoint_close(desc->supervisor_endpoint);
+        desc->supervisor_endpoint = NULL;
+    }
+    desc->service_endpoint = NULL;
+    desc->service_channel = INVALID_HANDLE;
+}
+
 static int service_launch_locked(service_descriptor_t *desc, bool is_restart) {
     desc->state = SERVICE_STATE_STARTING;
+    desc->pid = PROCESS_INVALID_PID;
     if (!is_restart) {
         desc->restart_count = 0;
         desc->is_flapping = false;
     }
 
-    if (desc->supervisor_endpoint != NULL) {
-        channel_endpoint_close(desc->supervisor_endpoint);
-        desc->supervisor_endpoint = NULL;
-        desc->service_endpoint = NULL;
-    }
+    service_release_supervisor_channel_locked(desc);
 
-    aspace_t *asp = aspace_create();
-    process_t *proc = process_create_kernel(desc->config.name, asp);
-    if (asp != NULL) {
-        aspace_unref(asp);
-    }
+    process_t *proc = process_create_kernel(desc->config.name, NULL);
     if (proc == NULL) {
         desc->state = SERVICE_STATE_FAILED;
         return -ENOMEM;
@@ -73,9 +90,6 @@ static int service_launch_locked(service_descriptor_t *desc, bool is_restart) {
         return rc;
     }
 
-    desc->supervisor_endpoint = sup_ep;
-    desc->service_endpoint = srv_ep;
-
     capability_t srv_cap;
     srv_cap.type = CAP_TYPE_CHANNEL;
     srv_cap.rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER | CAP_RIGHT_INSPECT;
@@ -85,36 +99,66 @@ static int service_launch_locked(service_descriptor_t *desc, bool is_restart) {
     if (srv_h == INVALID_HANDLE) {
         srv_h = handle_allocate(&proc->handles, srv_cap);
     }
-    desc->service_channel = srv_h;
+    if (srv_h == INVALID_HANDLE) {
+        channel_endpoint_close(srv_ep);
+        channel_endpoint_close(sup_ep);
+        process_destroy(proc);
+        desc->state = SERVICE_STATE_FAILED;
+        return -ENOMEM;
+    }
+
+    process_t *kproc = process_get_kernel_process();
+    if (kproc == NULL || channel_endpoint_ref(sup_ep) != 0) {
+        channel_endpoint_close(sup_ep);
+        process_destroy(proc);
+        desc->state = SERVICE_STATE_FAILED;
+        return -ENOMEM;
+    }
 
     capability_t sup_cap;
     sup_cap.type = CAP_TYPE_CHANNEL;
     sup_cap.rights = CAP_RIGHT_READ | CAP_RIGHT_WRITE | CAP_RIGHT_TRANSFER | CAP_RIGHT_INSPECT;
     sup_cap.object = sup_ep;
 
-    process_t *kproc = process_get_kernel_process();
-    if (kproc != NULL) {
-        if (channel_endpoint_ref(sup_ep) == 0) {
-            handle_t h = handle_allocate(&kproc->handles, sup_cap);
-            if (h < 0) {
-                channel_endpoint_close(sup_ep);
-                desc->supervisor_channel = 100 + desc->id;
-            } else {
-                desc->supervisor_channel = h;
-            }
-        } else {
-            desc->supervisor_channel = 100 + desc->id;
-        }
-    } else {
-        desc->supervisor_channel = 100 + desc->id;
+    handle_t sup_h = handle_allocate(&kproc->handles, sup_cap);
+    if (sup_h == INVALID_HANDLE) {
+        channel_endpoint_close(sup_ep);
+        channel_endpoint_close(sup_ep);
+        process_destroy(proc);
+        desc->state = SERVICE_STATE_FAILED;
+        return -ENOMEM;
     }
 
+    desc->supervisor_endpoint = sup_ep;
+    desc->service_endpoint = srv_ep;
+    desc->supervisor_channel = sup_h;
+    desc->service_channel = srv_h;
+
     if (desc->config.entry_fn != NULL) {
-        thread_t *t = thread_create(desc->config.name, desc->config.entry_fn, desc->config.entry_arg, 0);
-        if (t != NULL) {
-            process_add_thread(proc, t);
-            sched_add_thread(t);
+        thread_t *t = NULL;
+#if defined(ZEFITE_HOST_TEST)
+        if (host_fail_next_worker_create) {
+            host_fail_next_worker_create = false;
+        } else {
+            t = thread_create(desc->config.name, desc->config.entry_fn, desc->config.entry_arg, 0);
         }
+#else
+        t = thread_create(desc->config.name, desc->config.entry_fn, desc->config.entry_arg, 0);
+#endif
+        if (t == NULL) {
+            service_release_supervisor_channel_locked(desc);
+            process_destroy(proc);
+            desc->state = SERVICE_STATE_FAILED;
+            return -ENOMEM;
+        }
+        if (process_add_thread(proc, t) != 0) {
+            thread_destroy(t);
+            service_release_supervisor_channel_locked(desc);
+            process_destroy(proc);
+            desc->state = SERVICE_STATE_FAILED;
+            return -EINVAL;
+        }
+        sched_add_thread(t);
     }
 
     desc->pid = proc->pid;
@@ -214,6 +258,7 @@ int service_unregister(service_id_t id) {
         return -EBUSY;
     }
 
+    service_release_supervisor_channel_locked(desc);
     kmemset(desc, 0, sizeof(*desc));
     spinlock_irqrestore(&supervisor_lock, flags);
     return 0;
@@ -306,11 +351,7 @@ int service_stop(service_id_t id, int exit_code) {
     }
 
     flags = spinlock_irqsave(&supervisor_lock);
-    if (desc->supervisor_endpoint != NULL) {
-        channel_endpoint_close(desc->supervisor_endpoint);
-        desc->supervisor_endpoint = NULL;
-        desc->service_endpoint = NULL;
-    }
+    service_release_supervisor_channel_locked(desc);
     desc->state = SERVICE_STATE_STOPPED;
     desc->pid = PROCESS_INVALID_PID;
     spinlock_irqrestore(&supervisor_lock, flags);
@@ -417,6 +458,7 @@ void service_supervisor_on_process_exit(pid_t pid, int exit_code, bool is_crash)
     }
 
     if (!should_restart) {
+        service_release_supervisor_channel_locked(desc);
         desc->state = SERVICE_STATE_STOPPED;
         desc->restart_pending = false;
         spinlock_irqrestore(&supervisor_lock, flags);
@@ -432,6 +474,7 @@ void service_supervisor_on_process_exit(pid_t pid, int exit_code, bool is_crash)
     desc->total_restarts++;
 
     if (desc->restart_count > desc->config.max_restarts) {
+        service_release_supervisor_channel_locked(desc);
         desc->state = SERVICE_STATE_FAILED;
         desc->is_flapping = true;
         desc->restart_pending = false;

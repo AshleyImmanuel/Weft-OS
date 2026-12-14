@@ -86,4 +86,8 @@ int service_supervisor_tick(uint64_t current_ms);
 size_t service_get_active_count(void);
 size_t service_get_registered_count(void);
 
+#if defined(ZEFITE_HOST_TEST)
+void service_set_host_fail_next_worker_create(bool fail);
+#endif
+
 #endif /* ZEFITE_SCHED_SERVICE_H */

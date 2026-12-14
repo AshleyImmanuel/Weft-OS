@@ -468,6 +468,73 @@ static void test_service_control_syscall_integration(void) {
     printf("PASS\n");
 }
 
+static void sv01_dummy_worker(void *arg) {
+    (void)arg;
+}
+
+static void test_worker_creation_failure_rollback_and_handle_cleanup(void) {
+    printf("[TEST] SV01 worker allocation failure rollback and handle/frame cleanup... ");
+
+    size_t base_procs = process_get_count();
+    size_t base_active = service_get_active_count();
+    uint64_t base_free_frames = pmm_get_free_frames();
+
+    service_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    strncpy(cfg.name, "sys.sv01_worker", sizeof(cfg.name));
+    cfg.entry_fn = sv01_dummy_worker;
+    cfg.entry_arg = NULL;
+    cfg.restart_policy = SERVICE_RESTART_NEVER;
+    cfg.max_restarts = 2;
+    cfg.restart_window_ms = 5000;
+    cfg.restart_delay_ms = 0;
+
+    service_id_t id = 0;
+    assert(service_register(&cfg, &id) == 0);
+
+    /* Force worker thread allocation failure inside service_launch_locked */
+    service_set_host_fail_next_worker_create(true);
+    assert(service_start(id) == -ENOMEM);
+
+    service_status_t status;
+    assert(service_get_status(id, &status) == 0);
+    assert(status.state == SERVICE_STATE_FAILED);
+    assert(status.pid == PROCESS_INVALID_PID);
+    assert(status.supervisor_channel == INVALID_HANDLE);
+    assert(status.service_channel == INVALID_HANDLE);
+    assert(service_get_active_count() == base_active);
+    assert(process_get_count() == base_procs);
+    assert(pmm_get_free_frames() == base_free_frames);
+
+    /* Subsequent start with worker enabled succeeds and attaches a runnable thread */
+    assert(service_start(id) == 0);
+    assert(service_get_status(id, &status) == 0);
+    assert(status.state == SERVICE_STATE_RUNNING);
+    assert(status.pid > 0);
+    assert(status.supervisor_channel != INVALID_HANDLE);
+    assert(status.service_channel == HANDLE_SERVICE_CONTROL);
+    assert(service_get_active_count() == base_active + 1);
+
+    process_t *proc = process_lookup(status.pid);
+    assert(proc != NULL);
+    assert(proc->thread_count == 1);
+    assert(proc->aspace != NULL && proc->aspace->refcount == 1);
+
+    assert(service_stop(id, 0) == 0);
+    assert(service_get_status(id, &status) == 0);
+    assert(status.supervisor_channel == INVALID_HANDLE);
+
+    /* Cleanly exercise repeated start/stop cycles without exhausting kproc handles */
+    for (int i = 0; i < 20; i++) {
+        assert(service_start(id) == 0);
+        assert(service_stop(id, 0) == 0);
+    }
+
+    assert(service_unregister(id) == 0);
+    assert(service_get_active_count() == base_active);
+    printf("PASS\n");
+}
+
 int main(void) {
     printf("=== Zefite OS Unit Tests: Phase P10 Service Supervisor Subsystem ===\n");
     setup_test_environment();
@@ -482,6 +549,7 @@ int main(void) {
     test_restart_window_reset();
     test_delayed_restart_via_tick();
     test_service_control_syscall_integration();
+    test_worker_creation_failure_rollback_and_handle_cleanup();
 
     printf("All Phase P10 Service Supervisor Unit Tests Passed Successfully!\n");
     return 0;
