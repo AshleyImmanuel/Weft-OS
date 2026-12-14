@@ -463,6 +463,98 @@ static void test_vfs_syscall_integration(void) {
     printf("[PASS] test_vfs_syscall_integration\n");
 }
 
+struct fs06_inflight_ctx {
+    vfs_file_t *target_file;
+    int close_calls;
+    int read_calls;
+    uint32_t observed_ref_during_read;
+};
+
+static int fs06_hook_read(vfs_node_t *node, uint64_t offset, void *buf, size_t count, size_t *bytes_read) {
+    (void)offset;
+    struct fs06_inflight_ctx *ctx = (struct fs06_inflight_ctx *)node->internal_data;
+    ctx->read_calls++;
+    ctx->observed_ref_during_read = vfs_file_get_ref_count(ctx->target_file);
+    /* Simulate concurrent last-holder close arriving mid-read */
+    assert(vfs_close(ctx->target_file) == EOK);
+    /* Underlying node must stay open until vfs_read completes */
+    assert(ctx->close_calls == 0);
+    size_t n = (count < 4) ? count : 4;
+    memcpy(buf, "FS06", n);
+    *bytes_read = n;
+    return EOK;
+}
+
+static int fs06_hook_close(vfs_node_t *node) {
+    struct fs06_inflight_ctx *ctx = (struct fs06_inflight_ctx *)node->internal_data;
+    ctx->close_calls++;
+    return EOK;
+}
+
+static const vfs_node_ops_t fs06_hook_ops = {
+    .read = fs06_hook_read,
+    .close = fs06_hook_close
+};
+
+static void test_vfs_shared_description_and_inflight_close(void) {
+    int err = vfs_mount("vblk0", "/", "ext2", 0);
+    assert(err == EOK);
+
+    /* Shared open file description cloned via vfs_file_ref across interleaved ops */
+    vfs_file_t *f1 = NULL;
+    assert(vfs_open("/shared_io.bin", VFS_O_CREAT | VFS_O_RDWR, 0644, &f1) == EOK);
+    assert(vfs_file_ref(f1) == EOK);
+    assert(vfs_file_get_ref_count(f1) == 2);
+
+    size_t n = 0;
+    assert(vfs_write(f1, "AAAA", 4, &n) == EOK && n == 4);
+    assert(vfs_write(f1, "BBBB", 4, &n) == EOK && n == 4);
+    uint64_t pos = 0;
+    assert(vfs_seek(f1, -4, VFS_SEEK_CUR, &pos) == EOK && pos == 4);
+    char chunk[16];
+    memset(chunk, 0, sizeof(chunk));
+    assert(vfs_read(f1, chunk, 4, &n) == EOK && n == 4);
+    assert(memcmp(chunk, "BBBB", 4) == 0);
+
+    /* Drop cloned handle; file stays open via original ref */
+    assert(vfs_close(f1) == EOK);
+    assert(vfs_file_get_ref_count(f1) == 1);
+
+    /* Overflowing SEEK_CUR / SEEK_END must fail cleanly with -EINVAL */
+    assert(vfs_seek(f1, INT64_MAX, VFS_SEEK_SET, &pos) == EOK);
+    assert(vfs_seek(f1, 10, VFS_SEEK_CUR, &pos) == -EINVAL);
+    assert(vfs_seek(f1, -100, VFS_SEEK_END, &pos) == -EINVAL);
+
+    assert(vfs_close(f1) == EOK);
+    assert(vfs_file_get_ref_count(f1) == 0);
+    assert(vfs_seek(f1, 0, VFS_SEEK_SET, &pos) == -EBADF);
+
+    /* In-flight vfs_read retains file across concurrent vfs_close until I/O finishes */
+    vfs_node_t *hook_node = vfs_node_alloc();
+    assert(hook_node != NULL);
+    struct fs06_inflight_ctx ctx = { .target_file = NULL, .close_calls = 0, .read_calls = 0, .observed_ref_during_read = 0 };
+    hook_node->type = VFS_NODE_FILE;
+    hook_node->size = 4;
+    hook_node->ops = &fs06_hook_ops;
+    hook_node->internal_data = &ctx;
+
+    vfs_file_t *hook_file = NULL;
+    assert(vfs_file_alloc(hook_node, VFS_O_RDONLY, &hook_file) == EOK);
+    ctx.target_file = hook_file;
+
+    memset(chunk, 0, sizeof(chunk));
+    assert(vfs_read(hook_file, chunk, 4, &n) == EOK);
+    assert(n == 4 && memcmp(chunk, "FS06", 4) == 0);
+    assert(ctx.read_calls == 1);
+    assert(ctx.observed_ref_during_read == 2);
+    assert(ctx.close_calls == 1);
+    assert(vfs_file_get_ref_count(hook_file) == 0);
+    assert(vfs_read(hook_file, chunk, 4, &n) == -EBADF);
+
+    assert(vfs_unmount("/") == EOK);
+    printf("[PASS] test_vfs_shared_description_and_inflight_close\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Virtual Filesystem (VFS) & Dispatch (Phase S07)\n");
     fflush(stdout);
@@ -483,6 +575,8 @@ int main(void) {
     test_vfs_busy_unmount_protection();
     fflush(stdout);
     test_vfs_syscall_integration();
+    fflush(stdout);
+    test_vfs_shared_description_and_inflight_close();
     fflush(stdout);
     printf("All VFS unit tests passed successfully!\n");
     return 0;

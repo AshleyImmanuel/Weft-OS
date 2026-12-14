@@ -486,6 +486,7 @@ int vfs_file_alloc(vfs_node_t* node, uint32_t flags, vfs_file_t** out_file) {
     file->offset = 0;
     file->refcount = 1;
     file->is_open = true;
+    spinlock_init(&file->io_lock);
 
     if (flags & VFS_O_APPEND) {
         file->offset = node->size;
@@ -625,27 +626,75 @@ int vfs_close(vfs_file_t* file) {
     return EOK;
 }
 
+static int vfs_file_acquire_io(vfs_file_t* file, uint32_t required_flag, vfs_node_t** out_node) {
+    if (!file || !out_node) {
+        return -EINVAL;
+    }
+
+    spinlock_acquire(&g_vfs_lock);
+    if (!file->is_open || !file->node || file->refcount == 0) {
+        spinlock_release(&g_vfs_lock);
+        return -EBADF;
+    }
+    if (required_flag != 0 && !(file->flags & required_flag)) {
+        spinlock_release(&g_vfs_lock);
+        return -EBADF;
+    }
+    if (required_flag == VFS_O_WRONLY &&
+        file->node->mount && (file->node->mount->flags & VFS_MNT_RDONLY)) {
+        spinlock_release(&g_vfs_lock);
+        return -EROFS;
+    }
+    file->refcount++;
+    *out_node = file->node;
+    spinlock_release(&g_vfs_lock);
+    return EOK;
+}
+
+static int vfs_compute_seek_target(uint64_t base, int64_t offset, uint64_t* out_target) {
+    if (offset >= 0) {
+        uint64_t delta = (uint64_t)offset;
+        if (base > (uint64_t)INT64_MAX || delta > (uint64_t)INT64_MAX - base) {
+            return -EINVAL;
+        }
+        *out_target = base + delta;
+    } else {
+        uint64_t back = (uint64_t)(-(offset + 1)) + 1ULL;
+        if (back > base) {
+            return -EINVAL;
+        }
+        *out_target = base - back;
+    }
+    return EOK;
+}
+
 int vfs_read(vfs_file_t* file, void* buf, size_t count, size_t* bytes_read) {
     if (!file || !buf || !bytes_read) {
         return -EINVAL;
     }
-    if (!file->is_open || !file->node) {
-        return -EBADF;
-    }
-    if (!(file->flags & VFS_O_RDONLY)) {
-        return -EBADF;
+
+    vfs_node_t* node = NULL;
+    int err = vfs_file_acquire_io(file, VFS_O_RDONLY, &node);
+    if (err != EOK) {
+        return err;
     }
 
-    if (!file->node->ops || !file->node->ops->read) {
+    if (!node->ops || !node->ops->read) {
+        (void)vfs_close(file);
         return -ENOSYS;
     }
 
+    spinlock_acquire(&file->io_lock);
+    uint64_t op_offset = file->offset;
     size_t actual_read = 0;
-    int err = file->node->ops->read(file->node, file->offset, buf, count, &actual_read);
+    err = node->ops->read(node, op_offset, buf, count, &actual_read);
     if (err == EOK) {
-        file->offset += actual_read;
+        file->offset = op_offset + actual_read;
         *bytes_read = actual_read;
     }
+    spinlock_release(&file->io_lock);
+
+    (void)vfs_close(file);
     return err;
 }
 
@@ -653,63 +702,71 @@ int vfs_write(vfs_file_t* file, const void* buf, size_t count, size_t* bytes_wri
     if (!file || !buf || !bytes_written) {
         return -EINVAL;
     }
-    if (!file->is_open || !file->node) {
-        return -EBADF;
-    }
-    if (!(file->flags & VFS_O_WRONLY)) {
-        return -EBADF;
+
+    vfs_node_t* node = NULL;
+    int err = vfs_file_acquire_io(file, VFS_O_WRONLY, &node);
+    if (err != EOK) {
+        return err;
     }
 
-    if (file->node->mount && (file->node->mount->flags & VFS_MNT_RDONLY)) {
-        return -EROFS;
-    }
-
-    if (!file->node->ops || !file->node->ops->write) {
+    if (!node->ops || !node->ops->write) {
+        (void)vfs_close(file);
         return -ENOSYS;
     }
 
-    if (file->flags & VFS_O_APPEND) {
-        file->offset = file->node->size;
-    }
-
+    spinlock_acquire(&file->io_lock);
+    uint64_t op_offset = (file->flags & VFS_O_APPEND) ? node->size : file->offset;
     size_t actual_written = 0;
-    int err = file->node->ops->write(file->node, file->offset, buf, count, &actual_written);
+    err = node->ops->write(node, op_offset, buf, count, &actual_written);
     if (err == EOK) {
-        file->offset += actual_written;
+        file->offset = op_offset + actual_written;
         *bytes_written = actual_written;
     }
+    spinlock_release(&file->io_lock);
+
+    (void)vfs_close(file);
     return err;
 }
 
 int vfs_seek(vfs_file_t* file, int64_t offset, int whence, uint64_t* new_offset) {
-    if (!file || !file->is_open || !file->node) {
+    if (!file) {
         return -EBADF;
     }
 
-    int64_t target = 0;
+    vfs_node_t* node = NULL;
+    int err = vfs_file_acquire_io(file, 0, &node);
+    if (err != EOK) {
+        return err;
+    }
+
+    spinlock_acquire(&file->io_lock);
+    uint64_t target = 0;
     switch (whence) {
         case VFS_SEEK_SET:
-            target = offset;
+            err = (offset < 0) ? -EINVAL : EOK;
+            target = (err == EOK) ? (uint64_t)offset : 0;
             break;
         case VFS_SEEK_CUR:
-            target = (int64_t)file->offset + offset;
+            err = vfs_compute_seek_target(file->offset, offset, &target);
             break;
         case VFS_SEEK_END:
-            target = (int64_t)file->node->size + offset;
+            err = vfs_compute_seek_target(node->size, offset, &target);
             break;
         default:
-            return -EINVAL;
+            err = -EINVAL;
+            break;
     }
 
-    if (target < 0) {
-        return -EINVAL;
+    if (err == EOK) {
+        file->offset = target;
+        if (new_offset) {
+            *new_offset = target;
+        }
     }
+    spinlock_release(&file->io_lock);
 
-    file->offset = (uint64_t)target;
-    if (new_offset) {
-        *new_offset = file->offset;
-    }
-    return EOK;
+    (void)vfs_close(file);
+    return err;
 }
 
 int vfs_mkdir(const char* path, uint16_t mode) {

@@ -4,6 +4,7 @@
 #include "zefite/types.h"
 #include "zefite/device.h"
 #include "zefite/errno.h"
+#include "zefite/sync.h"
 
 #define VFS_NAME_MAX        255
 #define VFS_PATH_MAX        1024
@@ -118,6 +119,7 @@ typedef struct vfs_file {
     uint32_t flags;
     uint32_t refcount;
     bool is_open;
+    spinlock_t io_lock;
 } vfs_file_t;
 
 /* VFS Subsystem Lifecycle */
