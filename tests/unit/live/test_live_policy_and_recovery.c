@@ -141,7 +141,7 @@ int main(void) {
     size_t int_bytes = 2U * 1024U * 1024U;
     uint8_t *int_buf = (uint8_t *)malloc(int_bytes);
     assert(int_buf != NULL);
-    assert(image_builder_format_ext2(int_buf, int_bytes, 1024U, "internal_os", true, 1700000000U) == EOK);
+    assert(image_builder_format_ext2(int_buf, int_bytes, 1024U, "internal_os", 1700000000U) == EOK);
 
     vblk_device_t usb_vblk;
     vblk_device_t int_vblk;

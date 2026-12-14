@@ -15,7 +15,7 @@
 #include "zefite/image_builder.h"
 
 static void setup_internal_disk_fixture(uint8_t *buf, size_t bytes) {
-    assert(image_builder_format_ext2(buf, bytes, 1024U, "host_internal", true, 1700000000U) == EOK);
+    assert(image_builder_format_ext2(buf, bytes, 1024U, "host_internal", 1700000000U) == EOK);
     vblk_device_t tmp;
     assert(vblk_device_create(&tmp, "int_seed", buf, bytes, 512, DEV_FLAG_NONE) == EOK);
     assert(vfs_mount("int_seed", "/", "ext2", 0) == EOK);

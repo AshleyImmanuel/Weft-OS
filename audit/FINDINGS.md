@@ -407,7 +407,7 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 - Expected behavior and consequence: Host tests can establish algorithms and contracts. Hardware switch, Ring 3, writable-media policy and post-boot liveness need independent proofs.
 - Progress on the development branch: The observed VM01/BT02 guest-register failure is remediated upstream (CR3 probe PASS, BT02 PIT gate PASS). CI now runs the committed register observer ([observe_boot.py](../audit/observe_boot.py)) after the boot harness, failing unless hardware CR3 matches the serial-advertised kernel root at a bounded post-boot delay (time-separated guest progress, owner item 354). [TEST_STRATEGY.md section 3](../docs/testing/TEST_STRATEGY.md) codifies the evidence-hierarchy rule (host results never cited as bare-metal proof) and the complete host-stub audit: 83 `ZEFITE_HOST_TEST` conditionals across 36 files, grouped into eight stub families, each mapped to its independent bare-metal counter-evidence (QEMU register samples, C01 switch probe, UA01 Ring 3 fault probe, BT01 failure fixture, FS05 multibus policy test, determinism hashes). Production-binary verification (owner item 380) is the Tier 3 harness itself plus the new register gate.
 - Regression check: Compare host suite, smoke assertions, hardware register snapshot and time-separated guest progress.
-- Result and limits: Host suite and smoke assertions remain Tier 1/3 inputs; the hardware register snapshot is now a CI gate. Residuals: the new CI step's first execution is pending the next CI run (configured and locally command-verified, labeled NOT RUN for CI until then); no repeatable QEMU test yet drives a full production Ring 3 syscall/sysretq round trip (the UA01 probe covers fault containment only; production Ring 3 bring-up is a separate phase); Tier 4 physical-media evidence remains unavailable in this environment. [Phase report](../docs/phase-reports/PHASE_REPORT_AUDIT_TE01.md)
+- Result and limits: Host suite and smoke assertions remain Tier 1/3 inputs; the hardware register snapshot is now a CI gate. Residuals: the new CI step's first execution awaits a run of a workflow that includes this branch — the CI push trigger covers `main`, `experimental/**` and `phase-*/**`, so it fires on merge or a PR to main, not on `phase/**` branch pushes (labeled NOT RUN for CI until then); no repeatable QEMU test yet drives a full production Ring 3 syscall/sysretq round trip (the UA01 probe covers fault containment only; production Ring 3 bring-up is a separate phase); Tier 4 physical-media evidence remains unavailable in this environment. [Phase report](../docs/phase-reports/PHASE_REPORT_AUDIT_TE01.md)
 
 ## FP02 · False positive · Low
 
@@ -554,14 +554,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## BL02 · Confirmed defect · Low
 
-- Owner items: Section 17. Status: OPEN.
+- Owner items: Section 17. Status: RESOLVED on the development branch.
 - Source: kernel/lib/image_builder.c:30,226,236; tests/unit/gp/test_gp_storage_ui.c:40,42.
 - Functions or target: image_builder_format_ext2 and GP storage test fixture.
 - Execution path, root cause and observed behavior: A fresh default build emits repeated warnings about an unused deterministic parameter plus a fixed-length byte fixture initialized from a longer terminated literal. The fixture hashes four explicit bytes.
 - Expected behavior and consequence: The prior warning-free baseline cannot be reproduced. No critical compiler error follows from these two diagnostics.
-- Proposed action: Make the formatter interface express who chooses the timestamp and express the fixture as explicit bytes. Preserve the test's payload.
+- Fix: The `bool deterministic` parameter was removed from `image_builder_format_ext2` — the timestamp argument alone expresses the caller's choice, so the interface now says who chooses the timestamp instead of suppressing a dead parameter with a `(void)` cast; the declaration, both kernel callers ([image_builder.c](../kernel/lib/image_builder.c), [live_boot.c](../kernel/live/live_boot.c)) and five test call sites were updated, with the compiler verifying every site. The GP storage fixture already uses explicit byte initialization.
 - Regression check: Rebuild from an empty directory and compare diagnostics per unique source site.
-- Result and limits: Clean build exited 0. There were 43 unused-parameter warnings and one fixed-length initializer warning.
+- Result and limits: PASS. A fresh configure-and-build from an empty directory (`build/bl02-warn`, 7512 steps, 1.82 MB captured output) completed with zero warnings and zero errors on the current tree — the prior 43 unused-parameter and one fixed-length-initializer diagnostics no longer reproduce. After the interface change: 139/139 CTest, two USB image builds both SHA-256 `AAD7F02A6028D7B97B169E12A53BEF481E68291F9B91AB64E75A51EAA27756AF`, headless and VGA QEMU boots pass with the disposable disk digest preserved. [Phase report](../docs/phase-reports/PHASE_REPORT_AUDIT_BL02.md)
 
 ## FS06 · Potential defect · High
 

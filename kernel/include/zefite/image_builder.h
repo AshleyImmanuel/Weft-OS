@@ -49,9 +49,10 @@ typedef struct image_manifest_info {
 /* Initialize configuration structure with safe production defaults */
 void image_builder_config_init_default(image_builder_config_t* cfg);
 
-/* Format ext2 filesystem inside an in-memory partition buffer */
+/* Format ext2 filesystem inside an in-memory partition buffer. The caller
+   owns the timestamp choice: pass a fixed value for reproducible images. */
 int image_builder_format_ext2(void* partition_buf, size_t partition_bytes, uint32_t block_size,
-                              const char* volume_label, bool deterministic, uint32_t timestamp);
+                              const char* volume_label, uint32_t timestamp);
 
 /* Generate a full MBR-partitioned and ext2-populated raw disk image in memory */
 int image_builder_create(const image_builder_config_t* cfg, uint8_t* disk_buf, size_t disk_buf_size,

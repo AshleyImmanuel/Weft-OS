@@ -328,11 +328,11 @@ static void test_formatter_geometry(void) {
     uint8_t* partition = malloc(bytes);
     assert(partition);
     memset(partition, 0xa5, bytes);
-    assert(image_builder_format_ext2(partition, bytes, 1024, NULL, true, 0) == -ENOSPC);
+    assert(image_builder_format_ext2(partition, bytes, 1024, NULL, 0) == -ENOSPC);
     for (size_t i = 0; i < bytes; i++) assert(partition[i] == 0xa5);
     free(partition);
 
-    assert(image_builder_format_ext2(g_disk_buffer2, sizeof(g_disk_buffer2), 4096, NULL, true, 0) == EOK);
+    assert(image_builder_format_ext2(g_disk_buffer2, sizeof(g_disk_buffer2), 4096, NULL, 0) == EOK);
     vblk_device_t dev;
     ext2_fs_t fs;
     device_subsystem_init();

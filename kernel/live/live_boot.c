@@ -55,7 +55,7 @@ static int build_live_root_ext2(const live_usb_config_t *cfg, uint8_t *root_slic
                                 size_t root_bytes, uint32_t timestamp) {
     int err = image_builder_format_ext2(root_slice, root_bytes, cfg->block_size,
                                         cfg->volume_label ? cfg->volume_label : LIVE_USB_DEFAULT_LABEL,
-                                        cfg->deterministic, timestamp);
+                                        timestamp);
     if (err != EOK) {
         return err;
     }

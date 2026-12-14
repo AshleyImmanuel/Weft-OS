@@ -28,8 +28,7 @@ void image_builder_config_init_default(image_builder_config_t* cfg) {
 }
 
 int image_builder_format_ext2(void* partition_buf, size_t partition_bytes, uint32_t block_size,
-                              const char* volume_label, bool deterministic, uint32_t timestamp) {
-    (void)deterministic; /* Caller supplies fixed or wall-clock timestamp */
+                              const char* volume_label, uint32_t timestamp) {
     if (!partition_buf || partition_bytes < (1024 * 1024)) {
         return -EINVAL; /* Minimum 1 MiB partition */
     }
@@ -245,7 +244,7 @@ int image_builder_create(const image_builder_config_t* cfg, uint8_t* disk_buf, s
     }
 
     err = image_builder_format_ext2(part_slice, part_bytes, cfg->block_size, cfg->volume_label,
-                                    cfg->deterministic, timestamp);
+                                    timestamp);
     if (err != EOK) {
         return err;
     }

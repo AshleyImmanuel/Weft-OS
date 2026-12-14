@@ -261,7 +261,7 @@ static void test_part_device_ext2_mount(void) {
     memcpy(g_disk_buffer, &mbr, sizeof(mbr));
 
     /* Format ext2 filesystem inside partition slice */
-    int err = image_builder_format_ext2(part_slice, part_bytes, 1024, "ZEFITE_PART", true, 1700000000);
+    int err = image_builder_format_ext2(part_slice, part_bytes, 1024, "ZEFITE_PART", 1700000000);
     assert(err == EOK);
 
     /* Mount partition slice directly using virtual block device first to seed files */
