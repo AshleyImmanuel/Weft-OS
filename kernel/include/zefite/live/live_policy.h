@@ -58,4 +58,10 @@ int live_policy_snapshot_digest(device_t *dev, uint8_t out_sha256[SHA256_DIGEST_
 /* Global kernel live policy accessor */
 live_policy_state_t *live_policy_global(void);
 
+/* Classify block device provenance role and synchronize registered devices */
+live_media_role_t live_policy_classify_device(const device_t *dev);
+void live_policy_on_device_registered(device_t *dev);
+void live_policy_on_device_unregistered(device_t *dev);
+int live_policy_device_write_guard(const device_t *dev);
+
 #endif /* ZEFITE_LIVE_POLICY_H */

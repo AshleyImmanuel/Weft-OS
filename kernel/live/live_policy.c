@@ -16,6 +16,65 @@ live_policy_state_t *live_policy_global(void) {
 void live_policy_init(live_policy_state_t *state) {
     if (!state) return;
     kmemset(state, 0, sizeof(*state));
+    if (state == &g_live_policy) {
+        device_set_policy_hooks(NULL, NULL, NULL);
+    }
+}
+
+static live_protected_record_t *find_record_by_name(live_policy_state_t *state, const char *name);
+static live_protected_record_t *find_record_by_dev(live_policy_state_t *state, const device_t *dev);
+
+live_media_role_t live_policy_classify_device(const device_t *dev) {
+    if (!dev || dev->dev_class != DEV_CLASS_BLOCK) {
+        return LIVE_MEDIA_UNKNOWN;
+    }
+    if (kstrcmp(dev->name, "usb0") == 0 || kstrcmp(dev->name, "live0") == 0 ||
+        (dev->flags & DEV_FLAG_REMOVABLE) != 0U) {
+        return LIVE_MEDIA_BOOT_USB;
+    }
+    if ((dev->flags & DEV_FLAG_VIRTUAL) != 0U) {
+        return LIVE_MEDIA_RAM_SCRATCH;
+    }
+    /* Any non-virtual, non-removable block device (ATA/AHCI/NVMe/VirtIO-Blk/partition)
+       is classified as an internal fixed disk by provenance. */
+    return LIVE_MEDIA_INTERNAL_FIXED;
+}
+
+static live_media_role_t classify_with_parent(live_policy_state_t *state, const device_t *dev) {
+    live_media_role_t role = live_policy_classify_device(dev);
+    if (dev != NULL && dev->parent_id != DEVICE_ID_INVALID) {
+        device_t *parent = device_lookup_by_id(dev->parent_id);
+        if (parent != NULL) {
+            live_protected_record_t *prec = find_record_by_dev(state, parent);
+            if (prec != NULL && prec->role == LIVE_MEDIA_INTERNAL_FIXED) {
+                role = LIVE_MEDIA_INTERNAL_FIXED;
+            }
+        }
+    }
+    return role;
+}
+
+static bool live_policy_attach_iter(device_t *dev, void *ctx) {
+    live_policy_state_t *state = (live_policy_state_t *)ctx;
+    if (!state || !dev || dev->dev_class != DEV_CLASS_BLOCK) {
+        return true;
+    }
+
+    live_protected_record_t *existing = find_record_by_name(state, dev->name);
+    if (existing) {
+        existing->dev = dev;
+        if (state->active && state->enforce_ro_internal &&
+            existing->role == LIVE_MEDIA_INTERNAL_FIXED) {
+            dev->flags |= DEV_FLAG_READONLY;
+        }
+        return true;
+    }
+
+    live_media_role_t role = classify_with_parent(state, dev);
+    if (role != LIVE_MEDIA_UNKNOWN) {
+        (void)live_policy_register_device(state, dev, role);
+    }
+    return true;
 }
 
 int live_policy_activate(live_policy_state_t *state, bool enforce_ro_internal) {
@@ -31,6 +90,15 @@ int live_policy_activate(live_policy_state_t *state, bool enforce_ro_internal) {
                 state->records[i].dev->flags |= DEV_FLAG_READONLY;
             }
         }
+        (void)device_iterate(live_policy_attach_iter, state);
+        if (state == &g_live_policy) {
+            g_live_policy_inited = true;
+            device_set_policy_hooks(live_policy_on_device_registered,
+                                    live_policy_on_device_unregistered,
+                                    live_policy_device_write_guard);
+        }
+    } else if (state == &g_live_policy) {
+        device_set_policy_hooks(NULL, NULL, NULL);
     }
     return EOK;
 }
@@ -112,6 +180,44 @@ int live_policy_check_device_write(live_policy_state_t *state, const device_t *d
     return EOK;
 }
 
+void live_policy_on_device_registered(device_t *dev) {
+    live_policy_state_t *state = live_policy_global();
+    if (!state->active || !state->enforce_ro_internal || !dev || dev->dev_class != DEV_CLASS_BLOCK) {
+        return;
+    }
+
+    live_protected_record_t *existing = find_record_by_name(state, dev->name);
+    if (existing) {
+        existing->dev = dev;
+        if (existing->role == LIVE_MEDIA_INTERNAL_FIXED) {
+            dev->flags |= DEV_FLAG_READONLY;
+        }
+        return;
+    }
+
+    live_media_role_t role = classify_with_parent(state, dev);
+    if (role != LIVE_MEDIA_UNKNOWN) {
+        (void)live_policy_register_device(state, dev, role);
+    }
+}
+
+void live_policy_on_device_unregistered(device_t *dev) {
+    if (!g_live_policy_inited || !dev) {
+        return;
+    }
+    live_protected_record_t *rec = find_record_by_dev(&g_live_policy, dev);
+    if (rec && rec->dev == dev) {
+        rec->dev = NULL;
+    }
+}
+
+int live_policy_device_write_guard(const device_t *dev) {
+    if (!g_live_policy_inited) {
+        return EOK;
+    }
+    return live_policy_check_device_write(&g_live_policy, dev);
+}
+
 int live_policy_validate_mount_flags(live_policy_state_t *state, const char *dev_name,
                                      uint32_t *in_out_flags) {
     if (!state || !dev_name || !in_out_flags) {
@@ -123,6 +229,14 @@ int live_policy_validate_mount_flags(live_policy_state_t *state, const char *dev
 
     live_protected_record_t *rec = find_record_by_name(state, dev_name);
     if (rec && rec->role == LIVE_MEDIA_INTERNAL_FIXED) {
+        *in_out_flags |= VFS_MNT_RDONLY;
+        return EOK;
+    }
+
+    device_t *dev = device_lookup_by_name(dev_name);
+    if (dev != NULL &&
+        (classify_with_parent(state, dev) == LIVE_MEDIA_INTERNAL_FIXED ||
+         (dev->flags & DEV_FLAG_READONLY) != 0U)) {
         *in_out_flags |= VFS_MNT_RDONLY;
     }
     return EOK;
@@ -140,6 +254,16 @@ int live_policy_check_remount(live_policy_state_t *state, const char *dev_name, 
     if (rec && rec->role == LIVE_MEDIA_INTERNAL_FIXED && !(new_flags & VFS_MNT_RDONLY)) {
         state->total_blocked_remounts++;
         return -EROFS;
+    }
+
+    if (!(new_flags & VFS_MNT_RDONLY)) {
+        device_t *dev = device_lookup_by_name(dev_name);
+        if (dev != NULL &&
+            (classify_with_parent(state, dev) == LIVE_MEDIA_INTERNAL_FIXED ||
+             (dev->flags & DEV_FLAG_READONLY) != 0U)) {
+            state->total_blocked_remounts++;
+            return -EROFS;
+        }
     }
     return EOK;
 }

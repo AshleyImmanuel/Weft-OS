@@ -243,17 +243,7 @@ static void mount_legacy_root(void) {
     if (live_usb_dev != NULL) {
         live_policy_activate(live_pol, true);
         live_policy_register_device(live_pol, live_usb_dev, LIVE_MEDIA_BOOT_USB);
-        device_t *int_hda = device_acquire_by_name("hda");
-        if (int_hda != NULL) {
-            live_policy_register_device(live_pol, int_hda, LIVE_MEDIA_INTERNAL_FIXED);
-            device_release(int_hda);
-        }
-        device_t *int_hdb = device_acquire_by_name("hdb");
-        if (int_hdb != NULL) {
-            live_policy_register_device(live_pol, int_hdb, LIVE_MEDIA_INTERNAL_FIXED);
-            device_release(int_hdb);
-        }
-        kprintf("[LIVE] Live media detected (%s); internal fixed disks locked read-only\n",
+        kprintf("[LIVE] Live media detected (%s); internal fixed disks locked read-only by provenance\n",
                 live_usb_dev->name);
         device_release(live_usb_dev);
     }
@@ -301,6 +291,13 @@ static void init_storage_and_devices(void) {
     /* Initialize Unified Block Cache */
     bcache_init();
     kprintf("[BCACHE] Unified block buffer cache initialized\n");
+
+    /* Arm read-only internal-disk provenance policy BEFORE storage controller
+       probing whenever live root media is active. */
+    if (live_root_snapshot.data || live_root_snapshot.bytes) {
+        live_policy_activate(live_policy_global(), true);
+        kprintf("[LIVE] Armed pre-discovery read-only internal-disk policy across storage buses\n");
+    }
 
     /* Enumerate PCI configuration space */
     if (pci_init() == EOK) {
@@ -405,9 +402,9 @@ static void init_network(void) {
         static virtio_net_device_t default_net0;
         rc = virtio_net_init(&default_net0, NULL);
         if (rc == EOK) {
-            kprintf("[NET] VirtIO-Net paravirtualized device (net0) initialized\n");
+            kprintf("[NET] No hardware PCI NIC present; initialized software-emulated fallback (net0, no external link)\n");
         } else {
-            kprintf("[NET] Error initializing VirtIO-Net device: %d\n", rc);
+            kprintf("[NET] Error initializing software-emulated net0 fallback: %d\n", rc);
         }
     }
 

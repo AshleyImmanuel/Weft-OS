@@ -11,6 +11,108 @@
 #include "zefite/fs/vfs.h"
 #include "zefite/image_builder.h"
 
+typedef struct fs05_bus_backend {
+    uint64_t write_calls;
+    uint8_t sector_buf[4096];
+    device_t dev;
+} fs05_bus_backend_t;
+
+static int fs05_bus_read(device_t *dev, uint64_t offset, void *buf, size_t count, size_t *bytes_read) {
+    fs05_bus_backend_t *be = (fs05_bus_backend_t *)dev->driver_data;
+    memcpy(buf, be->sector_buf + offset, count);
+    *bytes_read = count;
+    return EOK;
+}
+
+static int fs05_bus_write(device_t *dev, uint64_t offset, const void *buf, size_t count, size_t *bytes_written) {
+    fs05_bus_backend_t *be = (fs05_bus_backend_t *)dev->driver_data;
+    be->write_calls++;
+    memcpy(be->sector_buf + offset, buf, count);
+    *bytes_written = count;
+    return EOK;
+}
+
+static const device_ops_t fs05_bus_ops = {
+    .read = fs05_bus_read,
+    .write = fs05_bus_write
+};
+
+static void fs05_init_backend(fs05_bus_backend_t *be, const char *name, uint32_t flags) {
+    memset(be, 0, sizeof(*be));
+    strncpy(be->dev.name, name, sizeof(be->dev.name) - 1);
+    be->dev.dev_class = DEV_CLASS_BLOCK;
+    be->dev.flags = flags;
+    be->dev.ops = &fs05_bus_ops;
+    be->dev.driver_data = be;
+    be->dev.block_info.sector_size = 512;
+    be->dev.block_info.total_sectors = sizeof(be->sector_buf) / 512;
+    be->dev.block_info.block_size = 512;
+    assert(device_register(&be->dev) == EOK);
+}
+
+static void test_fs05_multibus_provenance_enforcement(void) {
+    device_subsystem_init();
+    live_policy_state_t *gpol = live_policy_global();
+    live_policy_init(gpol);
+
+    /* Disposable writable backends registered BEFORE live policy activation */
+    static fs05_bus_backend_t ata_be, ahci_be, scratch_be;
+    fs05_init_backend(&ata_be, "hda", DEV_FLAG_NONE);
+    fs05_init_backend(&ahci_be, "ahci0", DEV_FLAG_NONE);
+    fs05_init_backend(&scratch_be, "vblk0", DEV_FLAG_VIRTUAL);
+
+    /* Activate global provenance-based RO policy (re-scans already registered devices) */
+    assert(live_policy_activate(gpol, true) == EOK);
+
+    /* Disposable writable backends registered AFTER activation (non-fixed-name buses) */
+    static fs05_bus_backend_t nvme_be, virtio_be, usb_be;
+    fs05_init_backend(&nvme_be, "nvme0n1", DEV_FLAG_NONE);
+    fs05_init_backend(&virtio_be, "vdblk0", DEV_FLAG_NONE);
+    fs05_init_backend(&usb_be, "usb1", DEV_FLAG_REMOVABLE);
+
+    /* Provenance check: all non-virtual, non-removable block devices must be locked RO */
+    assert((ata_be.dev.flags & DEV_FLAG_READONLY) != 0);
+    assert((ahci_be.dev.flags & DEV_FLAG_READONLY) != 0);
+    assert((nvme_be.dev.flags & DEV_FLAG_READONLY) != 0);
+    assert((virtio_be.dev.flags & DEV_FLAG_READONLY) != 0);
+    assert((scratch_be.dev.flags & DEV_FLAG_READONLY) == 0);
+    assert((usb_be.dev.flags & DEV_FLAG_READONLY) == 0);
+
+    const uint8_t payload[512] = { 0x5A, 0xEF, 0x17, 0xE5 };
+    size_t nw = 0;
+
+    /* Attempt writes across every hardware bus -> all rejected with -EROFS, 0 backend writes */
+    assert(device_write(&ata_be.dev, 0, payload, sizeof(payload), &nw) == -EROFS);
+    assert(device_write(&ahci_be.dev, 0, payload, sizeof(payload), &nw) == -EROFS);
+    assert(device_write(&nvme_be.dev, 0, payload, sizeof(payload), &nw) == -EROFS);
+    assert(device_write_blocks(&virtio_be.dev, 0, 1, payload) == -EROFS);
+
+    assert(ata_be.write_calls == 0);
+    assert(ahci_be.write_calls == 0);
+    assert(nvme_be.write_calls == 0);
+    assert(virtio_be.write_calls == 0);
+    assert(gpol->total_blocked_writes == 4);
+
+    /* Mount/remount guard enforces VFS_MNT_RDONLY on all fixed buses */
+    uint32_t mflags = 0;
+    assert(live_policy_validate_mount_flags(gpol, "nvme0n1", &mflags) == EOK);
+    assert((mflags & VFS_MNT_RDONLY) != 0);
+    assert(live_policy_check_remount(gpol, "vdblk0", 0) == -EROFS);
+    assert(live_policy_check_remount(gpol, "ahci0", VFS_MNT_RDONLY) == EOK);
+
+    /* Virtual RAM scratch remains writable */
+    assert(device_write(&scratch_be.dev, 0, payload, sizeof(payload), &nw) == EOK);
+    assert(nw == sizeof(payload) && scratch_be.write_calls == 1);
+
+    assert(device_unregister(&ata_be.dev) == EOK);
+    assert(device_unregister(&ahci_be.dev) == EOK);
+    assert(device_unregister(&scratch_be.dev) == EOK);
+    assert(device_unregister(&nvme_be.dev) == EOK);
+    assert(device_unregister(&virtio_be.dev) == EOK);
+    assert(device_unregister(&usb_be.dev) == EOK);
+    live_policy_init(gpol);
+}
+
 int main(void) {
     printf("[unit_tests_live_policy_and_recovery] Running H04/H11 policy & recovery tests...\n");
 
@@ -124,6 +226,8 @@ int main(void) {
     vblk_device_destroy(&int_vblk);
     free(usb_buf);
     free(int_buf);
+
+    test_fs05_multibus_provenance_enforcement();
 
     printf("[unit_tests_live_policy_and_recovery] ALL TESTS PASSED\n");
     return 0;

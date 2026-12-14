@@ -101,4 +101,11 @@ typedef bool (*device_iter_fn)(device_t* dev, void* ctx);
 int device_iterate(device_iter_fn callback, void* ctx);
 size_t device_count(void);
 
+/* Policy & Write Guard Hooks (decoupled from live_policy linkage) */
+typedef void (*device_register_policy_fn)(device_t* dev);
+typedef int (*device_write_guard_fn)(const device_t* dev);
+void device_set_policy_hooks(device_register_policy_fn reg_hook,
+                             device_register_policy_fn unreg_hook,
+                             device_write_guard_fn write_hook);
+
 #endif /* ZEFITE_DRIVERS_DEVICE_H */

@@ -7,6 +7,9 @@ static device_t* g_device_table[DEVICE_MAX_COUNT];
 static spinlock_t g_device_lock;
 static device_id_t g_next_device_id = 1;
 static bool g_device_subsystem_initialized = false;
+static device_register_policy_fn g_register_policy_hook = NULL;
+static device_register_policy_fn g_unregister_policy_hook = NULL;
+static device_write_guard_fn g_write_guard_hook = NULL;
 
 int device_subsystem_init(void) {
     spinlock_init(&g_device_lock);
@@ -15,8 +18,21 @@ int device_subsystem_init(void) {
     }
     g_next_device_id = 1;
     g_device_subsystem_initialized = true;
+    g_register_policy_hook = NULL;
+    g_unregister_policy_hook = NULL;
+    g_write_guard_hook = NULL;
     devmgr_init();
     return EOK;
+}
+
+void device_set_policy_hooks(device_register_policy_fn reg_hook,
+                             device_register_policy_fn unreg_hook,
+                             device_write_guard_fn write_hook) {
+    spinlock_acquire(&g_device_lock);
+    g_register_policy_hook = reg_hook;
+    g_unregister_policy_hook = unreg_hook;
+    g_write_guard_hook = write_hook;
+    spinlock_release(&g_device_lock);
 }
 
 static bool is_power_of_two(uint32_t val) {
@@ -90,8 +106,14 @@ int device_register(device_t* dev) {
     dev->refcount = 1; /* Registry holds initial reference */
     dev->status = DEV_STATUS_ONLINE;
     g_device_table[free_slot] = dev;
+    device_register_policy_fn reg_hook = g_register_policy_hook;
 
     spinlock_release(&g_device_lock);
+
+    /* Apply device provenance / live RO policy before controller open or I/O */
+    if (reg_hook) {
+        reg_hook(dev);
+    }
 
     /* Invoke device open callback if defined */
     if (dev->ops && dev->ops->open) {
@@ -141,8 +163,13 @@ int device_unregister(device_t* dev) {
         dev->refcount--;
     }
     uint32_t remaining_refs = dev->refcount;
+    device_register_policy_fn unreg_hook = g_unregister_policy_hook;
 
     spinlock_release(&g_device_lock);
+
+    if (unreg_hook) {
+        unreg_hook(dev);
+    }
 
     /* If no active references remain, invoke close and destructor */
     if (remaining_refs == 0) {
@@ -310,6 +337,15 @@ int device_write(device_t* dev, uint64_t offset, const void* buf, size_t count, 
     if (dev->status == DEV_STATUS_ERROR) {
         return -EIO;
     }
+
+    device_write_guard_fn write_guard = g_write_guard_hook;
+    if (write_guard) {
+        int guard_err = write_guard(dev);
+        if (guard_err != EOK) {
+            return guard_err;
+        }
+    }
+
     if (dev->flags & DEV_FLAG_READONLY) {
         return -EROFS;
     }
