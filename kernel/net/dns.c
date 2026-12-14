@@ -56,6 +56,7 @@ int dns_decode_qname(const uint8_t* packet, size_t packet_len, size_t* offset, c
     size_t jumps = 0;
     size_t orig_len_offset = 0;
     bool jumped = false;
+    bool terminated = false;
 
     while (curr_off < packet_len) {
         uint8_t len = packet[curr_off];
@@ -80,8 +81,13 @@ int dns_decode_qname(const uint8_t* packet, size_t packet_len, size_t* offset, c
             continue;
         }
 
+        if ((len & 0xC0) != 0) {
+            return -EINVAL;
+        }
+
         curr_off++;
         if (len == 0) {
+            terminated = true;
             break; /* Zero octet indicates root domain */
         }
 
@@ -102,6 +108,10 @@ int dns_decode_qname(const uint8_t* packet, size_t packet_len, size_t* offset, c
         kmemcpy(&out_name[out_idx], &packet[curr_off], len);
         out_idx += len;
         curr_off += len;
+    }
+
+    if (!terminated) {
+        return -EINVAL;
     }
 
     out_name[out_idx] = '\0';
@@ -253,7 +263,7 @@ int dns_cache_insert(dns_cache_t* cache, const char* hostname, uint32_t ip, uint
         return -EINVAL;
     }
 
-    spinlock_acquire(&cache->lock);
+    uint64_t irq_flags = spinlock_irqsave(&cache->lock);
     uint64_t now_ms = timer_get_uptime_ms();
     uint32_t effective_ttl = (ttl_secs > 0) ? ttl_secs : DNS_DEFAULT_TTL;
 
@@ -263,7 +273,7 @@ int dns_cache_insert(dns_cache_t* cache, const char* hostname, uint32_t ip, uint
             cache->entries[i].ip = ip;
             cache->entries[i].ttl_secs = effective_ttl;
             cache->entries[i].expires_ms = now_ms + ((uint64_t)effective_ttl * 1000);
-            spinlock_release(&cache->lock);
+            spinlock_irqrestore(&cache->lock, irq_flags);
             return EOK;
         }
     }
@@ -279,7 +289,7 @@ int dns_cache_insert(dns_cache_t* cache, const char* hostname, uint32_t ip, uint
             cache->entries[i].active = true;
             cache->entries[i].hits = 0;
             cache->count++;
-            spinlock_release(&cache->lock);
+            spinlock_irqrestore(&cache->lock, irq_flags);
             return EOK;
         }
     }
@@ -303,7 +313,7 @@ int dns_cache_insert(dns_cache_t* cache, const char* hostname, uint32_t ip, uint
     cache->entries[evict_idx].hits = 0;
     cache->evictions++;
 
-    spinlock_release(&cache->lock);
+    spinlock_irqrestore(&cache->lock, irq_flags);
     return EOK;
 }
 
@@ -312,7 +322,7 @@ int dns_cache_lookup(dns_cache_t* cache, const char* hostname, uint32_t* out_ip)
         return -EINVAL;
     }
 
-    spinlock_acquire(&cache->lock);
+    uint64_t irq_flags = spinlock_irqsave(&cache->lock);
     cache->queries++;
     uint64_t now_ms = timer_get_uptime_ms();
 
@@ -322,7 +332,7 @@ int dns_cache_lookup(dns_cache_t* cache, const char* hostname, uint32_t* out_ip)
                 *out_ip = cache->entries[i].ip;
                 cache->entries[i].hits++;
                 cache->hits++;
-                spinlock_release(&cache->lock);
+                spinlock_irqrestore(&cache->lock, irq_flags);
                 return EOK;
             } else {
                 /* Expired entry */
@@ -336,7 +346,7 @@ int dns_cache_lookup(dns_cache_t* cache, const char* hostname, uint32_t* out_ip)
     }
 
     cache->misses++;
-    spinlock_release(&cache->lock);
+    spinlock_irqrestore(&cache->lock, irq_flags);
     return -ENOENT;
 }
 
@@ -344,12 +354,12 @@ void dns_cache_flush(dns_cache_t* cache) {
     if (!cache) {
         return;
     }
-    spinlock_acquire(&cache->lock);
+    uint64_t irq_flags = spinlock_irqsave(&cache->lock);
     for (size_t i = 0; i < DNS_CACHE_CAPACITY; i++) {
         cache->entries[i].active = false;
     }
     cache->count = 0;
-    spinlock_release(&cache->lock);
+    spinlock_irqrestore(&cache->lock, irq_flags);
 }
 
 /* DNS Stub Resolver Subsystem */

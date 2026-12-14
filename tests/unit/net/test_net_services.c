@@ -20,6 +20,7 @@
 #include "zefite/device.h"
 #include "zefite/fs/vfs.h"
 #include "zefite/kstring.h"
+#include "zefite/timer.h"
 
 /* Host Test Stubs */
 void pit_init(uint32_t frequency_hz) { (void)frequency_hz; }
@@ -516,6 +517,113 @@ static void test_network_diagnostics_snapshot(void) {
     printf("[PASS] test_network_diagnostics_snapshot\n");
 }
 
+/* 9. NT03 Regression: DNS QNAME Terminator and DHCP Lease Expiry Under Live Clock */
+static void test_nt03_dns_truncation_and_dhcp_lease_expiry(void) {
+    char decoded[128];
+    size_t offset = 0;
+
+    /* Truncated empty slice */
+    const uint8_t single_byte[] = { 3 };
+    offset = 1;
+    TEST_ASSERT(dns_decode_qname(single_byte, sizeof(single_byte), &offset, decoded, sizeof(decoded)) == -EINVAL);
+
+    /* Valid label followed by EOF without trailing root 0x00 octet */
+    const uint8_t unterminated[] = { 3, 'w', 'w', 'w', 6, 'z', 'e', 'f', 'i', 't', 'e' };
+    offset = 0;
+    TEST_ASSERT(dns_decode_qname(unterminated, sizeof(unterminated), &offset, decoded, sizeof(decoded)) == -EINVAL);
+
+    /* Compression pointer cycle: 0xC000 targets offset 0, whose labels lead
+       back to the pointer at offset 4. The jump-depth guard reports -ELOOP. */
+    const uint8_t bad_ptr_pkt[] = { 3, 'a', 'p', 'i', 0xC0, 0x00 };
+    offset = 4;
+    TEST_ASSERT(dns_decode_qname(bad_ptr_pkt, sizeof(bad_ptr_pkt), &offset, decoded, sizeof(decoded)) == -ELOOP);
+
+    /* Pointer target runs labels to end of packet with no root 0x00 octet */
+    const uint8_t ptr_unterminated[] = { 0xC0, 0x02, 2, 'w', 'w' };
+    offset = 0;
+    TEST_ASSERT(dns_decode_qname(ptr_unterminated, sizeof(ptr_unterminated), &offset, decoded, sizeof(decoded)) == -EINVAL);
+
+    /* Invalid RFC 1035 label type bits (01 or 10) */
+    const uint8_t bad_label_bits[] = { 0x41, 'a', 0x00 };
+    offset = 0;
+    TEST_ASSERT(dns_decode_qname(bad_label_bits, sizeof(bad_label_bits), &offset, decoded, sizeof(decoded)) == -EINVAL);
+
+    /* Root name 0x00 still decodes cleanly */
+    const uint8_t root_name[] = { 0x00 };
+    offset = 0;
+    TEST_ASSERT(dns_decode_qname(root_name, sizeof(root_name), &offset, decoded, sizeof(decoded)) == EOK);
+    TEST_ASSERT(decoded[0] == '\0');
+    TEST_ASSERT(offset == 1);
+
+    /* DHCP lease expiry with controlled 100 Hz monotonic clock */
+    timer_init(100);
+    ipv4_init();
+    dns_resolver_init(dns_get_default_resolver());
+
+    net_device_t dev;
+    uint8_t mac[6] = { 0x52, 0x54, 0x00, 0xCC, 0xDD, 0xEE };
+    net_mac_addr_t mac_addr;
+    memcpy(mac_addr.addr, mac, 6);
+    net_device_init(&dev, "eth1", &mac_addr, 1500, 1000, NET_FLAG_UP, NULL);
+
+    dhcp_client_t client;
+    dhcp_client_init(&client, &dev);
+
+    dhcp_packet_t disc_pkt;
+    size_t disc_len = 0;
+    TEST_ASSERT(dhcp_client_build_discover(&client, &disc_pkt, &disc_len) == EOK);
+
+    dhcp_packet_t ack_pkt;
+    memset(&ack_pkt, 0, sizeof(ack_pkt));
+    ack_pkt.op = DHCP_OP_BOOTREPLY;
+    ack_pkt.htype = DHCP_HTYPE_ETHERNET;
+    ack_pkt.hlen = DHCP_HLEN_ETHERNET;
+    ack_pkt.xid = net_htonl(client.xid);
+    ack_pkt.yiaddr = net_ipv4(10, 0, 5, 42);
+    ack_pkt.magic = net_htonl(DHCP_MAGIC_COOKIE);
+
+    size_t opt_idx = 0;
+    ack_pkt.options[opt_idx++] = DHCP_OPT_MESSAGE_TYPE;
+    ack_pkt.options[opt_idx++] = 1;
+    ack_pkt.options[opt_idx++] = DHCP_MSG_ACK;
+
+    ack_pkt.options[opt_idx++] = DHCP_OPT_SUBNET_MASK;
+    ack_pkt.options[opt_idx++] = 4;
+    uint32_t mask = net_ipv4(255, 255, 255, 0);
+    memcpy(&ack_pkt.options[opt_idx], &mask, 4);
+    opt_idx += 4;
+
+    ack_pkt.options[opt_idx++] = DHCP_OPT_LEASE_TIME;
+    ack_pkt.options[opt_idx++] = 4;
+    uint32_t lease_secs_net = net_htonl(2U);
+    memcpy(&ack_pkt.options[opt_idx], &lease_secs_net, 4);
+    opt_idx += 4;
+
+    ack_pkt.options[opt_idx++] = DHCP_OPT_END;
+    size_t ack_len = sizeof(dhcp_packet_t) - DHCP_OPTIONS_BUF_LEN + opt_idx;
+
+    TEST_ASSERT(dhcp_client_process_ack(&client, &ack_pkt, ack_len) == EOK);
+
+    dhcp_lease_t lease;
+    TEST_ASSERT(dhcp_client_get_state(&client) == DHCP_STATE_BOUND);
+    TEST_ASSERT(dhcp_client_get_lease(&client, &lease) == EOK);
+    TEST_ASSERT(lease.lease_time_secs == 2);
+
+    /* Advance 199 ticks (1990 ms < 2000 ms): lease must stay valid */
+    for (int i = 0; i < 199; i++) {
+        timer_on_tick();
+    }
+    TEST_ASSERT(dhcp_client_get_state(&client) == DHCP_STATE_BOUND);
+    TEST_ASSERT(dhcp_client_get_lease(&client, &lease) == EOK);
+
+    /* Advance final 10 ms tick to reach 2000 ms expiry */
+    timer_on_tick();
+    TEST_ASSERT(dhcp_client_get_state(&client) == DHCP_STATE_INIT);
+    TEST_ASSERT(dhcp_client_get_lease(&client, &lease) == -ENODATA);
+
+    printf("[PASS] test_nt03_dns_truncation_and_dhcp_lease_expiry\n");
+}
+
 int main(void) {
     printf("==============================================================================\n");
     printf("Zefite OS - Automated Host Unit Tests (Phase N10: DHCP, DNS, & Net Diag)\n");
@@ -529,9 +637,10 @@ int main(void) {
     test_dns_query_and_response_parsing();
     test_dns_cache_lifecycle_and_eviction();
     test_network_diagnostics_snapshot();
+    test_nt03_dns_truncation_and_dhcp_lease_expiry();
 
     printf("==============================================================================\n");
-    printf("ALL 8 NETWORK SERVICE TEST SUITES PASSED (100%% Success Rate)\n");
+    printf("ALL 9 NETWORK SERVICE TEST SUITES PASSED (100%% Success Rate)\n");
     printf("==============================================================================\n");
     return 0;
 }

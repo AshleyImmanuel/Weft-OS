@@ -18,7 +18,7 @@ void arp_table_clear(arp_table_t* table) {
     if (!table) {
         return;
     }
-    spinlock_acquire(&table->lock);
+    uint64_t irq_flags = spinlock_irqsave(&table->lock);
     for (size_t i = 0; i < ARP_TABLE_CAPACITY; i++) {
         table->entries[i].state = ARP_STATE_FREE;
         table->entries[i].ip = 0;
@@ -27,7 +27,7 @@ void arp_table_clear(arp_table_t* table) {
         kmemset(table->entries[i].mac, 0, ETH_ALEN);
     }
     table->count = 0;
-    spinlock_release(&table->lock);
+    spinlock_irqrestore(&table->lock, irq_flags);
 }
 
 int arp_table_lookup(arp_table_t* table, uint32_t ip, uint8_t* out_mac) {
@@ -35,7 +35,7 @@ int arp_table_lookup(arp_table_t* table, uint32_t ip, uint8_t* out_mac) {
         return -EINVAL;
     }
 
-    spinlock_acquire(&table->lock);
+    uint64_t irq_flags = spinlock_irqsave(&table->lock);
     table->lookups++;
 
     for (size_t i = 0; i < ARP_TABLE_CAPACITY; i++) {
@@ -44,13 +44,13 @@ int arp_table_lookup(arp_table_t* table, uint32_t ip, uint8_t* out_mac) {
             if (out_mac) {
                 kmemcpy(out_mac, table->entries[i].mac, ETH_ALEN);
             }
-            spinlock_release(&table->lock);
+            spinlock_irqrestore(&table->lock, irq_flags);
             return EOK;
         }
     }
 
     table->misses++;
-    spinlock_release(&table->lock);
+    spinlock_irqrestore(&table->lock, irq_flags);
     return -ENOENT;
 }
 
@@ -64,7 +64,7 @@ int arp_table_insert(arp_table_t* table, uint32_t ip, const uint8_t* mac, bool i
         return -EINVAL;
     }
 
-    spinlock_acquire(&table->lock);
+    uint64_t irq_flags = spinlock_irqsave(&table->lock);
     g_arp_update_clock++;
 
     /* 1. Update existing entry if present */
@@ -72,7 +72,7 @@ int arp_table_insert(arp_table_t* table, uint32_t ip, const uint8_t* mac, bool i
         if (table->entries[i].state != ARP_STATE_FREE && table->entries[i].ip == ip) {
             /* Guard static entries against dynamic overwrite */
             if (table->entries[i].state == ARP_STATE_STATIC && !is_static) {
-                spinlock_release(&table->lock);
+                spinlock_irqrestore(&table->lock, irq_flags);
                 return EOK;
             }
 
@@ -80,7 +80,7 @@ int arp_table_insert(arp_table_t* table, uint32_t ip, const uint8_t* mac, bool i
             table->entries[i].state = is_static ? ARP_STATE_STATIC : ARP_STATE_RESOLVED;
             table->entries[i].ttl_seconds = ttl_sec;
             table->entries[i].last_updated = g_arp_update_clock;
-            spinlock_release(&table->lock);
+            spinlock_irqrestore(&table->lock, irq_flags);
             return EOK;
         }
     }
@@ -94,7 +94,7 @@ int arp_table_insert(arp_table_t* table, uint32_t ip, const uint8_t* mac, bool i
             table->entries[i].ttl_seconds = ttl_sec;
             table->entries[i].last_updated = g_arp_update_clock;
             table->count++;
-            spinlock_release(&table->lock);
+            spinlock_irqrestore(&table->lock, irq_flags);
             return EOK;
         }
     }
@@ -114,7 +114,7 @@ int arp_table_insert(arp_table_t* table, uint32_t ip, const uint8_t* mac, bool i
 
     if (victim_idx < 0) {
         /* All 64 entries are static: cannot evict */
-        spinlock_release(&table->lock);
+        spinlock_irqrestore(&table->lock, irq_flags);
         return -ENOSPC;
     }
 
@@ -125,7 +125,7 @@ int arp_table_insert(arp_table_t* table, uint32_t ip, const uint8_t* mac, bool i
     table->entries[victim_idx].last_updated = g_arp_update_clock;
     table->evictions++;
 
-    spinlock_release(&table->lock);
+    spinlock_irqrestore(&table->lock, irq_flags);
     return EOK;
 }
 
@@ -134,7 +134,7 @@ int arp_table_delete(arp_table_t* table, uint32_t ip) {
         return -EINVAL;
     }
 
-    spinlock_acquire(&table->lock);
+    uint64_t irq_flags = spinlock_irqsave(&table->lock);
     for (size_t i = 0; i < ARP_TABLE_CAPACITY; i++) {
         if (table->entries[i].state != ARP_STATE_FREE && table->entries[i].ip == ip) {
             table->entries[i].state = ARP_STATE_FREE;
@@ -143,12 +143,12 @@ int arp_table_delete(arp_table_t* table, uint32_t ip) {
             table->entries[i].last_updated = 0;
             kmemset(table->entries[i].mac, 0, ETH_ALEN);
             table->count--;
-            spinlock_release(&table->lock);
+            spinlock_irqrestore(&table->lock, irq_flags);
             return EOK;
         }
     }
 
-    spinlock_release(&table->lock);
+    spinlock_irqrestore(&table->lock, irq_flags);
     return -ENOENT;
 }
 
@@ -158,7 +158,7 @@ size_t arp_table_age(arp_table_t* table, uint32_t delta_seconds) {
     }
 
     size_t expired_count = 0;
-    spinlock_acquire(&table->lock);
+    uint64_t irq_flags = spinlock_irqsave(&table->lock);
 
     for (size_t i = 0; i < ARP_TABLE_CAPACITY; i++) {
         if (table->entries[i].state == ARP_STATE_RESOLVED) {
@@ -176,7 +176,7 @@ size_t arp_table_age(arp_table_t* table, uint32_t delta_seconds) {
         }
     }
 
-    spinlock_release(&table->lock);
+    spinlock_irqrestore(&table->lock, irq_flags);
     return expired_count;
 }
 

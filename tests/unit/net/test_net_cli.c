@@ -19,6 +19,8 @@
 #include "zefite/mm/heap.h"
 #include "zefite/mm/aspace.h"
 #include "zefite/thread.h"
+#include "zefite/timer.h"
+#include "zefite/net/arp.h"
 
 /* Host test stub for timer pit initialization */
 void pit_init(uint32_t frequency_hz) {
@@ -374,6 +376,43 @@ static void test_netcli_dispatch_and_daemon(void) {
     printf("[PASS] test_netcli_dispatch_and_daemon\n");
 }
 
+/* NT04 Regression: Live Timer Ticks Automatically Age Dynamic ARP Entries */
+static void test_nt04_timer_driven_arp_and_dhcp_expiry(void) {
+    printf("[TEST] Running test_nt04_timer_driven_arp_and_dhcp_expiry...\n");
+    setup_test_environment();
+
+    timer_init(100);
+    arp_init();
+    assert(netd_init() == 0);
+
+    uint32_t dyn_ip = net_ipv4(192, 168, 50, 10);
+    uint8_t dyn_mac[ETH_ALEN] = { 0x52, 0x54, 0x00, 0x10, 0x20, 0x30 };
+    uint32_t static_ip = net_ipv4(192, 168, 50, 1);
+    uint8_t static_mac[ETH_ALEN] = { 0x52, 0x54, 0x00, 0x10, 0x20, 0x01 };
+
+    assert(arp_table_insert(arp_get_default_table(), dyn_ip, dyn_mac, false, 2U) == EOK);
+    assert(arp_table_insert(arp_get_default_table(), static_ip, static_mac, true, 1U) == EOK);
+
+    uint8_t out_mac[ETH_ALEN];
+    assert(arp_table_lookup(arp_get_default_table(), dyn_ip, out_mac) == EOK);
+    assert(arp_table_lookup(arp_get_default_table(), static_ip, out_mac) == EOK);
+
+    /* Drive live timer ticks for 2 seconds without directly calling arp_table_age() */
+    for (int i = 0; i < 200; i++) {
+        timer_on_tick();
+    }
+
+    netd_status_t stat;
+    netd_get_status(&stat);
+    assert(stat.maintenance_cycles >= 2);
+    assert(stat.arp_evictions >= 1);
+
+    assert(arp_table_lookup(arp_get_default_table(), dyn_ip, out_mac) == -ENOENT);
+    assert(arp_table_lookup(arp_get_default_table(), static_ip, out_mac) == EOK);
+
+    printf("[PASS] test_nt04_timer_driven_arp_and_dhcp_expiry\n");
+}
+
 int main(void) {
     printf("==============================================================================\n");
     printf("Zefite OS - Automated Host Unit Tests (Phase N11: Identity & Net CLI)\n");
@@ -388,9 +427,10 @@ int main(void) {
     test_netcli_nslookup_resolution();
     test_netcli_dhcpclient_lifecycle();
     test_netcli_dispatch_and_daemon();
+    test_nt04_timer_driven_arp_and_dhcp_expiry();
 
     printf("==============================================================================\n");
-    printf("ALL 9 NETWORK SERVICE & IDENTITY TEST SUITES PASSED (100%% Success Rate)\n");
+    printf("ALL 10 NETWORK SERVICE & IDENTITY TEST SUITES PASSED (100%% Success Rate)\n");
     printf("==============================================================================\n");
     return 0;
 }

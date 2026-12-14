@@ -33,27 +33,57 @@ dhcp_client_t* dhcp_get_default_client(void) {
     return &g_default_dhcp_client;
 }
 
+static bool dhcp_expire_if_needed_locked(dhcp_client_t* client, uint64_t now_ms) {
+    if (!client->lease.valid || client->lease.lease_time_secs == 0) {
+        return false;
+    }
+
+    uint64_t lease_ms = (uint64_t)client->lease.lease_time_secs * 1000ULL;
+    if (now_ms < client->lease.acquired_timestamp_ms ||
+        (now_ms - client->lease.acquired_timestamp_ms) >= lease_ms) {
+        client->lease.valid = false;
+        if (client->state == DHCP_STATE_BOUND || client->state == DHCP_STATE_RENEWING) {
+            client->state = DHCP_STATE_INIT;
+        }
+        return true;
+    }
+
+    return false;
+}
+
 dhcp_state_t dhcp_client_get_state(dhcp_client_t* client) {
     if (!client) {
         return DHCP_STATE_INIT;
     }
-    spinlock_acquire(&client->lock);
+    uint64_t irq_flags = spinlock_irqsave(&client->lock);
+    dhcp_expire_if_needed_locked(client, timer_get_uptime_ms());
     dhcp_state_t s = client->state;
-    spinlock_release(&client->lock);
+    spinlock_irqrestore(&client->lock, irq_flags);
     return s;
+}
+
+bool dhcp_client_check_expiry(dhcp_client_t* client) {
+    if (!client) {
+        return false;
+    }
+    uint64_t irq_flags = spinlock_irqsave(&client->lock);
+    bool expired = dhcp_expire_if_needed_locked(client, timer_get_uptime_ms());
+    spinlock_irqrestore(&client->lock, irq_flags);
+    return expired;
 }
 
 int dhcp_client_get_lease(dhcp_client_t* client, dhcp_lease_t* out_lease) {
     if (!client || !out_lease) {
         return -EINVAL;
     }
-    spinlock_acquire(&client->lock);
+    uint64_t irq_flags = spinlock_irqsave(&client->lock);
+    dhcp_expire_if_needed_locked(client, timer_get_uptime_ms());
     if (!client->lease.valid) {
-        spinlock_release(&client->lock);
+        spinlock_irqrestore(&client->lock, irq_flags);
         return -ENODATA;
     }
     kmemcpy(out_lease, &client->lease, sizeof(dhcp_lease_t));
-    spinlock_release(&client->lock);
+    spinlock_irqrestore(&client->lock, irq_flags);
     return EOK;
 }
 
@@ -61,11 +91,11 @@ void dhcp_client_reset(dhcp_client_t* client) {
     if (!client) {
         return;
     }
-    spinlock_acquire(&client->lock);
+    uint64_t irq_flags = spinlock_irqsave(&client->lock);
     client->state = DHCP_STATE_INIT;
     client->xid = ++g_dhcp_xid_counter;
     kmemset(&client->lease, 0, sizeof(client->lease));
-    spinlock_release(&client->lock);
+    spinlock_irqrestore(&client->lock, irq_flags);
 }
 
 /* Base Packet Initializer */
@@ -90,7 +120,7 @@ int dhcp_client_build_discover(dhcp_client_t* client, dhcp_packet_t* out_pkt, si
         return -EINVAL;
     }
 
-    spinlock_acquire(&client->lock);
+    uint64_t irq_flags = spinlock_irqsave(&client->lock);
     client->xid = ++g_dhcp_xid_counter;
     const uint8_t* mac = client->dev ? client->dev->mac.addr : NULL;
     dhcp_init_base_header(out_pkt, DHCP_OP_BOOTREQUEST, client->xid, mac);
@@ -121,7 +151,7 @@ int dhcp_client_build_discover(dhcp_client_t* client, dhcp_packet_t* out_pkt, si
     client->state = DHCP_STATE_SELECTING;
     client->discovers_sent++;
     *out_len = total_len;
-    spinlock_release(&client->lock);
+    spinlock_irqrestore(&client->lock, irq_flags);
 
     return EOK;
 }
@@ -132,7 +162,7 @@ int dhcp_client_build_request(dhcp_client_t* client, dhcp_packet_t* out_pkt, siz
         return -EINVAL;
     }
 
-    spinlock_acquire(&client->lock);
+    uint64_t irq_flags = spinlock_irqsave(&client->lock);
     const uint8_t* mac = client->dev ? client->dev->mac.addr : NULL;
     dhcp_init_base_header(out_pkt, DHCP_OP_BOOTREQUEST, client->xid, mac);
 
@@ -175,7 +205,7 @@ int dhcp_client_build_request(dhcp_client_t* client, dhcp_packet_t* out_pkt, siz
     client->state = DHCP_STATE_REQUESTING;
     client->requests_sent++;
     *out_len = total_len;
-    spinlock_release(&client->lock);
+    spinlock_irqrestore(&client->lock, irq_flags);
 
     return EOK;
 }
@@ -186,7 +216,7 @@ int dhcp_client_build_release(dhcp_client_t* client, dhcp_packet_t* out_pkt, siz
         return -EINVAL;
     }
 
-    spinlock_acquire(&client->lock);
+    uint64_t irq_flags = spinlock_irqsave(&client->lock);
     const uint8_t* mac = client->dev ? client->dev->mac.addr : NULL;
     dhcp_init_base_header(out_pkt, DHCP_OP_BOOTREQUEST, client->xid, mac);
     out_pkt->ciaddr = client->lease.ip;
@@ -218,7 +248,7 @@ int dhcp_client_build_release(dhcp_client_t* client, dhcp_packet_t* out_pkt, siz
     client->lease.valid = false;
     client->releases_sent++;
     *out_len = total_len;
-    spinlock_release(&client->lock);
+    spinlock_irqrestore(&client->lock, irq_flags);
 
     return EOK;
 }
@@ -298,9 +328,9 @@ int dhcp_client_process_offer(dhcp_client_t* client, const dhcp_packet_t* pkt, s
         return -EINVAL;
     }
 
-    spinlock_acquire(&client->lock);
+    uint64_t irq_flags = spinlock_irqsave(&client->lock);
     if (net_ntohl(pkt->xid) != client->xid) {
-        spinlock_release(&client->lock);
+        spinlock_irqrestore(&client->lock, irq_flags);
         return -EINVAL;
     }
 
@@ -312,13 +342,13 @@ int dhcp_client_process_offer(dhcp_client_t* client, const dhcp_packet_t* pkt, s
     size_t opt_len = len - (sizeof(dhcp_packet_t) - DHCP_OPTIONS_BUF_LEN);
     int rc = dhcp_parse_options(pkt->options, opt_len, &pending_lease, &msg_type);
     if (rc != EOK || msg_type != DHCP_MSG_OFFER) {
-        spinlock_release(&client->lock);
+        spinlock_irqrestore(&client->lock, irq_flags);
         return -EINVAL;
     }
 
     client->lease = pending_lease;
     client->offers_received++;
-    spinlock_release(&client->lock);
+    spinlock_irqrestore(&client->lock, irq_flags);
 
     return EOK;
 }
@@ -333,9 +363,9 @@ int dhcp_client_process_ack(dhcp_client_t* client, const dhcp_packet_t* pkt, siz
         return -EINVAL;
     }
 
-    spinlock_acquire(&client->lock);
+    uint64_t irq_flags = spinlock_irqsave(&client->lock);
     if (net_ntohl(pkt->xid) != client->xid) {
-        spinlock_release(&client->lock);
+        spinlock_irqrestore(&client->lock, irq_flags);
         return -EINVAL;
     }
 
@@ -348,7 +378,7 @@ int dhcp_client_process_ack(dhcp_client_t* client, const dhcp_packet_t* pkt, siz
     size_t opt_len = len - (sizeof(dhcp_packet_t) - DHCP_OPTIONS_BUF_LEN);
     int rc = dhcp_parse_options(pkt->options, opt_len, &ack_lease, &msg_type);
     if (rc != EOK) {
-        spinlock_release(&client->lock);
+        spinlock_irqrestore(&client->lock, irq_flags);
         return -EINVAL;
     }
 
@@ -356,12 +386,12 @@ int dhcp_client_process_ack(dhcp_client_t* client, const dhcp_packet_t* pkt, siz
         client->state = DHCP_STATE_INIT;
         client->lease.valid = false;
         client->naks_received++;
-        spinlock_release(&client->lock);
+        spinlock_irqrestore(&client->lock, irq_flags);
         return -EADDRNOTAVAIL;
     }
 
     if (msg_type != DHCP_MSG_ACK) {
-        spinlock_release(&client->lock);
+        spinlock_irqrestore(&client->lock, irq_flags);
         return -EINVAL;
     }
 
@@ -399,7 +429,7 @@ int dhcp_client_process_ack(dhcp_client_t* client, const dhcp_packet_t* pkt, siz
         dns_resolver_set_servers(dns_get_default_resolver(), p, s);
     }
 
-    spinlock_release(&client->lock);
+    spinlock_irqrestore(&client->lock, irq_flags);
     return EOK;
 }
 

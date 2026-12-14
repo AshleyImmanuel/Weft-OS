@@ -511,14 +511,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## NT03 · Confirmed defect · Medium
 
-- Owner items: 280-281. Status: OPEN.
+- Owner items: 280-281. Status: RESOLVED on the development branch.
 - Source: kernel/net/dns.c:49,60,69,82,108; kernel/net/dhcp.c:46,51,280,369.
 - Functions or target: dns_decode_qname, dhcp_client_get_lease.
 - Execution path, root cause and observed behavior: dns_decode_qname checks compression depth and packet bounds, but reaching the end of a packet without a terminating root label can exit the loop successfully. DHCP records a lease duration and acquisition time, while its lease getter tests a valid flag.
 - Expected behavior and consequence: Truncated names should fail. Lease usability must follow expiry on the live client path.
-- Proposed action: Require a completed name terminator and trace lease expiry to an actual timer or expiry check.
+- Fix: `dns_decode_qname` now tracks a completed terminator and returns `-EINVAL` when the label chain reaches end of packet without the root `0x00` octet, and rejects RFC 1035 label type bits `01`/`10`; the DNS cache lock uses irqsave variants. `dhcp_client_get_state` and `dhcp_client_get_lease` expire the lease lazily through `dhcp_expire_if_needed_locked` on the live monotonic clock (lease past `acquired_timestamp_ms + lease_time_secs*1000` invalidates the lease and returns `BOUND`/`RENEWING` to `DHCP_STATE_INIT`), with `dhcp_client_check_expiry` exposed for the maintenance path; DHCP client locks use irqsave variants.
 - Regression check: Unit-test name completion and lease expiry with a controlled clock. Full packet-parser fuzzing remains open.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `test_nt03_dns_truncation_and_dhcp_lease_expiry` covers truncated slices, unterminated chains, a compression-pointer cycle returning `-ELOOP` per the established jump-depth contract, a pointer target that runs labels to end of packet returning `-EINVAL`, invalid label bits, the root name, and a crafted DISCOVER/ACK with a 2-second lease that stays valid through 199 ticks and expires on the 200th (`DHCP_STATE_INIT`, `-ENODATA`). 139/139 host tests pass; the live USB guest boots, reads `/etc/version` from the read-only root and preserves the disposable disk digest. Full packet-parser fuzzing remains open. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT03_NT04.md)
 
 ## AR02 · Architectural gap · Low
 
@@ -577,14 +577,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## NT04 · Architectural gap · Medium
 
-- Owner items: 279. Status: OPEN.
+- Owner items: 279. Status: RESOLVED on the development branch.
 - Source: kernel/net/arp.c:108,124,155,165; kernel/net/net.c.
 - Functions or target: arp_table_age.
 - Execution path, root cause and observed behavior: arp_table_age can expire entries, but the production kernel has no call site for this routine. Bounded capacity and replacement exist.
 - Expected behavior and consequence: An entry learned from the network should expire according to the active clock. Host calls to the helper do not age production entries.
-- Proposed action: Connect expiry to a live clock after timer liveness is established.
+- Fix: `netd_init` in [netcli.c](../kernel/net/netcli.c) cancels any prior event and registers a repeating one-second `timer_event_t` whose callback runs `netd_periodic_maintenance`. Maintenance converts elapsed monotonic milliseconds into whole seconds (capped at `UINT32_MAX`, drift-free by advancing the last-aged marker by exactly the applied delta) and calls `arp_table_age` on the default table, alongside DHCP lease expiry via `dhcp_client_check_expiry` and the DNS cache expired sweep. The netd status, ARP table, DNS cache and DHCP client locks use irqsave variants because maintenance now runs in timer context, and status counters are published under the netd lock.
 - Regression check: Advance the guest timer and check that a learned neighbor expires without a test directly calling the ageing helper.
-- Result and limits: Source verification only. The focused regression has not run.
+- Result and limits: PASS. `test_nt04_timer_driven_arp_and_dhcp_expiry` inserts a dynamic entry (2-second TTL) and a static entry, drives `timer_on_tick()` only, and asserts `maintenance_cycles >= 2`, `arp_evictions >= 1`, dynamic lookup `-ENOENT` and static lookup intact. 139/139 host tests pass; the live USB guest boots with the maintenance timer active and preserves the disposable disk digest. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_NT03_NT04.md)
 
 ## SV01 · Confirmed defect · High
 

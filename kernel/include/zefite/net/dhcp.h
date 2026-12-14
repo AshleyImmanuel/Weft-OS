@@ -119,6 +119,7 @@ int  dhcp_client_process_packet(dhcp_client_t* client, const void* buf, size_t l
 
 dhcp_state_t dhcp_client_get_state(dhcp_client_t* client);
 int  dhcp_client_get_lease(dhcp_client_t* client, dhcp_lease_t* out_lease);
+bool dhcp_client_check_expiry(dhcp_client_t* client);
 void dhcp_client_reset(dhcp_client_t* client);
 
 /* Global Singleton Accessor */

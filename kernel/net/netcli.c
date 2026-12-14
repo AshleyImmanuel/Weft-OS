@@ -1,10 +1,12 @@
 #include "zefite/net/netcli.h"
+#include "zefite/net/arp.h"
 #include "zefite/net/ethernet.h"
 #include "zefite/net/socket.h"
 #include "zefite/net/tcp.h"
 #include "zefite/net/udp.h"
 #include "zefite/drivers/device.h"
 #include "zefite/kstring.h"
+#include "zefite/sync.h"
 #include "zefite/timer.h"
 #include "zefite/service.h"
 
@@ -16,6 +18,9 @@ static netd_status_t g_netd_status = {
     .dns_evictions = 0,
     .arp_evictions = 0
 };
+static spinlock_t g_netd_lock = SPINLOCK_INIT;
+static timer_event_t g_netd_timer_event;
+static uint64_t g_netd_last_arp_age_ms = 0;
 
 static uint32_t parse_ipv4_string(const char *str) {
     if (str == NULL) {
@@ -635,51 +640,102 @@ int netcli_dispatch(const char *cmdline, char *out_buf, size_t out_size, uid_t c
     return -ENOENT;
 }
 
+static void netd_timer_callback(void *context) {
+    (void)context;
+    (void)netd_periodic_maintenance();
+}
+
 int netd_init(void) {
+    (void)timer_cancel_event(&g_netd_timer_event);
+    g_netd_timer_event.is_active = false;
+    g_netd_timer_event.next = NULL;
+
+    uint64_t now_ms = timer_get_uptime_ms();
+    uint64_t irq_flags = spinlock_irqsave(&g_netd_lock);
     g_netd_status.running = true;
-    g_netd_status.uptime_ticks = timer_get_uptime_ms();
+    g_netd_status.uptime_ticks = now_ms;
     g_netd_status.maintenance_cycles = 0;
     g_netd_status.leases_managed = 0;
     g_netd_status.dns_evictions = 0;
     g_netd_status.arp_evictions = 0;
+    g_netd_last_arp_age_ms = now_ms;
+    spinlock_irqrestore(&g_netd_lock, irq_flags);
+
+    (void)timer_register_event(&g_netd_timer_event, 1000ULL, 1000ULL, netd_timer_callback, NULL);
     return 0;
 }
 
 int netd_periodic_maintenance(void) {
+    uint64_t now_ms = timer_get_uptime_ms();
+    uint32_t arp_delta_secs = 0;
+
+    uint64_t irq_flags = spinlock_irqsave(&g_netd_lock);
     if (!g_netd_status.running) {
+        spinlock_irqrestore(&g_netd_lock, irq_flags);
         return -ENETDOWN;
     }
 
+    g_netd_status.uptime_ticks = now_ms;
     g_netd_status.maintenance_cycles++;
 
-    /* 1. DHCP Lease Health Check */
+    if (now_ms >= g_netd_last_arp_age_ms) {
+        uint64_t elapsed_ms = now_ms - g_netd_last_arp_age_ms;
+        if (elapsed_ms >= 1000ULL) {
+            uint64_t secs64 = elapsed_ms / 1000ULL;
+            arp_delta_secs = (secs64 > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)secs64;
+            g_netd_last_arp_age_ms += (uint64_t)arp_delta_secs * 1000ULL;
+        }
+    } else {
+        g_netd_last_arp_age_ms = now_ms;
+    }
+    spinlock_irqrestore(&g_netd_lock, irq_flags);
+
+    /* 1. DHCP Lease Expiry & Health Check */
+    uint32_t lease_managed_inc = 0;
     dhcp_client_t *client = dhcp_get_default_client();
-    if (client != NULL && dhcp_client_get_state(client) == DHCP_STATE_BOUND) {
-        g_netd_status.leases_managed++;
+    if (client != NULL) {
+        (void)dhcp_client_check_expiry(client);
+        if (dhcp_client_get_state(client) == DHCP_STATE_BOUND) {
+            lease_managed_inc = 1;
+        }
     }
 
     /* 2. DNS Cache Expired Sweep */
+    uint32_t dns_evicted_inc = 0;
     dns_resolver_t *res = dns_get_default_resolver();
     if (res != NULL) {
-        uint64_t now_ms = timer_get_uptime_ms();
-        spinlock_acquire(&res->cache.lock);
+        uint64_t cache_flags = spinlock_irqsave(&res->cache.lock);
         for (size_t i = 0; i < DNS_CACHE_CAPACITY; i++) {
             if (res->cache.entries[i].active && res->cache.entries[i].expires_ms <= now_ms) {
                 res->cache.entries[i].active = false;
                 if (res->cache.count > 0) {
                     res->cache.count--;
                 }
-                g_netd_status.dns_evictions++;
+                dns_evicted_inc++;
             }
         }
-        spinlock_release(&res->cache.lock);
+        spinlock_irqrestore(&res->cache.lock, cache_flags);
     }
+
+    /* 3. ARP Cache Live Clock Ageing */
+    uint32_t arp_evicted_inc = 0;
+    if (arp_delta_secs > 0) {
+        arp_evicted_inc = (uint32_t)arp_table_age(arp_get_default_table(), arp_delta_secs);
+    }
+
+    irq_flags = spinlock_irqsave(&g_netd_lock);
+    g_netd_status.leases_managed += lease_managed_inc;
+    g_netd_status.dns_evictions += dns_evicted_inc;
+    g_netd_status.arp_evictions += arp_evicted_inc;
+    spinlock_irqrestore(&g_netd_lock, irq_flags);
 
     return 0;
 }
 
 void netd_get_status(netd_status_t *out_status) {
     if (out_status != NULL) {
+        uint64_t irq_flags = spinlock_irqsave(&g_netd_lock);
         *out_status = g_netd_status;
+        spinlock_irqrestore(&g_netd_lock, irq_flags);
     }
 }
