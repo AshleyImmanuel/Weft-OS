@@ -12,7 +12,8 @@ typedef struct heap_block {
 } __attribute__((aligned(16))) heap_block_t;
 
 #define BLOCK_HEADER_SIZE sizeof(heap_block_t)
-#define ALIGN_UP(size) (((size) + HEAP_ALIGNMENT - 1) & ~(HEAP_ALIGNMENT - 1))
+#define HEAP_MAX_ARENAS 8
+#define HEAP_MAX_BLOCKS (1u << 20)
 
 static heap_block_t *heap_head = NULL;
 static size_t total_heap_bytes = 0;
@@ -21,6 +22,16 @@ static size_t free_heap_bytes = 0;
 static uintptr_t heap_start_addr = 0;
 static uintptr_t heap_end_addr = 0;
 static spinlock_t heap_lock = SPINLOCK_INIT;
+
+/* Storage backing the block list. Coalescing and pointer validation are only
+   sound inside storage the allocator proved it owns, so every extent is
+   registered and overlap-checked (HP01). */
+typedef struct heap_arena {
+    uintptr_t start;
+    uintptr_t end;
+} heap_arena_t;
+static heap_arena_t heap_arenas[HEAP_MAX_ARENAS];
+static size_t heap_arena_count = 0;
 
 static inline int align_memory_region(void *buffer, size_t size, uintptr_t *aligned_addr, size_t *aligned_size) {
     if (!buffer || size <= BLOCK_HEADER_SIZE + HEAP_ALIGNMENT) {
@@ -40,7 +51,37 @@ static inline int align_memory_region(void *buffer, size_t size, uintptr_t *alig
     return 0;
 }
 
-static inline heap_block_t *ptr_to_valid_block(void *ptr) {
+/* Overflow-checked alignment of an allocation size (HP02). */
+static inline bool checked_align_up(size_t size, size_t *out) {
+    if (size > SIZE_MAX - (HEAP_ALIGNMENT - 1)) {
+        return false;
+    }
+    *out = (size + HEAP_ALIGNMENT - 1) & ~(size_t)(HEAP_ALIGNMENT - 1);
+    return true;
+}
+
+static bool arena_overlaps(uintptr_t start, uintptr_t end) {
+    for (size_t i = 0; i < heap_arena_count; i++) {
+        if (start < heap_arenas[i].end && heap_arenas[i].start < end) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool arena_register(uintptr_t start, uintptr_t end) {
+    if (heap_arena_count >= HEAP_MAX_ARENAS || arena_overlaps(start, end)) {
+        return false;
+    }
+    heap_arenas[heap_arena_count].start = start;
+    heap_arenas[heap_arena_count].end = end;
+    heap_arena_count++;
+    return true;
+}
+
+/* Membership proof: the block is only valid if the list walk reaches it, and
+   the walk itself refuses to continue through corrupt nodes. */
+static heap_block_t *lookup_block_unlocked(void *ptr) {
     if (!ptr || !heap_head) {
         return NULL;
     }
@@ -51,15 +92,29 @@ static inline heap_block_t *ptr_to_valid_block(void *ptr) {
     if ((addr & (HEAP_ALIGNMENT - 1)) != 0) {
         return NULL;
     }
-    heap_block_t *block = (heap_block_t *)((uint8_t *)ptr - BLOCK_HEADER_SIZE);
-    if (block->magic != HEAP_BLOCK_MAGIC) {
-        return NULL;
+    heap_block_t *target = (heap_block_t *)((uint8_t *)ptr - BLOCK_HEADER_SIZE);
+    heap_block_t *curr = heap_head;
+    for (uint32_t steps = 0; curr != NULL && steps < HEAP_MAX_BLOCKS; steps++) {
+        if (curr->magic != HEAP_BLOCK_MAGIC) {
+            return NULL;
+        }
+        if (curr == target) {
+            return curr;
+        }
+        heap_block_t *next = curr->next;
+        if (next && (uintptr_t)next <= (uintptr_t)curr) {
+            return NULL;
+        }
+        curr = next;
     }
-    return block;
+    return NULL;
 }
 
 static void heap_split_block_unlocked(heap_block_t *curr, size_t aligned_size) {
-    if (curr->size >= aligned_size + BLOCK_HEADER_SIZE + HEAP_ALIGNMENT) {
+    /* Subtraction-based threshold: the remainder must hold a header plus the
+       minimum payload, checked without an overflowing addition (HP02). */
+    if (curr->size >= aligned_size &&
+        curr->size - aligned_size >= BLOCK_HEADER_SIZE + HEAP_ALIGNMENT) {
         heap_block_t *new_block = (heap_block_t *)((uint8_t *)curr + BLOCK_HEADER_SIZE + aligned_size);
         new_block->magic = HEAP_BLOCK_MAGIC;
         new_block->is_free = 1;
@@ -79,7 +134,10 @@ static void heap_split_block_unlocked(heap_block_t *curr, size_t aligned_size) {
 }
 
 static void heap_coalesce_block_unlocked(heap_block_t *block) {
-    if (block->next && block->next->is_free) {
+    /* List neighbors are merged only when they are physically adjacent in
+       registered storage; discontiguous arenas must never merge (HP01). */
+    if (block->next && block->next->is_free &&
+        (uintptr_t)block + BLOCK_HEADER_SIZE + block->size == (uintptr_t)block->next) {
         block->size += BLOCK_HEADER_SIZE + block->next->size;
         block->next = block->next->next;
         if (block->next) {
@@ -89,7 +147,8 @@ static void heap_coalesce_block_unlocked(heap_block_t *block) {
         free_heap_bytes += BLOCK_HEADER_SIZE;
     }
 
-    if (block->prev && block->prev->is_free) {
+    if (block->prev && block->prev->is_free &&
+        (uintptr_t)block->prev + BLOCK_HEADER_SIZE + block->prev->size == (uintptr_t)block) {
         block->prev->size += BLOCK_HEADER_SIZE + block->size;
         block->prev->next = block->next;
         if (block->next) {
@@ -116,6 +175,13 @@ int kmalloc_init(void *initial_buffer, size_t initial_size) {
     heap_head->next = NULL;
     heap_head->prev = NULL;
 
+    heap_arena_count = 0;
+    if (!arena_register(aligned, aligned + size)) {
+        heap_head = NULL;
+        spinlock_irqrestore(&heap_lock, flags);
+        return -1;
+    }
+
     heap_start_addr = aligned;
     heap_end_addr = aligned + size;
 
@@ -137,6 +203,13 @@ int kmalloc_expand(void *buffer, size_t size) {
     }
 
     uint64_t flags = spinlock_irqsave(&heap_lock);
+
+    /* Validate the new extent against registered storage before writing any
+       header: overlapping or existing extents are rejected. */
+    if (!arena_register(aligned, aligned + valid_size)) {
+        spinlock_irqrestore(&heap_lock, flags);
+        return -1;
+    }
 
     heap_block_t *new_block = (heap_block_t *)aligned;
     new_block->magic = HEAP_BLOCK_MAGIC;
@@ -176,7 +249,15 @@ void *kmalloc(size_t size) {
         return NULL;
     }
 
-    size_t aligned_size = ALIGN_UP(size);
+    /* Oversized requests must fail before any arithmetic on them (HP02). */
+    if (size > SIZE_MAX / 2) {
+        return NULL;
+    }
+
+    size_t aligned_size = 0;
+    if (!checked_align_up(size, &aligned_size)) {
+        return NULL;
+    }
 
     uint64_t flags = spinlock_irqsave(&heap_lock);
 
@@ -228,13 +309,18 @@ void *krealloc(void *ptr, size_t new_size) {
 
     uint64_t flags = spinlock_irqsave(&heap_lock);
 
-    heap_block_t *block = ptr_to_valid_block(ptr);
-    if (!block) {
+    heap_block_t *block = lookup_block_unlocked(ptr);
+    if (!block || block->is_free) {
+        /* Only a live allocation may be resized (HP01). */
         spinlock_irqrestore(&heap_lock, flags);
         return NULL;
     }
 
-    size_t aligned_new = ALIGN_UP(new_size);
+    size_t aligned_new = 0;
+    if (!checked_align_up(new_size, &aligned_new)) {
+        spinlock_irqrestore(&heap_lock, flags);
+        return NULL;
+    }
     if (block->size >= aligned_new) {
         spinlock_irqrestore(&heap_lock, flags);
         return ptr;
@@ -262,7 +348,7 @@ void kfree(void *ptr) {
 
     uint64_t flags = spinlock_irqsave(&heap_lock);
 
-    heap_block_t *block = ptr_to_valid_block(ptr);
+    heap_block_t *block = lookup_block_unlocked(ptr);
     if (!block || block->is_free) {
         spinlock_irqrestore(&heap_lock, flags);
         return;
