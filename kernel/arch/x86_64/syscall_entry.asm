@@ -4,30 +4,28 @@ default rel
 
 extern syscall_dispatch_entry
 extern syscall_invalid_return_abort
-extern zefite_active_kernel_rsp0
 global syscall_entry_stub
-
-section .data
-align 16
-user_rsp_scratch: dq 0
 
 section .text
 syscall_entry_stub:
-    ; On entry from hardware SYSCALL instruction:
+    ; On entry from hardware SYSCALL instruction (IF=0 per IA32_FMASK):
     ; - RCX contains user RIP
     ; - R11 contains user RFLAGS
     ; - CS and SS set to kernel selectors by STAR MSR; IF masked by IA32_FMASK
     ; - RSP still points to user stack
 
-    ; 1. Switch to active per-thread kernel stack installed by scheduler/TSS
-    mov [rel user_rsp_scratch], rsp
-    mov rsp, [rel zefite_active_kernel_rsp0]
+    ; 1. Swap GS to access per-CPU kernel_rsp0 ([gs:0]) and user_rsp_scratch ([gs:8]),
+    ;    push user RSP onto the active kernel stack, clear scratch, and restore GS
+    ;    before invoking C so blocking syscalls / context switches never leak GS.base.
+    swapgs
+    mov [gs:8], rsp
+    mov rsp, [gs:0]
     test rsp, rsp
-    jz .no_kernel_stack
+    jz .no_kernel_stack_swapgs
 
-    ; 2. Push user context frame matching struct syscall_regs (16 quadwords = 128 bytes)
-    push qword [rel user_rsp_scratch] ; rsp
-    mov qword [rel user_rsp_scratch], 0
+    push qword [gs:8]                 ; user rsp
+    mov qword [gs:8], 0
+    swapgs
     push rax                          ; rax (syscall number)
     push rbx                          ; rbx
     push rcx                          ; rcx (user rip)
@@ -110,7 +108,9 @@ syscall_entry_stub:
     cld
     call syscall_invalid_return_abort
 
-.no_kernel_stack:
+.no_kernel_stack_swapgs:
+    mov qword [gs:8], 0
+    swapgs
 .halt_forever:
     cli
     hlt

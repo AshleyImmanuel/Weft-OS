@@ -6,6 +6,7 @@
 #include "zefite/uaccess.h"
 #include "zefite/errno.h"
 #include "zefite/arch/x86_64/boundary.h"
+#include "zefite/arch/x86_64/tss.h"
 
 /* Stubs for host testing */
 void serial_puts(const char *str) {
@@ -272,12 +273,33 @@ static void test_sysret_frame_validation(void) {
     printf("[PASS] test_sysret_frame_validation\n");
 }
 
+static void test_cpu_local_swapgs_layout_and_rsp0_sync(void) {
+    assert(offsetof(struct zefite_cpu_local, kernel_rsp0) == 0);
+    assert(offsetof(struct zefite_cpu_local, user_rsp_scratch) == 8);
+
+    tss_init();
+    struct zefite_cpu_local *cpu = tss_get_cpu_local();
+    assert(cpu != NULL);
+    assert(cpu->kernel_rsp0 == tss_get_rsp0());
+    assert(cpu->kernel_rsp0 == zefite_active_kernel_rsp0);
+    assert(cpu->user_rsp_scratch == 0);
+
+    const uint64_t custom_rsp0 = 0xFFFF80000040FFF0ULL;
+    tss_set_rsp0(custom_rsp0);
+    assert(tss_get_rsp0() == custom_rsp0);
+    assert(zefite_active_kernel_rsp0 == custom_rsp0);
+    assert(cpu->kernel_rsp0 == custom_rsp0);
+
+    printf("[PASS] test_cpu_local_swapgs_layout_and_rsp0_sync\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Syscall Dispatch & Low-Level Frame (Phase P03)\n");
     test_assembly_frame_layout();
     test_dispatch_bridge_execution();
     test_validated_dispatch_failure_paths();
     test_sysret_frame_validation();
+    test_cpu_local_swapgs_layout_and_rsp0_sync();
     test_dispatch_stress_and_churn();
     printf("All Syscall Dispatch unit tests passed successfully!\n");
     return 0;

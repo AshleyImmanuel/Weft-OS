@@ -3,16 +3,19 @@
 #include "zefite/serial.h"
 
 static struct tss64 default_tss;
+static struct zefite_cpu_local bsp_cpu_local;
 static uint8_t early_kernel_stack[4096] __attribute__((aligned(16)));
 static uint8_t double_fault_stack[4096] __attribute__((aligned(16)));
 uint64_t zefite_active_kernel_rsp0 = 0;
 
 void tss_init(void) {
     kmemset(&default_tss, 0, sizeof(default_tss));
+    kmemset(&bsp_cpu_local, 0, sizeof(bsp_cpu_local));
 
     /* Initialize Ring 0 stack pointer for early interrupt/fault recovery */
     default_tss.rsp0 = (uint64_t)&early_kernel_stack[sizeof(early_kernel_stack)];
     zefite_active_kernel_rsp0 = default_tss.rsp0;
+    bsp_cpu_local.kernel_rsp0 = default_tss.rsp0;
 
     /* Initialize IST1 with dedicated emergency stack for Double Fault (#DF) */
     tss_set_ist(1, (uint64_t)&double_fault_stack[sizeof(double_fault_stack)]);
@@ -28,6 +31,7 @@ void tss_init(void) {
 void tss_set_rsp0(uint64_t rsp0) {
     default_tss.rsp0 = rsp0;
     zefite_active_kernel_rsp0 = rsp0;
+    bsp_cpu_local.kernel_rsp0 = rsp0;
 }
 
 uint64_t tss_get_rsp0(void) {
@@ -49,4 +53,8 @@ void tss_set_ist(int index, uint64_t stack_top) {
 
 struct tss64 *tss_get(void) {
     return &default_tss;
+}
+
+struct zefite_cpu_local *tss_get_cpu_local(void) {
+    return &bsp_cpu_local;
 }

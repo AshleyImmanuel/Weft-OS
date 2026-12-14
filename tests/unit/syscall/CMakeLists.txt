@@ -9,6 +9,7 @@ add_test(NAME unit_tests_syscall_abi COMMAND unit_tests_syscall_abi)
 
 add_executable(unit_tests_syscall_dispatch
     test_syscall_dispatch.c
+    ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/tss.c
     ${ZEFITE_KERNEL_FULL_CORE}
 )
 target_include_directories(unit_tests_syscall_dispatch PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)

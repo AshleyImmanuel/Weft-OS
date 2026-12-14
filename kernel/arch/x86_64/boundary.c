@@ -1,5 +1,6 @@
 #include "zefite/arch/x86_64/boundary.h"
 #include "zefite/arch/x86_64/gdt.h"
+#include "zefite/arch/x86_64/tss.h"
 #include "zefite/arch/x86_64/cpu.h"
 #include "zefite/syscall.h"
 #include "zefite/serial.h"
@@ -67,6 +68,10 @@ void boundary_init(void) {
     /* Program IA32_FMASK to clear RFLAGS flags on SYSCALL entry */
     write_msr(MSR_IA32_FMASK, BOUNDARY_SYSCALL_FMASK);
 
-    serial_puts("[BOUNDARY] Configured IA32_EFER.SCE, IA32_STAR, IA32_LSTAR, and IA32_FMASK for fast SYSCALL/SYSRET\n");
+    /* Point IA32_KERNEL_GS_BASE at the per-CPU syscall state for SWAPGS */
+    write_msr(MSR_IA32_GS_BASE, 0ULL);
+    write_msr(MSR_IA32_KERNEL_GS_BASE, (uint64_t)(uintptr_t)tss_get_cpu_local());
+
+    serial_puts("[BOUNDARY] Configured IA32_EFER.SCE, IA32_STAR, IA32_LSTAR, IA32_FMASK, and KERNEL_GS_BASE\n");
 #endif
 }
