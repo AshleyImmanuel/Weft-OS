@@ -7,6 +7,8 @@
 
 #define ASPACE_USER_MIN_ADDR 0x1000ULL                  /* 4 KiB null guard page */
 #define ASPACE_USER_MAX_ADDR 0x00007FFFFFFFFFFFULL       /* 128 TiB canonical user boundary */
+#define ASPACE_USER_MMAP_BASE  0x0000000040000000ULL     /* Default per-process dynamic mmap start */
+#define ASPACE_USER_MMAP_LIMIT 0x0000700000000000ULL     /* Upper ceiling for dynamic mmap search */
 
 #define ASPACE_OK              0
 #define ASPACE_ERR_NULL       -1
@@ -40,8 +42,10 @@ int aspace_unmap(aspace_t *aspace, uint64_t virt_addr, size_t size, bool free_fr
 int aspace_alloc(aspace_t *aspace, uint64_t virt_addr, size_t size, uint64_t flags);
 int aspace_set_permissions(aspace_t *aspace, uint64_t virt_addr, size_t size, uint64_t flags);
 
-/* Address translation */
+/* Address translation and region discovery */
 uint64_t aspace_virt_to_phys(const aspace_t *aspace, uint64_t virt_addr);
+int aspace_get_page_flags(const aspace_t *aspace, uint64_t virt_addr, uint64_t *out_flags);
+int aspace_find_free_region(const aspace_t *aspace, uint64_t start_hint, size_t size, uint64_t *out_addr);
 
 /* Context switching */
 int aspace_switch(aspace_t *aspace);

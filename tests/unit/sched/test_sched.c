@@ -108,6 +108,57 @@ static void test_sched_remove_thread(void) {
     printf("[PASS] test_sched_remove_thread\n");
 }
 
+static uint64_t mock_rsp0_last = 0;
+static int mock_rsp0_calls = 0;
+
+static void mock_rsp0_setter(uint64_t rsp0) {
+    mock_rsp0_last = rsp0;
+    mock_rsp0_calls++;
+}
+
+static void test_sched_rsp0_hook_updates_on_switch(void) {
+    kmalloc_init(host_heap_pool, sizeof(host_heap_pool));
+    thread_init_subsystem();
+    assert(sched_init() == 0);
+
+    thread_t *t1 = thread_create("rsp0_t1", dummy_task, NULL, 4096);
+    thread_t *t2 = thread_create("rsp0_t2", dummy_task, NULL, 4096);
+    assert(t1 != NULL && t2 != NULL);
+    assert(t1->kernel_stack_top != 0 && (t1->kernel_stack_top & 0xFULL) == 0);
+    assert(t2->kernel_stack_top != 0 && (t2->kernel_stack_top & 0xFULL) == 0);
+    assert(t1->kernel_stack_top != t2->kernel_stack_top);
+
+    const uint64_t fallback = 0xFFFF800000123000ULL;
+    mock_rsp0_last = 0;
+    mock_rsp0_calls = 0;
+    sched_set_rsp0_hook(mock_rsp0_setter, fallback);
+
+    sched_add_thread(t1);
+    sched_add_thread(t2);
+
+    /* Switching into t1 installs t1->kernel_stack_top */
+    sched_yield();
+    assert(thread_get_current() == t1);
+    assert(mock_rsp0_last == t1->kernel_stack_top);
+
+    /* Switching into t2 installs t2->kernel_stack_top */
+    sched_yield();
+    assert(thread_get_current() == t2);
+    assert(mock_rsp0_last == t2->kernel_stack_top);
+
+    /* Switching back to kernel_main_thread (kernel_stack_top == 0) restores fallback */
+    sched_yield();
+    assert(mock_rsp0_last == fallback);
+    assert(mock_rsp0_calls >= 3);
+
+    sched_set_rsp0_hook(NULL, 0);
+    sched_remove_thread(t1);
+    sched_remove_thread(t2);
+    thread_destroy(t1);
+    thread_destroy(t2);
+    printf("[PASS] test_sched_rsp0_hook_updates_on_switch\n");
+}
+
 static void test_sched_empty_queue_yields_to_idle(void) {
     /* Set current thread to terminated or non-requeue state */
     thread_t *curr = thread_get_current();
@@ -136,6 +187,7 @@ int main(void) {
     test_sched_init_and_idle();
     test_sched_runqueue_fifo();
     test_sched_remove_thread();
+    test_sched_rsp0_hook_updates_on_switch();
     test_sched_empty_queue_yields_to_idle();
     test_sched_null_defense();
     printf("All Cooperative Scheduler tests PASSED successfully.\n");

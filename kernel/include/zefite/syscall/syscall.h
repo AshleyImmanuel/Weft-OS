@@ -68,6 +68,13 @@
 #define SYS_MAX_PATH_LEN      1024
 #define SYS_MAX_STRING_LEN    1024
 
+/* Memory protection flags for SYS_mmap and SYS_mprotect (W^X enforced) */
+#define SYS_PROT_NONE         0x0U
+#define SYS_PROT_READ         0x1U
+#define SYS_PROT_WRITE        0x2U
+#define SYS_PROT_EXEC         0x4U
+#define SYS_PROT_MASK         (SYS_PROT_READ | SYS_PROT_WRITE | SYS_PROT_EXEC)
+
 /* Structured System Information Block */
 struct zefite_sysinfo {
     uint64_t uptime_ms;
@@ -122,6 +129,13 @@ void syscall_entry_stub(void);
 /* Pre-dispatch Argument Validator */
 int syscall_validate_call(uint64_t nr, uint64_t a0, uint64_t a1, uint64_t a2,
                           uint64_t a3, uint64_t a4, uint64_t a5);
+
+/* Protection-flag translator enforcing W^X */
+int syscall_prot_to_vmm_flags(uint64_t prot, uint64_t *out_vmm_flags);
+
+/* Ring 3 SYSRET frame validation and unsafe-target abort hook */
+bool syscall_validate_sysret_frame(const struct syscall_regs *regs);
+void syscall_invalid_return_abort(uint64_t user_rip, uint64_t user_rsp);
 
 /* Query Syscall Metadata */
 const struct syscall_entry *syscall_lookup(uint64_t nr);

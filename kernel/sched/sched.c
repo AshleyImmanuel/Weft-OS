@@ -12,6 +12,8 @@ static size_t ready_count = 0;
 static spinlock_t sched_lock = SPINLOCK_INIT;
 static bool preemption_enabled = true;
 static bool irq_resched_switch = false;
+static sched_rsp0_hook_fn active_rsp0_hook = NULL;
+static uint64_t fallback_kernel_rsp0 = 0;
 
 static void sched_on_irq_exit(void) {
     uint64_t flags = spinlock_irqsave(&sched_lock);
@@ -40,6 +42,8 @@ int sched_init(void) {
     ready_count = 0;
     preemption_enabled = true;
     irq_resched_switch = false;
+    active_rsp0_hook = NULL;
+    fallback_kernel_rsp0 = 0;
 
     idle_thread = thread_create("idle", idle_worker, NULL, THREAD_DEFAULT_STACK_SIZE);
     if (idle_thread != NULL) {
@@ -159,6 +163,12 @@ void sched_yield(void) {
         next->state = THREAD_STATE_RUNNING;
         next->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
         thread_set_current(next);
+        if (active_rsp0_hook != NULL) {
+            uint64_t target_rsp0 = (next->kernel_stack_top != 0) ? next->kernel_stack_top : fallback_kernel_rsp0;
+            if (target_rsp0 != 0) {
+                active_rsp0_hook(target_rsp0);
+            }
+        }
 #if !defined(ZEFITE_HOST_TEST)
         if (next->process != NULL && next->process->aspace != NULL) {
             aspace_switch(next->process->aspace);
@@ -201,6 +211,13 @@ bool sched_consume_irq_resched_switch(void) {
     irq_resched_switch = false;
     spinlock_irqrestore(&sched_lock, flags);
     return was_irq;
+}
+
+void sched_set_rsp0_hook(sched_rsp0_hook_fn hook, uint64_t fallback_rsp0) {
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    active_rsp0_hook = hook;
+    fallback_kernel_rsp0 = fallback_rsp0;
+    spinlock_irqrestore(&sched_lock, flags);
 }
 
 void sched_on_timer_tick(void) {

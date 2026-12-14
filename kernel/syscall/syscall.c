@@ -1,6 +1,7 @@
 #include "zefite/syscall.h"
 #include "zefite/uaccess.h"
 #include "zefite/arch/x86_64/boundary.h"
+#include "zefite/arch/x86_64/cpu.h"
 #include "zefite/sched.h"
 #include "zefite/thread.h"
 #include "zefite/process.h"
@@ -55,6 +56,31 @@ static int64_t sys_gettid_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     return curr ? (int64_t)curr->tid : 1;
 }
 
+static int check_user_write_mapping(const aspace_t *aspace, virt_addr_t uptr, size_t size) {
+    if (aspace == NULL || size == 0) {
+        return 0;
+    }
+
+    uint64_t start_page = (uint64_t)uptr & ~((uint64_t)PAGE_SIZE - 1);
+    uint64_t end_addr = (uint64_t)uptr + (uint64_t)size - 1;
+    uint64_t end_page = end_addr & ~((uint64_t)PAGE_SIZE - 1);
+
+    for (uint64_t page = start_page; ; page += PAGE_SIZE) {
+        uint64_t page_flags = 0;
+        if (aspace_get_page_flags(aspace, page, &page_flags) == ASPACE_OK) {
+            if ((page_flags & VMM_FLAG_PRESENT) == 0 ||
+                (page_flags & VMM_FLAG_USER) == 0 ||
+                (page_flags & VMM_FLAG_WRITABLE) == 0) {
+                return -EFAULT;
+            }
+        }
+        if (page == end_page) {
+            break;
+        }
+    }
+    return 0;
+}
+
 static int64_t sys_waitpid_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                                   uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
@@ -66,14 +92,32 @@ static int64_t sys_waitpid_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         return -ECHILD;
     }
 
-    int kernel_status = 0;
-    pid_t reaped = process_wait(parent, target_pid, &kernel_status);
-    if (reaped > 0 && status_uptr != 0) {
-        if (copy_to_user((void *)status_uptr, &kernel_status, sizeof(kernel_status)) != 0) {
-            return -EFAULT;
-        }
+    if (status_uptr == 0) {
+        return (int64_t)(int32_t)process_wait(parent, target_pid, NULL);
     }
-    return (int64_t)reaped;
+
+    int ptr_rc = validate_user_ptr((const void *)status_uptr, sizeof(int),
+                                   UACCESS_WRITE | UACCESS_ALIGNED_4);
+    if (ptr_rc != 0) {
+        return (int64_t)ptr_rc;
+    }
+
+    if (check_user_write_mapping(parent->aspace, status_uptr, sizeof(int)) != 0) {
+        return -EFAULT;
+    }
+
+    /* Observe zombie child without reaping so status copy failure preserves child for retry */
+    int kernel_status = 0;
+    int32_t candidate = (int32_t)process_wait_peek(parent, target_pid, &kernel_status);
+    if (candidate <= 0) {
+        return (int64_t)candidate;
+    }
+
+    if (copy_to_user((void *)status_uptr, &kernel_status, sizeof(kernel_status)) != 0) {
+        return -EFAULT;
+    }
+
+    return (int64_t)(int32_t)process_wait(parent, (pid_t)candidate, NULL);
 }
 
 static int64_t sys_time_handler(uint64_t a0, uint64_t a1, uint64_t a2,
@@ -91,20 +135,42 @@ static int64_t sys_sleep_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         return 0;
     }
 
-    uint64_t start_ms = timer_get_uptime_ms();
-    uint64_t target_ms = start_ms + ms;
-    if (target_ms < start_ms) {
-        target_ms = UINT64_MAX;
-    }
-
+    uint64_t target_ms = timer_compute_sleep_deadline(timer_get_uptime_ms(), ms);
     while (timer_get_uptime_ms() < target_ms) {
-        sched_yield();
+        if (sched_get_ready_count() > 0) {
+            sched_yield();
+        } else if (cpu_interrupts_enabled()) {
+            hlt();
+        } else {
+            pause();
+        }
     }
     return 0;
 }
 
-#define USER_MMAP_DEFAULT_BASE 0x0000000040000000ULL
-static uint64_t next_user_mmap_addr = USER_MMAP_DEFAULT_BASE;
+int syscall_prot_to_vmm_flags(uint64_t prot, uint64_t *out_vmm_flags) {
+    if (out_vmm_flags == NULL) {
+        return -EINVAL;
+    }
+    if ((prot & ~((uint64_t)SYS_PROT_MASK)) != 0) {
+        return -EINVAL;
+    }
+    /* Enforce W^X: reject simultaneous write and execute permission */
+    if ((prot & SYS_PROT_WRITE) && (prot & SYS_PROT_EXEC)) {
+        return -EINVAL;
+    }
+
+    uint64_t vmm_flags = 0;
+    if (prot & SYS_PROT_WRITE) {
+        vmm_flags |= VMM_FLAG_WRITABLE;
+    }
+    if ((prot & SYS_PROT_EXEC) == 0) {
+        vmm_flags |= VMM_FLAG_NO_EXEC;
+    }
+
+    *out_vmm_flags = vmm_flags;
+    return 0;
+}
 
 static int64_t sys_mmap_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                                uint64_t a3, uint64_t a4, uint64_t a5) {
@@ -117,21 +183,15 @@ static int64_t sys_mmap_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         return -EINVAL;
     }
 
-    if (addr == 0) {
-        addr = next_user_mmap_addr;
-        size_t aligned_len = (length + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
-        next_user_mmap_addr += aligned_len;
-        if (next_user_mmap_addr > USER_SPACE_MAX_ADDR) {
-            next_user_mmap_addr = USER_MMAP_DEFAULT_BASE;
-        }
-    } else {
-        if ((addr & (PAGE_SIZE - 1)) != 0) {
-            return -EINVAL;
-        }
+    size_t aligned_len = (length + PAGE_SIZE - 1) & ~((size_t)PAGE_SIZE - 1);
+    if (aligned_len < length) {
+        return -EINVAL;
     }
 
-    if (!boundary_is_user_range(addr, length)) {
-        return -EINVAL;
+    uint64_t vmm_flags = 0;
+    int prot_rc = syscall_prot_to_vmm_flags(prot, &vmm_flags);
+    if (prot_rc != 0) {
+        return prot_rc;
     }
 
     process_t *proc = process_get_current();
@@ -140,17 +200,40 @@ static int64_t sys_mmap_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         return -ENOMEM;
     }
 
-    uint64_t vmm_flags = 0;
-    if (prot & 2) {
-        vmm_flags |= VMM_FLAG_WRITABLE;
+    bool hintless = (addr == 0);
+    if (hintless) {
+        uint64_t hint = ASPACE_USER_MMAP_BASE;
+        if (proc != NULL) {
+            uint64_t flags = spinlock_irqsave(&proc->lock);
+            hint = proc->mmap_next_addr;
+            spinlock_irqrestore(&proc->lock, flags);
+        }
+
+        int find_rc = aspace_find_free_region(aspace, hint, aligned_len, &addr);
+        if (find_rc != ASPACE_OK) {
+            return (find_rc == ASPACE_ERR_OOM) ? -ENOMEM : -EINVAL;
+        }
+    } else if ((addr & (PAGE_SIZE - 1)) != 0) {
+        return -EINVAL;
     }
-    if ((prot & 4) == 0) {
-        vmm_flags |= VMM_FLAG_NO_EXEC;
+
+    if (!boundary_is_user_range(addr, length)) {
+        return -EINVAL;
     }
 
     int rc = aspace_alloc(aspace, addr, length, vmm_flags);
     if (rc != ASPACE_OK) {
         return (rc == ASPACE_ERR_OOM) ? -ENOMEM : -EINVAL;
+    }
+
+    if (hintless && proc != NULL) {
+        uint64_t next_addr = addr + (uint64_t)aligned_len;
+        if (next_addr < addr || next_addr >= ASPACE_USER_MMAP_LIMIT) {
+            next_addr = ASPACE_USER_MMAP_BASE;
+        }
+        uint64_t flags = spinlock_irqsave(&proc->lock);
+        proc->mmap_next_addr = next_addr;
+        spinlock_irqrestore(&proc->lock, flags);
     }
 
     return (int64_t)addr;
@@ -206,11 +289,9 @@ static int64_t sys_mprotect_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     }
 
     uint64_t vmm_flags = 0;
-    if (prot & 2) {
-        vmm_flags |= VMM_FLAG_WRITABLE;
-    }
-    if ((prot & 4) == 0) {
-        vmm_flags |= VMM_FLAG_NO_EXEC;
+    int prot_rc = syscall_prot_to_vmm_flags(prot, &vmm_flags);
+    if (prot_rc != 0) {
+        return prot_rc;
     }
 
     int rc = aspace_set_permissions(aspace, addr, length, vmm_flags);
@@ -1469,4 +1550,26 @@ void syscall_dispatch_entry(struct syscall_regs *regs) {
 
     int64_t ret = syscall_dispatch(nr, a0, a1, a2, a3, a4, a5);
     regs->rax = (uint64_t)ret;
+}
+
+bool syscall_validate_sysret_frame(const struct syscall_regs *regs) {
+    if (regs == NULL) {
+        return false;
+    }
+    return boundary_is_user_address(regs->rcx) && boundary_is_user_address(regs->rsp);
+}
+
+void syscall_invalid_return_abort(uint64_t user_rip, uint64_t user_rsp) {
+    serial_puts("[SYSCALL] Rejected unsafe Ring 3 SYSRET target: rip=");
+    serial_put_hex(user_rip);
+    serial_puts(" rsp=");
+    serial_put_hex(user_rsp);
+    serial_puts("\n");
+
+    cpu_interrupts_disable();
+#if !defined(ZEFITE_HOST_TEST)
+    for (;;) {
+        hlt();
+    }
+#endif
 }

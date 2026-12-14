@@ -34,6 +34,7 @@ typedef struct process {
     spinlock_t lock;
 
     aspace_t *aspace;             /* Virtual address space */
+    uint64_t mmap_next_addr;      /* Per-process hint for hintless SYS_mmap allocations */
     handle_table_t handles;       /* Per-process Capability Handle Table */
 
     struct process *parent;       /* Parent process */
@@ -66,6 +67,7 @@ int process_remove_thread(process_t *proc, thread_t *thread);
 
 /* Termination and reaping */
 void process_exit(process_t *proc, int exit_code);
+pid_t process_wait_peek(process_t *parent, pid_t target_pid, int *status_out);
 pid_t process_wait(process_t *parent, pid_t target_pid, int *status_out);
 void process_destroy(process_t *proc);
 

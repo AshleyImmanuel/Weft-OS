@@ -104,6 +104,7 @@ thread_t *thread_create(const char *name, thread_entry_fn entry, void *arg, size
 
     /* Setup initial execution context on thread's stack */
     uint64_t *stack_top = (uint64_t *)(((uintptr_t)stack + stack_size) & ~(uintptr_t)0xF);
+    thread->kernel_stack_top = (uint64_t)(uintptr_t)stack_top;
 
     /*
      * Stack layout matching thread_switch_asm:

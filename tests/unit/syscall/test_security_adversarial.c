@@ -315,6 +315,105 @@ static void test_adversarial_supervisor_crash_storm(void) {
     printf("PASS\n");
 }
 
+static void test_waitpid_failed_status_preserves_reap(void) {
+    printf("[TEST] Waitpid Atomicity: failed status delivery preserves zombie for valid reap... ");
+
+    process_t *parent = process_create("wait_parent", NULL, NULL);
+    assert(parent != NULL);
+    process_set_current(parent);
+
+    /* Read-only mapped user page: passes numeric range validation, fails effective write check */
+    int64_t ro_addr = syscall_dispatch(SYS_mmap, 0, PAGE_SIZE, SYS_PROT_READ, 0, 0, 0);
+    assert(ro_addr == (int64_t)ASPACE_USER_MMAP_BASE);
+
+    process_t *child1 = process_create("wait_child1", parent, NULL);
+    assert(child1 != NULL);
+    pid_t pid1 = child1->pid;
+    process_exit(child1, 77);
+
+    /* Unaligned / kernel / read-only status delivery must fail closed without reaping child1 */
+    assert(syscall_dispatch(SYS_waitpid, (uint64_t)pid1, 0x1001ULL, 0, 0, 0, 0) == -EINVAL);
+    assert(syscall_dispatch(SYS_waitpid, (uint64_t)pid1, KERNEL_SPACE_MIN_ADDR, 0, 0, 0, 0) == -EFAULT);
+    assert(syscall_dispatch(SYS_waitpid, (uint64_t)pid1, (uint64_t)ro_addr, 0, 0, 0, 0) == -EFAULT);
+
+    /* Subsequent valid wait must still reap child1 and deliver its exit status */
+    int reaped_status = -1;
+    int64_t rc = syscall_dispatch(SYS_waitpid, (uint64_t)pid1, (uint64_t)&reaped_status, 0, 0, 0, 0);
+    assert(rc == (int64_t)pid1);
+    assert(reaped_status == 77);
+    assert(syscall_dispatch(SYS_waitpid, (uint64_t)pid1, (uint64_t)&reaped_status, 0, 0, 0, 0) == -ECHILD);
+
+    /* Repeat with wildcard waitpid(-1) against a second zombie child */
+    process_t *child2 = process_create("wait_child2", parent, NULL);
+    assert(child2 != NULL);
+    pid_t pid2 = child2->pid;
+    process_exit(child2, 91);
+
+    assert(syscall_dispatch(SYS_waitpid, (uint64_t)-1, (uint64_t)ro_addr, 0, 0, 0, 0) == -EFAULT);
+    reaped_status = -1;
+    rc = syscall_dispatch(SYS_waitpid, (uint64_t)-1, (uint64_t)&reaped_status, 0, 0, 0, 0);
+    assert(rc == (int64_t)pid2);
+    assert(reaped_status == 91);
+    assert(syscall_dispatch(SYS_waitpid, (uint64_t)-1, (uint64_t)&reaped_status, 0, 0, 0, 0) == -ECHILD);
+
+    process_set_current(process_get_kernel_process());
+    process_destroy(parent);
+    printf("PASS\n");
+}
+
+static void test_mmap_process_isolation_and_wx_policy(void) {
+    printf("[TEST] Mmap/Mprotect Policy: per-process free search and strict W^X... ");
+
+    process_t *proc_a = process_create("mmap_proc_a", NULL, NULL);
+    process_t *proc_b = process_create("mmap_proc_b", NULL, NULL);
+    assert(proc_a != NULL && proc_b != NULL);
+
+    /* W^X and unknown protection bits must be rejected by SYS_mmap without side effects */
+    process_set_current(proc_a);
+    assert(syscall_dispatch(SYS_mmap, 0, PAGE_SIZE, SYS_PROT_WRITE | SYS_PROT_EXEC, 0, 0, 0) == -EINVAL);
+    assert(syscall_dispatch(SYS_mmap, 0, PAGE_SIZE, 0x80, 0, 0, 0) == -EINVAL);
+
+    /* Hintless allocation in proc_a starts at ASPACE_USER_MMAP_BASE */
+    int64_t a1 = syscall_dispatch(SYS_mmap, 0, PAGE_SIZE, SYS_PROT_READ | SYS_PROT_WRITE, 0, 0, 0);
+    assert(a1 == (int64_t)ASPACE_USER_MMAP_BASE);
+
+    /* Fixed allocation occupies next page; hintless allocation must skip over it */
+    uint64_t occupied = ASPACE_USER_MMAP_BASE + PAGE_SIZE;
+    assert(syscall_dispatch(SYS_mmap, occupied, PAGE_SIZE, SYS_PROT_READ, 0, 0, 0) == (int64_t)occupied);
+    int64_t a2 = syscall_dispatch(SYS_mmap, 0, PAGE_SIZE, SYS_PROT_EXEC, 0, 0, 0);
+    assert(a2 == (int64_t)(occupied + PAGE_SIZE));
+
+    /* Verify translated page permissions on proc_a mappings */
+    uint64_t pflags = 0;
+    assert(aspace_get_page_flags(proc_a->aspace, (uint64_t)a1, &pflags) == ASPACE_OK);
+    assert((pflags & VMM_FLAG_WRITABLE) != 0);
+    assert((pflags & VMM_FLAG_NO_EXEC) != 0);
+
+    assert(aspace_get_page_flags(proc_a->aspace, (uint64_t)a2, &pflags) == ASPACE_OK);
+    assert((pflags & VMM_FLAG_WRITABLE) == 0);
+    assert((pflags & VMM_FLAG_NO_EXEC) == 0);
+
+    /* SYS_mprotect must reject W^X and unknown bits, and allow valid read-only transition */
+    assert(syscall_dispatch(SYS_mprotect, (uint64_t)a1, PAGE_SIZE, SYS_PROT_WRITE | SYS_PROT_EXEC, 0, 0, 0) == -EINVAL);
+    assert(syscall_dispatch(SYS_mprotect, (uint64_t)a1, PAGE_SIZE, 0x40, 0, 0, 0) == -EINVAL);
+    assert(syscall_dispatch(SYS_mprotect, (uint64_t)a1, PAGE_SIZE, SYS_PROT_READ, 0, 0, 0) == 0);
+    assert(aspace_get_page_flags(proc_a->aspace, (uint64_t)a1, &pflags) == ASPACE_OK);
+    assert((pflags & VMM_FLAG_WRITABLE) == 0);
+    assert((pflags & VMM_FLAG_NO_EXEC) != 0);
+
+    /* Second process starts its own independent hintless sequence at ASPACE_USER_MMAP_BASE */
+    process_set_current(proc_b);
+    int64_t b1 = syscall_dispatch(SYS_mmap, 0, PAGE_SIZE, SYS_PROT_READ | SYS_PROT_WRITE, 0, 0, 0);
+    assert(b1 == (int64_t)ASPACE_USER_MMAP_BASE);
+    int64_t b2 = syscall_dispatch(SYS_mmap, 0, PAGE_SIZE, SYS_PROT_READ, 0, 0, 0);
+    assert(b2 == (int64_t)(ASPACE_USER_MMAP_BASE + PAGE_SIZE));
+
+    process_set_current(process_get_kernel_process());
+    process_destroy(proc_a);
+    process_destroy(proc_b);
+    printf("PASS\n");
+}
+
 int main(void) {
     printf("=== Zefite OS Unit Tests: Phase P11 Security Boundary Adversarial Testing ===\n");
     setup_test_environment();
@@ -324,6 +423,8 @@ int main(void) {
     test_adversarial_ipc_channel_transport();
     test_adversarial_syscall_abi_fuzzing();
     test_adversarial_supervisor_crash_storm();
+    test_waitpid_failed_status_preserves_reap();
+    test_mmap_process_isolation_and_wx_policy();
 
     printf("All Phase P11 Security Boundary Adversarial Tests Passed Successfully!\n");
     return 0;

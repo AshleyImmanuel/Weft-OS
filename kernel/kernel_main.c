@@ -3,6 +3,7 @@
 #include "zefite/serial.h"
 #include "zefite/kstring.h"
 #include "zefite/arch/x86_64/gdt.h"
+#include "zefite/arch/x86_64/tss.h"
 #include "zefite/arch/x86_64/idt.h"
 #include "zefite/arch/x86_64/boundary.h"
 #include "zefite/arch/x86_64/cpu.h"
@@ -190,6 +191,7 @@ static int init_tasks(void) {
     /* Initialize Cooperative Scheduler */
     int sched_rc = sched_init();
     if (sched_rc == 0) {
+        sched_set_rsp0_hook(tss_set_rsp0, tss_get_rsp0());
         kprintf("[SCHED] Cooperative round-robin scheduler and idle thread initialized\n");
     }
 

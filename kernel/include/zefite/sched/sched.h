@@ -19,4 +19,7 @@ void sched_set_preemption_enabled(bool enabled);
 bool sched_is_preemption_enabled(void);
 bool sched_consume_irq_resched_switch(void);
 
+typedef void (*sched_rsp0_hook_fn)(uint64_t rsp0);
+void sched_set_rsp0_hook(sched_rsp0_hook_fn hook, uint64_t fallback_rsp0);
+
 #endif /* ZEFITE_SCHED_SCHED_H */

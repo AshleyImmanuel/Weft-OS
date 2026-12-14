@@ -249,25 +249,23 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## SY01 · Confirmed defect · High
 
-- Owner items: 140-145,150. Status: OPEN.
+- Owner items: 140-145,150. Status: RESOLVED on the development branch.
 - Source: kernel/arch/x86_64/syscall_entry.asm:11,22,41,47,78; kernel/arch/x86_64/tss.c:6,14; kernel/sched/sched.c:140.
 - Functions or target: syscall_entry_stub, tss_set_rsp0, sched_yield.
-- Execution path, root cause and observed behavior: Fast entry uses global saved-RSP and kernel-stack state. Sixteen pushes preserve the aligned initial top, then the 40-byte reservation misaligns the C call. The scheduler does not install a thread-specific entry stack. Return has no explicit canonical-RIP check.
-- Expected behavior and consequence: A syscall needs a valid current entry stack, ABI alignment and a safe return contract. Actual Ring 3 execution remains unverified.
-- Proposed action: Define active-stack publication and validated return in the architecture boundary.
+- Execution path, root cause and observed behavior: Fast entry previously relied on static early RSP0 and global scratch state without per-thread stack updates across scheduler switches, reserved 40 bytes after 16 pushes (misaligning the C call), lacked DF=0, and did not validate Ring 3 RCX/RSP before restoring user RSP and executing sysretq.
+- Fix: Added `kernel_stack_top` in [thread.h](../kernel/include/zefite/sched/thread.h) / [thread.c](../kernel/sched/thread.c) and `sched_set_rsp0_hook` in [sched.h](../kernel/include/zefite/sched/sched.h) / [sched.c](../kernel/sched/sched.c), wired to `tss_set_rsp0` in [kernel_main.c](../kernel/kernel_main.c) so `sched_yield` updates both `TSS.RSP0` and `zefite_active_kernel_rsp0`. Updated [syscall_entry.asm](../kernel/arch/x86_64/syscall_entry.asm) to reject zero `zefite_active_kernel_rsp0`, clear `user_rsp_scratch`, enforce `and rsp, -16` + `sub rsp, 32` + `cld` before `syscall_dispatch_entry`, validate lower-half Ring 3 `RCX` and `[RSP]` (`[0x1000, 0x00007FFFFFFFFFFF]`, aborting via `syscall_invalid_return_abort`), sanitize `R11`, and documented the contract in [SYSCALL_ABI.md](../docs/architecture/SYSCALL_ABI.md). Added `syscall_validate_sysret_frame` in [syscall.c](../kernel/syscall/syscall.c).
 - Regression check: Inspect C entry and user return via a supported Ring 3 test and check stack ownership across switches.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS (with Ring 3 hardware execution caveat). `test_sched_rsp0_hook_updates_on_switch` (`unit_tests_sched`), `test_assembly_frame_layout` and `test_sysret_frame_validation` (`unit_tests_syscall_dispatch`), `138/138` CTest targets, `objdump` disassembly of `syscall_entry_stub`, and headless/VGA QEMU live-USB boots passed; live Ring 3 `syscall`/`sysretq` hardware transition awaits Ring 3 user-task bring-up. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_SY01_SY02.md)
 
 ## SY02 · Confirmed defect · High
 
-- Owner items: 151-156. Status: OPEN.
+- Owner items: 151-156. Status: RESOLVED on the development branch.
 - Source: kernel/syscall/syscall.c:58,70,72,85,101,107,138,151,181; kernel/sched/process.c:315.
 - Functions or target: sys_waitpid_handler, sys_mmap_handler, sys_mprotect_handler, sys_sleep_handler, process_wait.
-- Execution path, root cause and observed behavior: waitpid reaps before the final status copy. Memory-map selection uses a process-independent next address. Protection translation independently permits write and execute. Sleep yields until time advances. Dispatch prevalidates the numeric status range at kernel/syscall/syscall.c:1264, so this concern is about effective accessibility or a later copy failure.
-- Expected behavior and consequence: A failed status copy must preserve reaping semantics. Address selection and protection policy need an explicit per-process contract.
-- Proposed action: Separate wait observation from commit. Define free-region search, protection flags and W^X in the ABI decision.
+- Execution path, root cause and observed behavior: `sys_waitpid_handler` previously called `process_wait` before `copy_to_user`, destroying a zombie child even if status delivery failed; `sys_mmap_handler` used a process-global `next_user_mmap_addr`; `sys_mmap_handler` and `sys_mprotect_handler` translated `SYS_PROT_WRITE` and `SYS_PROT_EXEC` independently without enforcing W^X or rejecting unknown bits; `sys_sleep_handler` busy-yielded in a loop.
+- Fix: Added non-consuming `process_wait_peek` in [process.h](../kernel/include/zefite/sched/process.h) / [process.c](../kernel/sched/process.c) and `check_user_write_mapping` in [syscall.c](../kernel/syscall/syscall.c) so `sys_waitpid_handler` checks alignment/range/mapped write permissions and copies status before reaping. Added per-process `mmap_next_addr`, `aspace_get_page_flags`, and `aspace_find_free_region` in [aspace.h](../kernel/include/zefite/mm/aspace.h) / [aspace.c](../kernel/mm/aspace.c) for isolated hintless `SYS_mmap` allocation; unified protection translation in `syscall_prot_to_vmm_flags` enforcing strict W^X (`-EINVAL` on unknown bits or `SYS_PROT_WRITE | SYS_PROT_EXEC`); updated `sys_sleep_handler` to use `timer_compute_sleep_deadline` and `hlt()`/`pause()` when idle. Documented in [SYSCALL_ABI.md](../docs/architecture/SYSCALL_ABI.md).
 - Regression check: Check a failed status delivery followed by a valid wait and independent mmap sequences in two processes.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `test_waitpid_failed_status_preserves_reap` and `test_mmap_process_isolation_and_wx_policy` (`unit_tests_security_adversarial`), `138/138` CTest targets, and headless/VGA QEMU live-USB boots passed. Unmapped-address fault recovery in `copy_to_user` remains tracked under UA01. [Remediation report](../docs/phase-reports/PHASE_REPORT_AUDIT_SY01_SY02.md)
 
 ## PR01 · Confirmed defect · High
 

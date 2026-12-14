@@ -229,11 +229,55 @@ static void test_dispatch_stress_and_churn(void) {
     printf("[PASS] test_dispatch_stress_and_churn (10,000 dispatches verified)\n");
 }
 
+static void test_sysret_frame_validation(void) {
+    struct syscall_regs regs;
+    memset(&regs, 0, sizeof(regs));
+
+    /* Valid canonical lower-half Ring 3 RIP and RSP */
+    regs.rcx = 0x0000000000401000ULL;
+    regs.rsp = 0x0000000070000000ULL;
+    assert(syscall_validate_sysret_frame(&regs));
+
+    regs.rcx = USER_SPACE_MIN_ADDR;
+    regs.rsp = USER_SPACE_MAX_ADDR;
+    assert(syscall_validate_sysret_frame(&regs));
+
+    /* Null / guard page rejection */
+    regs.rcx = 0;
+    regs.rsp = 0x0000000070000000ULL;
+    assert(!syscall_validate_sysret_frame(&regs));
+
+    regs.rcx = 0x0FFFULL;
+    assert(!syscall_validate_sysret_frame(&regs));
+
+    /* Non-canonical hole and kernel address rejection for RIP and RSP */
+    regs.rcx = CANONICAL_GAP_START;
+    assert(!syscall_validate_sysret_frame(&regs));
+
+    regs.rcx = KERNEL_SPACE_MIN_ADDR;
+    assert(!syscall_validate_sysret_frame(&regs));
+
+    regs.rcx = 0x0000000000401000ULL;
+    regs.rsp = CANONICAL_GAP_START;
+    assert(!syscall_validate_sysret_frame(&regs));
+
+    regs.rsp = KERNEL_SPACE_MIN_ADDR;
+    assert(!syscall_validate_sysret_frame(&regs));
+
+    regs.rsp = 0x100ULL;
+    assert(!syscall_validate_sysret_frame(&regs));
+
+    assert(!syscall_validate_sysret_frame(NULL));
+
+    printf("[PASS] test_sysret_frame_validation\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Syscall Dispatch & Low-Level Frame (Phase P03)\n");
     test_assembly_frame_layout();
     test_dispatch_bridge_execution();
     test_validated_dispatch_failure_paths();
+    test_sysret_frame_validation();
     test_dispatch_stress_and_churn();
     printf("All Syscall Dispatch unit tests passed successfully!\n");
     return 0;

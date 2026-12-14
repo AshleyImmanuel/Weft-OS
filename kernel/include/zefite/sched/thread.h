@@ -42,6 +42,7 @@ typedef struct thread {
     char name[THREAD_NAME_MAX];
     thread_state_t state;
     uint64_t *rsp;            /* Current stack pointer */
+    uint64_t kernel_stack_top;/* Initial 16-byte aligned top of kernel stack for TSS/SYSCALL RSP0 */
     void *stack_base;         /* Base pointer of allocated stack buffer */
     size_t stack_size;        /* Total allocated stack size in bytes */
     thread_entry_fn entry;    /* Thread entry function */

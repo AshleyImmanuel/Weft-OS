@@ -127,3 +127,8 @@ Every user-space parameter is untrusted and must be verified against the followi
 
 ### 5.4 Syscall Range Checking
 - If `RAX >= SYS_MAX_SYSCALL` or the corresponding table slot is unallocated, the kernel returns `-ENOSYS`.
+
+### 5.5 Process Isolation, Wait Reaping, and W^X Memory Policy (SY01 / SY02)
+1. **Per-Thread Kernel Entry Stack & Canonical SYSRET**: Scheduler switches update active `TSS.RSP0` / `zefite_active_kernel_rsp0` to the incoming thread's kernel stack top (`kernel_stack_top`). `syscall_entry_stub` aligns `RSP` (`and rsp, -16`) before reserving 32-byte shadow space and invoking C (`DF=0`), clears temporary scratch state, validates canonical lower-half Ring 3 `RCX` and user `RSP` before `pop rsp` / `o64 sysret`, and sanitizes `R11`.
+2. **Wait Status Observation Before Reap**: `SYS_waitpid` observes a candidate zombie child (`process_wait_peek`) and delivers/validates the status copy before committing zombie reclamation (`process_wait`), so failed status copies leave the child reapable.
+3. **Per-Process Free-Region `SYS_mmap` & Strict W^X**: Hintless `SYS_mmap(0, ...)` searches each process's own `aspace` from per-process `mmap_next_addr` (`[0x40000000, 0x0000700000000000)`). Both `SYS_mmap` and `SYS_mprotect` accept only `SYS_PROT_READ` (`1`), `SYS_PROT_WRITE` (`2`), `SYS_PROT_EXEC` (`4`) and enforce strict W^X by rejecting unknown bits or `SYS_PROT_WRITE | SYS_PROT_EXEC` with `-EINVAL`.

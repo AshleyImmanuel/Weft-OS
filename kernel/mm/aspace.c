@@ -316,6 +316,81 @@ uint64_t aspace_virt_to_phys(const aspace_t *aspace, uint64_t virt_addr) {
     return phys;
 }
 
+int aspace_get_page_flags(const aspace_t *aspace, uint64_t virt_addr, uint64_t *out_flags) {
+    if (!aspace || !aspace->pml4_virt || !out_flags) {
+        return ASPACE_ERR_NULL;
+    }
+
+    aspace_t *mut = (aspace_t *)(uintptr_t)aspace;
+    uint64_t irq_flags = spinlock_irqsave(&mut->lock);
+    int rc = vmm_get_page_flags(aspace->pml4_virt, virt_addr, out_flags);
+    spinlock_irqrestore(&mut->lock, irq_flags);
+    return (rc == VMM_OK) ? ASPACE_OK : ASPACE_ERR_NOT_FOUND;
+}
+
+int aspace_find_free_region(const aspace_t *aspace, uint64_t start_hint, size_t size, uint64_t *out_addr) {
+    if (!aspace || !aspace->pml4_virt || !out_addr) {
+        return ASPACE_ERR_NULL;
+    }
+    if (size == 0 || size > (ASPACE_USER_MMAP_LIMIT - ASPACE_USER_MMAP_BASE)) {
+        return ASPACE_ERR_INVALID;
+    }
+
+    size_t aligned_len = (size + PAGE_SIZE - 1) & ~((size_t)PAGE_SIZE - 1);
+    if (aligned_len < size || aligned_len > (ASPACE_USER_MMAP_LIMIT - ASPACE_USER_MMAP_BASE)) {
+        return ASPACE_ERR_INVALID;
+    }
+
+    uint64_t start = start_hint;
+    if (start < ASPACE_USER_MMAP_BASE || start >= ASPACE_USER_MMAP_LIMIT) {
+        start = ASPACE_USER_MMAP_BASE;
+    }
+    start = (start + PAGE_SIZE - 1) & ~((uint64_t)PAGE_SIZE - 1);
+    if (start < ASPACE_USER_MMAP_BASE || start >= ASPACE_USER_MMAP_LIMIT) {
+        start = ASPACE_USER_MMAP_BASE;
+    }
+
+    aspace_t *mut = (aspace_t *)(uintptr_t)aspace;
+    uint64_t irq_flags = spinlock_irqsave(&mut->lock);
+
+    size_t page_count = aligned_len / PAGE_SIZE;
+    uint64_t arena_limit = ASPACE_USER_MMAP_LIMIT;
+    uint64_t cand = start;
+    bool wrapped = false;
+
+    for (;;) {
+        if (cand >= arena_limit || (uint64_t)aligned_len > (arena_limit - cand)) {
+            if (!wrapped && start > ASPACE_USER_MMAP_BASE) {
+                wrapped = true;
+                cand = ASPACE_USER_MMAP_BASE;
+                arena_limit = start;
+                continue;
+            }
+            spinlock_irqrestore(&mut->lock, irq_flags);
+            return ASPACE_ERR_OOM;
+        }
+
+        bool conflict = false;
+        size_t conflict_idx = 0;
+        for (size_t i = 0; i < page_count; i++) {
+            uint64_t probe = cand + (uint64_t)i * PAGE_SIZE;
+            if (vmm_virt_to_phys(aspace->pml4_virt, probe) != 0) {
+                conflict = true;
+                conflict_idx = i;
+                break;
+            }
+        }
+
+        if (!conflict) {
+            *out_addr = cand;
+            spinlock_irqrestore(&mut->lock, irq_flags);
+            return ASPACE_OK;
+        }
+
+        cand += (uint64_t)(conflict_idx + 1) * PAGE_SIZE;
+    }
+}
+
 int aspace_switch(aspace_t *aspace) {
     uint64_t flags = spinlock_irqsave(&aspace_subsys_lock);
     int rc = aspace_switch_unlocked(aspace);
