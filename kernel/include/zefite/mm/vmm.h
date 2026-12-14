@@ -54,6 +54,8 @@
 #define VMM_ERR_NO_BACKING      -8
 #define VMM_ERR_IO              -9
 #define VMM_ERR_POLICY          -10
+#define VMM_ERR_UNSUPPORTED     -11
+#define VMM_ERR_OVERFLOW        -12
 
 typedef uint64_t page_table_entry_t;
 typedef page_table_entry_t page_table_t[VMM_ENTRIES_PER_TABLE];
@@ -80,12 +82,16 @@ static inline void vmm_flush_tlb_all(void) {
 #endif
 }
 
-/* Physical to Virtual Address Translation for Page Table Access */
+/* Physical to Virtual Address Translation for Page Table Access.
+   Before the kernel root is active, only frames inside the bootstrap identity
+   window are dereferenceable (the firmware tables map them). After activation
+   every usable frame is reachable through the direct map. */
+bool vmm_direct_map_active(void);
 static inline void *vmm_phys_to_virt(uint64_t phys_addr) {
 #if defined(ZEFITE_HOST_TEST)
     return (void *)(uintptr_t)phys_addr;
 #else
-    if (phys_addr < VMM_KERNEL_IDENTITY_MAP_SIZE) {
+    if (!vmm_direct_map_active() && phys_addr < VMM_KERNEL_IDENTITY_MAP_SIZE) {
         return (void *)(uintptr_t)phys_addr;
     }
     return (void *)(uintptr_t)(phys_addr + VMM_DIRECT_MAP_BASE);
@@ -106,13 +112,38 @@ static inline uint64_t vmm_virt_to_phys_direct(const void *virt_addr) {
 }
 
 /* Public VMM API Declarations */
-/* Prepare the bootstrap root. A successful return does not switch CR3. */
-int vmm_init(void);
+
+/* Loader-provided live ranges the kernel root must carry across the CR3
+   transition (ADR-0135). A zero base marks an absent optional range. */
+struct vmm_handoff {
+    uintptr_t image_start;
+    uintptr_t image_end;
+    uint64_t framebuffer_base;
+    uint64_t framebuffer_bytes;
+    uint64_t snapshot_base;
+    uint64_t snapshot_bytes;
+};
+
+/* Build, verify and activate the kernel-owned root. On the target this ends
+   with a CR3 write and the published root matches hardware; on host tests the
+   CR3 step is absent and handoff may be NULL to request the legacy bootstrap
+   map. Failure returns before any global publication and releases the frames
+   the construction acquired. */
+int vmm_init(const struct vmm_handoff *handoff);
+
+/* Detected physical-address width (CPUID 0x80000008, fallback 36). */
+uint32_t vmm_get_physical_address_bits(void);
+/* True when the CPU reports the NX feature and EFER.NXE was enabled. */
+bool vmm_nx_enabled(void);
+
 page_table_t *vmm_get_kernel_pml4(void);
 
 int vmm_map_page(page_table_t *pml4, uint64_t virt_addr, uint64_t phys_addr, uint64_t flags);
 int vmm_unmap_page(page_table_t *pml4, uint64_t virt_addr);
 int vmm_unmap_page_opts(page_table_t *pml4, uint64_t virt_addr, bool flush_tlb);
+/* Unmap one page; the released physical frame is reported through out_phys
+   so callers can free it only after the mapping is gone. */
+int vmm_unmap_page_ex(page_table_t *pml4, uint64_t virt_addr, bool flush_tlb, uint64_t *out_phys);
 
 int vmm_map_range(page_table_t *pml4, uint64_t virt_addr, uint64_t phys_addr, size_t size, uint64_t flags);
 int vmm_unmap_range(page_table_t *pml4, uint64_t virt_addr, size_t size);

@@ -128,8 +128,27 @@ static int init_memory(struct zefite_boot_info *info, uintptr_t image_start, uin
         kprintf("[PMM] Verified frame release OK\n");
     }
 
-    /* Initialize Virtual Memory Manager */
-    int vmm_rc = vmm_init();
+    /* Initialize Virtual Memory Manager: build, verify and activate the
+       kernel-owned root per ADR-0135 (live set + direct map + guard page). */
+    struct vmm_handoff handoff = {
+        .image_start = (uint64_t)image_start,
+        .image_end = (uint64_t)image_end,
+        .framebuffer_base = 0,
+        .framebuffer_bytes = 0,
+        .snapshot_base = 0,
+        .snapshot_bytes = 0
+    };
+    if (info->fb.base_address != 0 && info->fb.pitch != 0 && info->fb.height != 0 &&
+        info->fb.pitch <= UINT64_MAX / info->fb.height) {
+        handoff.framebuffer_base = info->fb.base_address;
+        handoff.framebuffer_bytes = (uint64_t)info->fb.pitch * info->fb.height;
+    }
+    if (live_root_snapshot.data != NULL && live_root_snapshot.bytes != 0) {
+        handoff.snapshot_base = (uint64_t)(uintptr_t)live_root_snapshot.data;
+        handoff.snapshot_bytes = live_root_snapshot.bytes;
+    }
+
+    int vmm_rc = vmm_init(&handoff);
     if (vmm_rc != VMM_OK) return vmm_rc;
 
     /* Dynamically size initial kernel heap based on discovered physical memory */
@@ -152,7 +171,9 @@ static int init_memory(struct zefite_boot_info *info, uintptr_t image_start, uin
         serial_puts("[HEAP] Initial frame allocation failed\n");
         return -1;
     }
-    if (kmalloc_init((void *)heap_phys, heap_frames * PAGE_SIZE) != 0) {
+    /* Heap access goes through the direct map alias: the arena may reach
+       beyond the retired low identity window (ADR-0135). */
+    if (kmalloc_init(vmm_phys_to_virt(heap_phys), heap_frames * PAGE_SIZE) != 0) {
         pmm_free_frames(heap_phys, heap_frames);
         serial_puts("[HEAP] Initial arena rejected\n");
         return -1;

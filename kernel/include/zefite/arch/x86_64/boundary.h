@@ -22,6 +22,7 @@
 
 /* EFER Bitflags */
 #define EFER_SCE                (1ULL << 0) /* System Call Extensions */
+#define EFER_NXE                (1ULL << 11) /* No-Execute Enable */
 
 /* RFLAGS Bitflags for FMASK Clearing */
 #define RFLAGS_TF               (1ULL << 8)  /* Trap Flag */
