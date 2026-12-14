@@ -14,6 +14,8 @@
 #include "zefite/mm/vmm.h"
 #include "zefite/mm/aspace.h"
 #include "zefite/mm/heap.h"
+#include "zefite/mm/fault.h"
+#include "zefite/uaccess.h"
 #include "zefite/timer.h"
 #include "zefite/sync.h"
 #include "zefite/thread.h"
@@ -189,6 +191,12 @@ static int init_memory(struct zefite_boot_info *info, uintptr_t image_start, uin
         return aspace_rc;
     }
     serial_puts("[ASPACE] Kernel address-space descriptor initialized\n");
+
+    if (page_fault_register_handler(uaccess_page_fault_handler) != 0) {
+        serial_puts("[FAULT] Failed to register default uaccess page-fault handler\n");
+        return -1;
+    }
+    serial_puts("[FAULT] Registered recoverable uaccess page-fault handler\n");
 
     return 0;
 }

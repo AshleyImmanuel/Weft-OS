@@ -50,5 +50,11 @@ void idt_set_gate(uint8_t num, uint64_t base, uint16_t sel, uint8_t flags);
 void idt_set_gate_ist(uint8_t num, uint64_t base, uint16_t sel, uint8_t flags, uint8_t ist);
 void idt_init(void);
 void exception_handler(struct interrupt_frame *frame);
+void exception_user_abort_exit(int exit_code);
+uint64_t exception_get_contained_user_faults(void);
+
+#if defined(ZEFITE_HOST_TEST)
+void exception_set_mock_cr2(uint64_t cr2);
+#endif
 
 #endif /* ZEFITE_ARCH_X86_64_IDT_H */

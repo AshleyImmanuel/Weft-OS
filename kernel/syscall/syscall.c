@@ -58,28 +58,7 @@ static int64_t sys_gettid_handler(uint64_t a0, uint64_t a1, uint64_t a2,
 }
 
 static int check_user_write_mapping(const aspace_t *aspace, virt_addr_t uptr, size_t size) {
-    if (aspace == NULL || size == 0) {
-        return 0;
-    }
-
-    uint64_t start_page = (uint64_t)uptr & ~((uint64_t)PAGE_SIZE - 1);
-    uint64_t end_addr = (uint64_t)uptr + (uint64_t)size - 1;
-    uint64_t end_page = end_addr & ~((uint64_t)PAGE_SIZE - 1);
-
-    for (uint64_t page = start_page; ; page += PAGE_SIZE) {
-        uint64_t page_flags = 0;
-        if (aspace_get_page_flags(aspace, page, &page_flags) == ASPACE_OK) {
-            if ((page_flags & VMM_FLAG_PRESENT) == 0 ||
-                (page_flags & VMM_FLAG_USER) == 0 ||
-                (page_flags & VMM_FLAG_WRITABLE) == 0) {
-                return -EFAULT;
-            }
-        }
-        if (page == end_page) {
-            break;
-        }
-    }
-    return 0;
+    return uaccess_validate_range_in_aspace(aspace, (const void *)(uintptr_t)uptr, size, UACCESS_WRITE);
 }
 
 static int64_t sys_waitpid_handler(uint64_t a0, uint64_t a1, uint64_t a2,
@@ -532,15 +511,10 @@ static int64_t sys_open_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         return -EPERM;
     }
 
-    size_t path_len = 0;
-    int val = validate_user_string((const char *)upath, SYS_MAX_PATH_LEN, &path_len);
-    if (val != 0) {
-        return (int64_t)val;
-    }
-
     char kpath[SYS_MAX_PATH_LEN];
-    if (copy_from_user(kpath, (const void *)upath, path_len + 1) != 0) {
-        return -EFAULT;
+    int path_rc = copy_string_from_user(kpath, (const char *)upath, sizeof(kpath));
+    if (path_rc < 0) {
+        return (int64_t)path_rc;
     }
 
     vfs_file_t *file = NULL;
@@ -592,13 +566,9 @@ static int64_t sys_mount_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     uint32_t flags = (uint32_t)a3;
 
     char kmount_point[SYS_MAX_PATH_LEN];
-    size_t mp_len = 0;
-    int val = validate_user_string((const char *)umount_point, SYS_MAX_PATH_LEN, &mp_len);
-    if (val != 0) {
-        return (int64_t)val;
-    }
-    if (copy_from_user(kmount_point, (const void *)umount_point, mp_len + 1) != 0) {
-        return -EFAULT;
+    int mp_rc = copy_string_from_user(kmount_point, (const char *)umount_point, sizeof(kmount_point));
+    if (mp_rc < 0) {
+        return (int64_t)mp_rc;
     }
 
     if (flags & VFS_MNT_REMOUNT) {
@@ -615,23 +585,15 @@ static int64_t sys_mount_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     }
 
     char kdev[64];
-    size_t dev_len = 0;
-    val = validate_user_string((const char *)udev, sizeof(kdev), &dev_len);
-    if (val != 0) {
-        return (int64_t)val;
-    }
-    if (copy_from_user(kdev, (const void *)udev, dev_len + 1) != 0) {
-        return -EFAULT;
+    int dev_rc = copy_string_from_user(kdev, (const char *)udev, sizeof(kdev));
+    if (dev_rc < 0) {
+        return (int64_t)dev_rc;
     }
 
     char kfs_type[32];
-    size_t fs_len = 0;
-    val = validate_user_string((const char *)ufs_type, sizeof(kfs_type), &fs_len);
-    if (val != 0) {
-        return (int64_t)val;
-    }
-    if (copy_from_user(kfs_type, (const void *)ufs_type, fs_len + 1) != 0) {
-        return -EFAULT;
+    int fs_rc = copy_string_from_user(kfs_type, (const char *)ufs_type, sizeof(kfs_type));
+    if (fs_rc < 0) {
+        return (int64_t)fs_rc;
     }
 
     return (int64_t)vfs_mount(kdev, kmount_point, kfs_type, flags);
@@ -643,13 +605,9 @@ static int64_t sys_umount_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     virt_addr_t umount_point = (virt_addr_t)a0;
 
     char kmount_point[SYS_MAX_PATH_LEN];
-    size_t mp_len = 0;
-    int val = validate_user_string((const char *)umount_point, SYS_MAX_PATH_LEN, &mp_len);
-    if (val != 0) {
-        return (int64_t)val;
-    }
-    if (copy_from_user(kmount_point, (const void *)umount_point, mp_len + 1) != 0) {
-        return -EFAULT;
+    int mp_rc = copy_string_from_user(kmount_point, (const char *)umount_point, sizeof(kmount_point));
+    if (mp_rc < 0) {
+        return (int64_t)mp_rc;
     }
 
     process_t *proc = process_get_current();

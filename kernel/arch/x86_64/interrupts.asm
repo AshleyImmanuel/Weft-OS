@@ -168,6 +168,19 @@ isr_common_stub:
 irq_common_stub:
     COMMON_STUB irq_dispatch
 
+extern exception_user_abort_exit
+global exception_user_abort_stub
+exception_user_abort_stub:
+    ; Entered via iretq from Ring 3 fault containment (CPL=0, IF=1).
+    ; RDI/RCX already carry the negative exit code installed in frame.
+    and rsp, -16
+    sub rsp, 32
+    cld
+    call exception_user_abort_exit
+.abort_spin:
+    hlt
+    jmp .abort_spin
+
 load_idt:
     lidt [rcx]
     ret

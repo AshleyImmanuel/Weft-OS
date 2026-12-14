@@ -60,6 +60,7 @@ typedef struct thread {
     struct process *process;      /* Owning process */
     struct thread *next;          /* Scheduler list linkage */
     struct thread *proc_next;     /* Process-local thread list linkage */
+    uint64_t uaccess_fault_rip;   /* Active fault-recovery RIP for copy_from/to_user */
 } thread_t;
 
 int thread_init_subsystem(void);

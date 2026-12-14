@@ -51,6 +51,7 @@ set(ZEFITE_ARCH_ASM_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/interrupts.asm
     ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/switch.asm
     ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/syscall_entry.asm
+    ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/uaccess_asm.asm
 )
 
 set(ZEFITE_ARCH_C_SOURCES

@@ -40,3 +40,12 @@ add_executable(unit_tests_security_adversarial
 target_include_directories(unit_tests_security_adversarial PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_security_adversarial PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_security_adversarial COMMAND unit_tests_security_adversarial)
+
+add_executable(unit_tests_uaccess_fault
+    test_uaccess_fault.c
+    ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/exceptions.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+)
+target_include_directories(unit_tests_uaccess_fault PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_uaccess_fault PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_uaccess_fault COMMAND unit_tests_uaccess_fault)
