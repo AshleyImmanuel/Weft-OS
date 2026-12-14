@@ -434,6 +434,19 @@ int vmm_set_permissions(page_table_t *pml4, uint64_t virt_addr, uint64_t flags) 
     return VMM_OK;
 }
 
+static int vmm_align_span(uint64_t base, uint64_t bytes, uint64_t *out_va, uint64_t *out_end) {
+    if (bytes > UINT64_MAX - base) {
+        return VMM_ERR_OVERFLOW;
+    }
+    uint64_t raw_end = base + bytes;
+    if (raw_end > UINT64_MAX - (PAGE_SIZE - 1)) {
+        return VMM_ERR_OVERFLOW;
+    }
+    *out_va = base & ~(uint64_t)(PAGE_SIZE - 1);
+    *out_end = (raw_end + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    return VMM_OK;
+}
+
 /* ---- Target-only feature detection and kernel-image layout (PE32+ COFF) ---- */
 #if !defined(ZEFITE_HOST_TEST)
 
@@ -540,7 +553,7 @@ static int vmm_parse_pe_sections(uintptr_t image_start, uintptr_t image_end,
             return VMM_ERR_OVERFLOW;
         }
         spans[*out_count].va = va;
-        spans[*out_count].bytes = (vsize + PAGE_SIZE - 1) & ~(uint32_t)(PAGE_SIZE - 1);
+        spans[*out_count].bytes = ((uint64_t)vsize + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
         spans[*out_count].flags = flags;
         (*out_count)++;
     }
@@ -563,13 +576,23 @@ static int vmm_map_live_span(page_table_t *root, const struct vmm_live_span *spa
     if (span->bytes == 0) {
         return VMM_OK;
     }
-    /* The guard page stays unmapped: a span touching page zero starts above it. */
-    uint64_t va = span->va < PAGE_SIZE ? PAGE_SIZE : span->va;
-    uint64_t bytes = span->bytes - (va - span->va);
-    if (bytes == 0) {
+    /* Loader-provided bases (pool memory, framebuffer) need not be page
+       aligned: round the span out to whole pages. */
+    uint64_t va = 0;
+    uint64_t end = 0;
+    int rc = vmm_align_span(span->va, span->bytes, &va, &end);
+    if (rc != VMM_OK) {
+        return rc;
+    }
+    /* The guard page stays unmapped: an aligned span reaching page zero still
+       starts above it. */
+    if (va < PAGE_SIZE) {
+        va = PAGE_SIZE;
+    }
+    if (end <= va) {
         return VMM_OK;
     }
-    return vmm_map_range(root, va, va, bytes, span->flags);
+    return vmm_map_range(root, va, va, end - va, span->flags);
 }
 
 /* Walk the physical root and verify one live span at both ends. Table frames
@@ -738,7 +761,7 @@ int vmm_init(const struct vmm_handoff *handoff) {
     if (handoff->snapshot_base != 0 && handoff->snapshot_bytes != 0) {
         struct vmm_live_span span = {
             handoff->snapshot_base,
-            (handoff->snapshot_bytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1),
+            handoff->snapshot_bytes,
             VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | vmm_nx_flag()
         };
         rc = vmm_map_live_span(root, &span);
@@ -750,7 +773,7 @@ int vmm_init(const struct vmm_handoff *handoff) {
     if (bitmap_base != 0 && bitmap_bytes != 0) {
         struct vmm_live_span span = {
             bitmap_base,
-            (bitmap_bytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1),
+            bitmap_bytes,
             VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | vmm_nx_flag()
         };
         rc = vmm_map_live_span(root, &span);
@@ -760,10 +783,22 @@ int vmm_init(const struct vmm_handoff *handoff) {
     if (handoff->framebuffer_base != 0 && handoff->framebuffer_bytes != 0) {
         struct vmm_live_span span = {
             handoff->framebuffer_base,
-            (handoff->framebuffer_bytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1),
+            handoff->framebuffer_bytes,
             VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | vmm_nx_flag() | VMM_FLAG_CACHE_DISABLE
         };
         rc = vmm_map_live_span(root, &span);
+        if (rc != VMM_OK) goto fail;
+    }
+
+    /* The panic path writes the legacy VGA text buffer through its identity
+       address; it must stay reachable from the kernel root or every panic
+       becomes a triple fault before its message reaches serial. */
+    {
+        struct vmm_live_span vga_span = {
+            0xB8000, PAGE_SIZE,
+            VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_CACHE_DISABLE | vmm_nx_flag()
+        };
+        rc = vmm_map_live_span(root, &vga_span);
         if (rc != VMM_OK) goto fail;
     }
 
@@ -790,6 +825,7 @@ int vmm_init(const struct vmm_handoff *handoff) {
     }
 
     /* Verify the live set at both ends of every span, plus the guard page. */
+    serial_puts("[VMM] Live set mapped; verifying\n");
     for (uint32_t i = 0; i < image_span_count; i++) {
         uint64_t want = image_spans[i].flags & (VMM_FLAG_WRITABLE | vmm_nx_flag());
         uint64_t forbid = (image_spans[i].flags & VMM_FLAG_WRITABLE) ? 0 : VMM_FLAG_WRITABLE;
@@ -797,15 +833,20 @@ int vmm_init(const struct vmm_handoff *handoff) {
         if (rc != VMM_OK) goto fail;
     }
     if (handoff->snapshot_base != 0 && handoff->snapshot_bytes != 0) {
-        uint64_t snap_rounded = (handoff->snapshot_bytes + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
-        rc = vmm_verify_span_phys(root_phys, handoff->snapshot_base, snap_rounded,
+        uint64_t snap_va = 0;
+        uint64_t snap_end = 0;
+        rc = vmm_align_span(handoff->snapshot_base, handoff->snapshot_bytes, &snap_va, &snap_end);
+        if (rc != VMM_OK) goto fail;
+        rc = vmm_verify_span_phys(root_phys, snap_va, snap_end - snap_va,
                                   VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE, 0);
         if (rc != VMM_OK) goto fail;
     }
     {
-        page_table_entry_t *pml4_table = (page_table_entry_t *)vmm_phys_to_virt(root_phys);
-        page_table_entry_t guard = pml4_table[0];
-        if (guard & VMM_FLAG_PRESENT) {
+        /* The guard contract is the null page only: the kernel image may
+           legitimately live inside PML4 entry 0 when the loader places it
+           in the lower canonical half. */
+        page_table_entry_t *guard_pte = vmm_walk_leaf_unlocked(root, 0, NULL);
+        if (guard_pte != NULL) {
             rc = VMM_ERR_UNSUPPORTED;
             goto fail;
         }
@@ -814,6 +855,7 @@ int vmm_init(const struct vmm_handoff *handoff) {
     /* Activation: interrupts masked, NX enabled, CR3 installed and read back.
        Everything the continuation touches (image text, stack, serial ports)
        is mapped by the spans verified above. */
+    serial_puts("[VMM] Activation verified; switching CR3\n");
     cli();
     write_cr3(root_phys);
     if ((read_cr3() & VMM_FRAME_MASK) != root_phys) {
@@ -826,9 +868,13 @@ int vmm_init(const struct vmm_handoff *handoff) {
     kernel_pml4_phys = root_phys;
     kernel_pml4 = (page_table_t *)vmm_phys_to_virt(root_phys);
     active_pml4_phys = root_phys;
+    /* Re-derive the local root: the construction pointer is an identity
+       address that is no longer valid under the activated root. */
+    root = kernel_pml4;
 
     /* Phase 2: extend the direct map over the remaining usable RAM now that
        newly mapped frames are themselves reachable. */
+    serial_puts("[VMM] Extending direct map\n");
     uint64_t covered = 0, usable_total = 0;
     if (regions) {
         for (uint32_t i = 0; i < region_count; i++) {
@@ -863,9 +909,60 @@ int vmm_init(const struct vmm_handoff *handoff) {
 
 fail:
     vmm_free_construction_tree(root_phys);
-    serial_puts("[VMM] Error: kernel root construction failed\n");
+    serial_puts("[VMM] Error: kernel root construction failed, stage rc=");
+    serial_put_hex((uint64_t)(-rc));
+    serial_puts("\n");
     return rc;
 #endif
+}
+
+int vmm_map_mmio(uint64_t phys_base, size_t size, void **out_virt) {
+    if (!out_virt || phys_base == 0 || size == 0) {
+        return VMM_ERR_NULL;
+    }
+    if (!kernel_pml4) {
+        return VMM_ERR_NOT_MAPPED;
+    }
+    uint64_t aligned_phys = 0;
+    uint64_t aligned_end = 0;
+    int rc = vmm_align_span(phys_base, (uint64_t)size, &aligned_phys, &aligned_end);
+    if (rc != VMM_OK) {
+        return rc;
+    }
+    if (aligned_phys > UINT64_MAX - VMM_DIRECT_MAP_BASE ||
+        aligned_end - aligned_phys > UINT64_MAX - (VMM_DIRECT_MAP_BASE + aligned_phys)) {
+        return VMM_ERR_OVERFLOW;
+    }
+    uint64_t virt_base = VMM_DIRECT_MAP_BASE + aligned_phys;
+    uint64_t flags = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_CACHE_DISABLE |
+                     (vmm_nx_on ? VMM_FLAG_NO_EXEC : 0);
+    bool all_unmapped = true;
+    for (uint64_t off = 0; off < aligned_end - aligned_phys; off += PAGE_SIZE) {
+        uint64_t existing = vmm_virt_to_phys(kernel_pml4, virt_base + off);
+        if (existing != 0) {
+            if (existing != aligned_phys + off) {
+                return VMM_ERR_ALREADY_MAPPED;
+            }
+            all_unmapped = false;
+        }
+    }
+    if (all_unmapped) {
+        rc = vmm_map_range(kernel_pml4, virt_base, aligned_phys, aligned_end - aligned_phys, flags);
+        if (rc != VMM_OK) {
+            return rc;
+        }
+    } else {
+        for (uint64_t off = 0; off < aligned_end - aligned_phys; off += PAGE_SIZE) {
+            if (vmm_virt_to_phys(kernel_pml4, virt_base + off) == 0) {
+                rc = vmm_map_page(kernel_pml4, virt_base + off, aligned_phys + off, flags);
+                if (rc != VMM_OK) {
+                    return rc;
+                }
+            }
+        }
+    }
+    *out_virt = (void *)(uintptr_t)(VMM_DIRECT_MAP_BASE + phys_base);
+    return VMM_OK;
 }
 
 int vmm_switch_pml4(uint64_t pml4_phys) {

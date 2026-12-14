@@ -137,7 +137,7 @@ static int nvme_identify(uint32_t nsid, uint8_t cns) {
     kmemset(g_nvme.dma_buf, 0, NVME_PAGE_SIZE);
     cmd.cdw0  = NVME_ADMIN_IDENTIFY;
     cmd.nsid  = nsid;
-    cmd.prp1  = (uint64_t)(uintptr_t)g_nvme.dma_buf;
+    cmd.prp1  = driver_dma_phys(g_nvme.dma_buf);
     cmd.cdw10 = (uint32_t)cns;
     return nvme_submit_and_poll(&g_nvme.admin_q, &cmd);
 }
@@ -148,7 +148,7 @@ static int nvme_create_io_queues(uint16_t depth) {
     /* Create I/O Completion Queue 1 (physically contiguous, polling) */
     kmemset(&cmd, 0, sizeof(cmd));
     cmd.cdw0  = NVME_ADMIN_CREATE_CQ;
-    cmd.prp1  = (uint64_t)(uintptr_t)g_nvme.io_q.cq;
+    cmd.prp1  = driver_dma_phys(g_nvme.io_q.cq);
     cmd.cdw10 = (((uint32_t)(depth - 1U)) << 16) | 1U;
     cmd.cdw11 = 1U; /* PC = 1, IEN = 0 */
     int rc = nvme_submit_and_poll(&g_nvme.admin_q, &cmd);
@@ -159,7 +159,7 @@ static int nvme_create_io_queues(uint16_t depth) {
     /* Create I/O Submission Queue 1 bound to CQ 1 */
     kmemset(&cmd, 0, sizeof(cmd));
     cmd.cdw0  = NVME_ADMIN_CREATE_SQ;
-    cmd.prp1  = (uint64_t)(uintptr_t)g_nvme.io_q.sq;
+    cmd.prp1  = driver_dma_phys(g_nvme.io_q.sq);
     cmd.cdw10 = (((uint32_t)(depth - 1U)) << 16) | 1U;
     cmd.cdw11 = (1U << 16) | 1U; /* CQID = 1, PC = 1 */
     return nvme_submit_and_poll(&g_nvme.admin_q, &cmd);
@@ -185,7 +185,7 @@ static int nvme_issue_rw(nvme_ns_t *ns, uint8_t opc, uint64_t lba, uint16_t nlb)
     kmemset(&cmd, 0, sizeof(cmd));
     cmd.cdw0  = opc;
     cmd.nsid  = ns->nsid;
-    cmd.prp1  = (uint64_t)(uintptr_t)g_nvme.dma_buf;
+    cmd.prp1  = driver_dma_phys(g_nvme.dma_buf);
     cmd.cdw10 = (uint32_t)(lba & 0xFFFFFFFFULL);
     cmd.cdw11 = (uint32_t)(lba >> 32);
     cmd.cdw12 = (uint32_t)(nlb - 1U);
@@ -445,8 +445,8 @@ int nvme_init_with_ops(uint64_t bar0_phys, const nvme_mmio_ops_t *ops) {
     /* Program Admin Queue Attributes and base addresses */
     uint32_t aqa = (((uint32_t)(qdepth - 1U)) << 16) | (uint32_t)(qdepth - 1U);
     nvme_mmio_write32(NVME_REG_AQA, aqa);
-    nvme_mmio_write64(NVME_REG_ASQ, (uint64_t)(uintptr_t)g_nvme.admin_q.sq);
-    nvme_mmio_write64(NVME_REG_ACQ, (uint64_t)(uintptr_t)g_nvme.admin_q.cq);
+    nvme_mmio_write64(NVME_REG_ASQ, driver_dma_phys(g_nvme.admin_q.sq));
+    nvme_mmio_write64(NVME_REG_ACQ, driver_dma_phys(g_nvme.admin_q.cq));
 
     /* Enable controller with NVM command set, 4 KiB pages, 64B SQE, 16B CQE */
     uint32_t new_cc = NVME_CC_EN | NVME_CC_CSS_NVM | NVME_CC_MPS_4K |
@@ -496,10 +496,14 @@ int nvme_init(void) {
     (void)pci_enable_mmio(pdev);
     (void)pci_enable_bus_master(pdev);
 
+    void *bar0_virt = NULL;
+    if (vmm_map_mmio(pdev->bars[0].base, (size_t)pdev->bars[0].size, &bar0_virt) != VMM_OK) {
+        return -ENOMEM;
+    }
     nvme_mmio_ops_t hw_ops = {
         .read32  = driver_mmio_read32,
         .write32 = driver_mmio_write32,
-        .ctx     = (void *)(uintptr_t)pdev->bars[0].base
+        .ctx     = bar0_virt
     };
     return nvme_init_with_ops(pdev->bars[0].base, &hw_ops);
 #endif

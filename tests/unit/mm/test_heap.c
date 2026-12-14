@@ -202,6 +202,65 @@ static void test_heap_stress(void) {
     printf("[PASS] test_heap_stress\n");
 }
 
+static void test_heap_disjoint_arenas_and_membership(void) {
+    /* Three separate buffers in ascending address order inside one array,
+       separated by unowned gaps so coalescing across gaps would corrupt. */
+    static uint8_t arena_backing[3 * 4096] __attribute__((aligned(16)));
+    uint8_t *low_buf = arena_backing;
+    uint8_t *mid_buf = arena_backing + 4096;
+    uint8_t *high_buf = arena_backing + 8192;
+
+    /* Initialize with middle arena, then expand with both higher and lower arenas. */
+    assert(kmalloc_init(mid_buf, 2048) == 0);
+    assert(kmalloc_expand(high_buf, 2048) == 0);
+    assert(kmalloc_expand(low_buf, 2048) == 0);
+
+    /* Overlapping arena must be rejected without modifying the block list. */
+    size_t blocks_before = kmalloc_get_block_count();
+    assert(kmalloc_expand(mid_buf + 64, 1024) != 0);
+    assert(kmalloc_get_block_count() == blocks_before);
+
+    /* Fill middle and high arenas, forcing allocation into lower expanded arena. */
+    void *p_mid = kmalloc(1800);
+    void *p_high = kmalloc(1800);
+    void *p_low = kmalloc(1800);
+    assert(p_mid && p_high && p_low);
+
+    /* Interior pointer and freed pointer checks (HP01). */
+    kfree((uint8_t *)p_low + 8);
+    assert(krealloc((uint8_t *)p_low + 8, 64) == NULL);
+
+    kfree(p_low);
+    assert(krealloc(p_low, 64) == NULL);
+    kfree(p_mid);
+    kfree(p_high);
+
+    /* Disjoint arenas must never coalesce across the unowned gaps. */
+    assert(kmalloc_get_block_count() == 3);
+    printf("[PASS] test_heap_disjoint_arenas_and_membership\n");
+}
+
+static void test_heap_overflow_bounds(void) {
+    assert(kmalloc_init(test_heap_arena, sizeof(test_heap_arena)) == 0);
+    size_t free_before = kmalloc_get_free_bytes();
+
+    assert(kmalloc(SIZE_MAX) == NULL);
+    assert(kmalloc(SIZE_MAX - 8) == NULL);
+    assert(kmalloc_get_free_bytes() == free_before);
+
+    void *live = kmalloc(64);
+    assert(live != NULL);
+    memset(live, 0x5A, 64);
+    assert(krealloc(live, SIZE_MAX) == NULL);
+    assert(krealloc(live, SIZE_MAX - 8) == NULL);
+    for (int i = 0; i < 64; i++) {
+        assert(((uint8_t *)live)[i] == 0x5A);
+    }
+    kfree(live);
+
+    printf("[PASS] test_heap_overflow_bounds\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Kernel Heap Allocator\n");
     test_heap_basic_alloc_free();
@@ -210,6 +269,8 @@ int main(void) {
     test_heap_exhaustion();
     test_heap_invalid_free();
     test_heap_stress();
+    test_heap_disjoint_arenas_and_membership();
+    test_heap_overflow_bounds();
     printf("All kernel heap unit tests passed successfully!\n");
     return 0;
 }

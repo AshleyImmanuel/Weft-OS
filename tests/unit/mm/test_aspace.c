@@ -291,6 +291,39 @@ static void test_aspace_context_switching(void) {
     printf("[PASS] test_aspace_context_switching\n");
 }
 
+static void test_aspace_unmap_holes_and_perm_preflight(void) {
+    init_test_environment();
+
+    aspace_t *aspace = aspace_create();
+    assert(aspace != NULL);
+
+    uint64_t base = 0x800000ULL;
+    assert(aspace_alloc(aspace, base, 3 * PAGE_SIZE, 0) == ASPACE_OK);
+    assert(aspace->mapped_pages == 3);
+
+    /* Punch a hole in the middle, then unmap the full 3-page span (VM05). */
+    assert(aspace_unmap(aspace, base + PAGE_SIZE, PAGE_SIZE, true) == ASPACE_OK);
+    assert(aspace->mapped_pages == 2);
+    assert(aspace_unmap(aspace, base, 3 * PAGE_SIZE, true) == ASPACE_OK);
+    assert(aspace->mapped_pages == 0);
+    for (size_t i = 0; i < 3; i++) {
+        assert(aspace_virt_to_phys(aspace, base + i * PAGE_SIZE) == 0);
+    }
+
+    /* Allocate 2 pages read-only, leave page 2 unmapped, and fail permission update (VM06). */
+    assert(aspace_alloc(aspace, base, 2 * PAGE_SIZE, 0) == ASPACE_OK);
+    assert(aspace_set_permissions(aspace, base, 3 * PAGE_SIZE,
+                                  VMM_FLAG_WRITABLE | VMM_FLAG_NO_EXEC) == ASPACE_ERR_NOT_FOUND);
+    for (size_t i = 0; i < 2; i++) {
+        uint64_t flags = 0;
+        assert(vmm_get_page_flags(aspace->pml4_virt, base + i * PAGE_SIZE, &flags) == VMM_OK);
+        assert((flags & (VMM_FLAG_WRITABLE | VMM_FLAG_NO_EXEC)) == 0);
+    }
+
+    aspace_unref(aspace);
+    printf("[PASS] test_aspace_unmap_holes_and_perm_preflight\n");
+}
+
 int main(void) {
     assert(aspace_init_subsystem() == ASPACE_ERR_INVALID);
     assert(aspace_get_current() == NULL);
@@ -302,6 +335,7 @@ int main(void) {
     test_aspace_permissions();
     test_aspace_refcounting_and_destruction();
     test_aspace_context_switching();
+    test_aspace_unmap_holes_and_perm_preflight();
     printf("All user address-space unit tests passed successfully!\n");
     return 0;
 }

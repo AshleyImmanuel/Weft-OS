@@ -266,7 +266,15 @@ uint64_t pmm_alloc_frames(size_t count) {
 
     for (uint64_t pass = 0; pass < 2; pass++) {
         uint64_t begin = (pass == 0) ? scan_from : 1;
-        uint64_t stop = (pass == 0) ? total_frames_count : scan_from;
+        uint64_t stop = total_frames_count;
+        if (pass == 1) {
+            /* Extend past scan_from by count - 1 so a run straddling the
+               cursor is not split across passes. */
+            uint64_t extra = (uint64_t)count - 1;
+            if (scan_from <= total_frames_count - extra) {
+                stop = scan_from + extra;
+            }
+        }
         consecutive = 0;
         start_frame = 0;
 

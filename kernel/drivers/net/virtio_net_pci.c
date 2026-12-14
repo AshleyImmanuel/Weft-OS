@@ -33,7 +33,7 @@ static int vnp_setup_queue(const virtio_net_pci_io_ops_t *ops, uint16_t q_index,
         return -ENOMEM;
     }
 
-    uint64_t vring_pfn = ((uint64_t)(uintptr_t)vring_mem) >> 12;
+    uint64_t vring_pfn = driver_dma_phys(vring_mem) >> 12;
     if (vring_pfn > 0xFFFFFFFFULL) {
         driver_dma_free_pages(vring_mem, vring_pages);
         return -ENOTSUP;
@@ -67,7 +67,7 @@ static int vnp_setup_queue(const virtio_net_pci_io_ops_t *ops, uint16_t q_index,
         uint32_t rx_buf_len = (uint32_t)(sizeof(virtio_net_pci_hdr_t) + NET_PKT_BUFFER_SIZE);
         for (uint16_t i = 0; i < buf_count; i++) {
             uint8_t *slot_ptr = buf_mem + ((size_t)i * VIRTIO_NET_PCI_SLOT_BYTES);
-            q->desc[i].addr  = (uint64_t)(uintptr_t)slot_ptr;
+            q->desc[i].addr  = driver_dma_phys(slot_ptr);
             q->desc[i].len   = rx_buf_len;
             q->desc[i].flags = VIRTIO_NET_PCI_DESC_F_WRITE;
             q->desc[i].next  = 0U;
@@ -141,7 +141,7 @@ static int vnp_transmit(struct net_device *dev, const void *frame, size_t length
     kmemset(buf, 0, sizeof(virtio_net_pci_hdr_t));
     kmemcpy(buf + sizeof(virtio_net_pci_hdr_t), frame, length);
 
-    nic->txq.desc[slot].addr  = (uint64_t)(uintptr_t)buf;
+    nic->txq.desc[slot].addr  = driver_dma_phys(buf);
     nic->txq.desc[slot].len   = (uint32_t)(sizeof(virtio_net_pci_hdr_t) + length);
     nic->txq.desc[slot].flags = 0U;
     nic->txq.desc[slot].next  = 0U;

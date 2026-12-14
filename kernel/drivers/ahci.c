@@ -105,13 +105,13 @@ static int ahci_issue_cmd(ahci_drive_t *drv, uint8_t ata_cmd, uint64_t lba,
     }
     hdr->prdtl = (byte_count > 0U) ? 1U : 0U;
 
-    uint64_t ctbl_phys = (uint64_t)(uintptr_t)drv->cmd_table;
+    uint64_t ctbl_phys = driver_dma_phys(drv->cmd_table);
     hdr->ctba  = (uint32_t)(ctbl_phys & 0xFFFFFFFFULL);
     hdr->ctbau = (uint32_t)(ctbl_phys >> 32);
 
     kmemset(drv->cmd_table, 0, sizeof(*drv->cmd_table));
     if (byte_count > 0U) {
-        uint64_t buf_phys = (uint64_t)(uintptr_t)drv->dma_buf;
+        uint64_t buf_phys = driver_dma_phys(drv->dma_buf);
         drv->cmd_table->prdt[0].dba  = (uint32_t)(buf_phys & 0xFFFFFFFFULL);
         drv->cmd_table->prdt[0].dbau = (uint32_t)(buf_phys >> 32);
         drv->cmd_table->prdt[0].dbc  = (uint32_t)((byte_count - 1U) & 0x003FFFFFU);
@@ -310,7 +310,7 @@ static bool ahci_dma_reachable(const void *page) {
     if ((g_ahci.cap & AHCI_CAP_S64A) != 0U) {
         return true;
     }
-    return ((uint64_t)(uintptr_t)page + 4096ULL) <= 0x100000000ULL;
+    return (driver_dma_phys(page) + 4096ULL) <= 0x100000000ULL;
 }
 
 /*
@@ -366,8 +366,8 @@ static int ahci_probe_port(uint8_t port) {
     drv->cmd_table = (ahci_cmd_table_t *)(ctrl_page + 1280U);
     drv->dma_buf   = dma_page;
 
-    uint64_t clb_phys = (uint64_t)(uintptr_t)drv->cmd_list;
-    uint64_t fb_phys  = (uint64_t)(uintptr_t)drv->rx_fis;
+    uint64_t clb_phys = driver_dma_phys(drv->cmd_list);
+    uint64_t fb_phys  = driver_dma_phys(drv->rx_fis);
     ahci_mmio_write32(pbase + AHCI_PORT_CLB,  (uint32_t)(clb_phys & 0xFFFFFFFFULL));
     ahci_mmio_write32(pbase + AHCI_PORT_CLBU, (uint32_t)(clb_phys >> 32));
     ahci_mmio_write32(pbase + AHCI_PORT_FB,   (uint32_t)(fb_phys & 0xFFFFFFFFULL));
@@ -462,10 +462,14 @@ int ahci_init(void) {
     (void)pci_enable_mmio(pdev);
     (void)pci_enable_bus_master(pdev);
 
+    void *abar_virt = NULL;
+    if (vmm_map_mmio(pdev->bars[5].base, (size_t)pdev->bars[5].size, &abar_virt) != VMM_OK) {
+        return -ENOMEM;
+    }
     ahci_mmio_ops_t hw_ops = {
         .read32  = driver_mmio_read32,
         .write32 = driver_mmio_write32,
-        .ctx     = (void *)(uintptr_t)pdev->bars[5].base
+        .ctx     = abar_virt
     };
     return ahci_init_with_ops(pdev->bars[5].base, &hw_ops);
 #endif

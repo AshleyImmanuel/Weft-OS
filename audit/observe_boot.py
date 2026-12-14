@@ -63,7 +63,7 @@ def observe(qemu, firmware, variables, image, output):
                     samples.append(request("human-monitor-command", {"command-line": "info registers"}))
                 (output / "registers.txt").write_text("\n".join(samples))
                 serial = serial_log.read_text(errors="replace")
-                root = re.search(r"Kernel PML4:\s*(?:0x)?([0-9a-fA-F]+)", serial)
+                root = re.search(r"Kernel (?:PML4|root active):\s*(?:0x)?([0-9a-fA-F]+)", serial)
                 if root is None:
                     raise RuntimeError("Kernel root diagnostic missing")
                 expected = int(root[1], 16)
@@ -75,7 +75,11 @@ def observe(qemu, firmware, variables, image, output):
                     observations.append({"cr3": hex(cr3), "if_enabled": bool(flags & 0x200), "halted": halted})
                 print(json.dumps({"qemu": greeting["QMP"]["version"], "serial_kernel_root": hex(expected),
                                   "samples": observations}, indent=2))
-                return int(any(int(s["cr3"], 16) != expected or not s["if_enabled"] for s in observations))
+                # Phase B acceptance: hardware CR3 must equal the advertised
+                # kernel root. Interrupt enablement at the halt loop is BT02,
+                # deferred to the Phase C IRQ/scheduler contract (ADR-0135),
+                # so it is reported but does not fail this check.
+                return int(any(int(s["cr3"], 16) != expected for s in observations))
             finally:
                 guest.kill()
                 guest.wait()

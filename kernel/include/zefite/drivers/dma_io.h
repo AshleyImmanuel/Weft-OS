@@ -5,6 +5,7 @@
 #include "zefite/errno.h"
 #include "zefite/kstring.h"
 #include "zefite/mm/pmm.h"
+#include "zefite/mm/vmm.h"
 #include "zefite/mm/heap.h"
 
 #if !defined(ZEFITE_HOST_TEST)
@@ -29,6 +30,10 @@ static inline uint64_t driver_read_le64(const uint8_t *p) {
            ((uint64_t)driver_read_le32(p + 4) << 32);
 }
 
+static inline uint64_t driver_dma_phys(const volatile void *virt) {
+    return vmm_virt_to_phys_direct(virt);
+}
+
 static inline void *driver_dma_alloc_pages(size_t page_count) {
     if (page_count == 0U) {
         return NULL;
@@ -50,8 +55,9 @@ static inline void *driver_dma_alloc_pages(size_t page_count) {
     if (phys == PMM_FRAME_INVALID) {
         return NULL;
     }
-    kmemset((void *)(uintptr_t)phys, 0, page_count * DRIVER_DMA_PAGE_SIZE);
-    return (void *)(uintptr_t)phys;
+    void *virt = vmm_phys_to_virt(phys);
+    kmemset(virt, 0, page_count * DRIVER_DMA_PAGE_SIZE);
+    return virt;
 #endif
 }
 
@@ -63,7 +69,7 @@ static inline void driver_dma_free_pages(void *page, size_t page_count) {
     (void)page_count;
     kfree(((void **)page)[-1]);
 #else
-    pmm_free_frames((uint64_t)(uintptr_t)page, page_count);
+    pmm_free_frames(driver_dma_phys(page), page_count);
 #endif
 }
 

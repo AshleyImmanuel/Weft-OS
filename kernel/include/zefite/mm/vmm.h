@@ -99,7 +99,7 @@ static inline void *vmm_phys_to_virt(uint64_t phys_addr) {
 }
 
 /* Virtual to Physical Translation for Direct-Mapped Kernel Space */
-static inline uint64_t vmm_virt_to_phys_direct(const void *virt_addr) {
+static inline uint64_t vmm_virt_to_phys_direct(const volatile void *virt_addr) {
 #if defined(ZEFITE_HOST_TEST)
     return (uint64_t)(uintptr_t)virt_addr;
 #else
@@ -147,6 +147,8 @@ int vmm_unmap_page_ex(page_table_t *pml4, uint64_t virt_addr, bool flush_tlb, ui
 
 int vmm_map_range(page_table_t *pml4, uint64_t virt_addr, uint64_t phys_addr, size_t size, uint64_t flags);
 int vmm_unmap_range(page_table_t *pml4, uint64_t virt_addr, size_t size);
+/* Map a physical MMIO BAR span uncached into the kernel direct-map window. */
+int vmm_map_mmio(uint64_t phys_base, size_t size, void **out_virt);
 
 uint64_t vmm_virt_to_phys(const page_table_t *pml4, uint64_t virt_addr);
 int vmm_set_permissions(page_table_t *pml4, uint64_t virt_addr, uint64_t flags);

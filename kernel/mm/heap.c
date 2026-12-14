@@ -138,22 +138,26 @@ static void heap_coalesce_block_unlocked(heap_block_t *block) {
        registered storage; discontiguous arenas must never merge (HP01). */
     if (block->next && block->next->is_free &&
         (uintptr_t)block + BLOCK_HEADER_SIZE + block->size == (uintptr_t)block->next) {
-        block->size += BLOCK_HEADER_SIZE + block->next->size;
-        block->next = block->next->next;
+        heap_block_t *absorbed = block->next;
+        block->size += BLOCK_HEADER_SIZE + absorbed->size;
+        block->next = absorbed->next;
         if (block->next) {
             block->next->prev = block;
         }
+        absorbed->magic = 0;
         used_heap_bytes -= BLOCK_HEADER_SIZE;
         free_heap_bytes += BLOCK_HEADER_SIZE;
     }
 
     if (block->prev && block->prev->is_free &&
         (uintptr_t)block->prev + BLOCK_HEADER_SIZE + block->prev->size == (uintptr_t)block) {
-        block->prev->size += BLOCK_HEADER_SIZE + block->size;
-        block->prev->next = block->next;
+        heap_block_t *prev = block->prev;
+        prev->size += BLOCK_HEADER_SIZE + block->size;
+        prev->next = block->next;
         if (block->next) {
-            block->next->prev = block->prev;
+            block->next->prev = prev;
         }
+        block->magic = 0;
         used_heap_bytes -= BLOCK_HEADER_SIZE;
         free_heap_bytes += BLOCK_HEADER_SIZE;
     }
@@ -217,16 +221,24 @@ int kmalloc_expand(void *buffer, size_t size) {
     new_block->size = valid_size - BLOCK_HEADER_SIZE;
     new_block->next = NULL;
 
-    if (!heap_head) {
+    if (!heap_head || (uintptr_t)new_block < (uintptr_t)heap_head) {
         new_block->prev = NULL;
+        new_block->next = heap_head;
+        if (heap_head) {
+            heap_head->prev = new_block;
+        }
         heap_head = new_block;
     } else {
         heap_block_t *curr = heap_head;
-        while (curr->next) {
+        while (curr->next && (uintptr_t)curr->next < (uintptr_t)new_block) {
             curr = curr->next;
         }
-        curr->next = new_block;
+        new_block->next = curr->next;
         new_block->prev = curr;
+        if (curr->next) {
+            curr->next->prev = new_block;
+        }
+        curr->next = new_block;
     }
 
     if (aligned < heap_start_addr) {

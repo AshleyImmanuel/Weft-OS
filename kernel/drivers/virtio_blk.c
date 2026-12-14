@@ -25,24 +25,24 @@ static int virtio_blk_submit(virtio_blk_drive_t *drv, uint32_t req_type,
     drv->req_hdr->sector = sector;
     *drv->req_status     = 0xFFU;
 
-    drv->desc[0].addr = (uint64_t)(uintptr_t)drv->req_hdr;
+    drv->desc[0].addr = driver_dma_phys(drv->req_hdr);
     drv->desc[0].len  = (uint32_t)sizeof(*drv->req_hdr);
     drv->desc[0].flags = VIRTIO_BLK_DESC_F_NEXT;
     drv->desc[0].next  = 1U;
 
     if (byte_count > 0U) {
-        drv->desc[1].addr  = (uint64_t)(uintptr_t)drv->dma_buf;
+        drv->desc[1].addr  = driver_dma_phys(drv->dma_buf);
         drv->desc[1].len   = (uint32_t)byte_count;
         drv->desc[1].flags = (uint16_t)(VIRTIO_BLK_DESC_F_NEXT |
                                         (is_write ? 0U : VIRTIO_BLK_DESC_F_WRITE));
         drv->desc[1].next  = 2U;
 
-        drv->desc[2].addr  = (uint64_t)(uintptr_t)drv->req_status;
+        drv->desc[2].addr  = driver_dma_phys(drv->req_status);
         drv->desc[2].len   = 1U;
         drv->desc[2].flags = VIRTIO_BLK_DESC_F_WRITE;
         drv->desc[2].next  = 0U;
     } else {
-        drv->desc[1].addr  = (uint64_t)(uintptr_t)drv->req_status;
+        drv->desc[1].addr  = driver_dma_phys(drv->req_status);
         drv->desc[1].len   = 1U;
         drv->desc[1].flags = VIRTIO_BLK_DESC_F_WRITE;
         drv->desc[1].next  = 0U;
@@ -273,7 +273,7 @@ static int virtio_blk_probe_controller(const virtio_blk_io_ops_t *ops) {
         return -ENOMEM;
     }
 
-    uint64_t vring_pfn = ((uint64_t)(uintptr_t)vring_mem) >> 12;
+    uint64_t vring_pfn = driver_dma_phys(vring_mem) >> 12;
     if (vring_pfn > 0xFFFFFFFFULL) {
         driver_dma_free_pages(vring_mem, vring_pages);
         driver_dma_free_pages(req_page, 1U);

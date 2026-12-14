@@ -361,6 +361,39 @@ static void test_vmm_phys_to_virt_host_contract(void) {
     printf("[PASS] test_vmm_phys_to_virt_host_contract\n");
 }
 
+static void test_vmm_map_mmio(void) {
+    init_mock_pmm();
+    assert(vmm_init(NULL) == VMM_OK);
+
+    void *mmio_virt = NULL;
+    assert(vmm_map_mmio(0, 0x1000, &mmio_virt) == VMM_ERR_NULL);
+    assert(vmm_map_mmio(0xFEBF0000ULL, 0, &mmio_virt) == VMM_ERR_NULL);
+    assert(vmm_map_mmio(0xFEBF0000ULL, 0x1000, NULL) == VMM_ERR_NULL);
+
+    /* Unaligned BAR spanning 2 pages maps uncached into direct-map window. */
+    assert(vmm_map_mmio(0xFEBF0800ULL, 0x1000, &mmio_virt) == VMM_OK);
+    assert((uint64_t)(uintptr_t)mmio_virt == VMM_DIRECT_MAP_BASE + 0xFEBF0800ULL);
+    assert(vmm_virt_to_phys(vmm_get_kernel_pml4(), VMM_DIRECT_MAP_BASE + 0xFEBF0000ULL) == 0xFEBF0000ULL);
+    assert(vmm_virt_to_phys(vmm_get_kernel_pml4(), VMM_DIRECT_MAP_BASE + 0xFEBF1000ULL) == 0xFEBF1000ULL);
+
+    uint64_t flags = 0;
+    assert(vmm_get_page_flags(vmm_get_kernel_pml4(), VMM_DIRECT_MAP_BASE + 0xFEBF0000ULL, &flags) == VMM_OK);
+    assert((flags & (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_CACHE_DISABLE)) ==
+           (VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_CACHE_DISABLE));
+
+    /* Idempotent remap of identical MMIO pages succeeds. */
+    void *mmio_again = NULL;
+    assert(vmm_map_mmio(0xFEBF0000ULL, 0x2000, &mmio_again) == VMM_OK);
+    assert((uint64_t)(uintptr_t)mmio_again == VMM_DIRECT_MAP_BASE + 0xFEBF0000ULL);
+
+    /* Conflict with a different physical frame at same VA must fail. */
+    assert(vmm_map_page(vmm_get_kernel_pml4(), VMM_DIRECT_MAP_BASE + 0xFEBF2000ULL,
+                        0x123000ULL, VMM_FLAG_PRESENT) == VMM_OK);
+    assert(vmm_map_mmio(0xFEBF1000ULL, 0x2000, &mmio_again) == VMM_ERR_ALREADY_MAPPED);
+
+    printf("[PASS] test_vmm_map_mmio\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Virtual Memory Manager (4-Level Paging)\n");
     test_vmm_canonical();
@@ -377,6 +410,7 @@ int main(void) {
     test_vmm_unmap_range_error_aggregation();
     test_vmm_unmap_page_ex_reports_frame();
     test_vmm_phys_to_virt_host_contract();
+    test_vmm_map_mmio();
     printf("All virtual memory manager unit tests passed successfully!\n");
     return 0;
 }

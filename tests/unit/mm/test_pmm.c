@@ -175,6 +175,57 @@ static void test_pmm_stress(void) {
     printf("[PASS] test_pmm_stress\n");
 }
 
+static void test_pmm_release_validation_and_atomic_range(void) {
+    uint8_t test_bitmap[8]; /* 64 frames */
+    pmm_init(test_bitmap, 64);
+    pmm_set_base_address(0x100000ULL);
+
+    assert(pmm_free_frame(0x100000ULL) == PMM_FREE_ERR_RANGE); /* frame 0 */
+    assert(pmm_free_frame(0x0FF000ULL) == PMM_FREE_ERR_RANGE); /* below base */
+    assert(pmm_free_frame(0x101005ULL) == PMM_FREE_ERR_RANGE); /* unaligned */
+    assert(pmm_free_frame(0x100000ULL + 64ULL * PAGE_SIZE) == PMM_FREE_ERR_RANGE);
+
+    assert(pmm_free_frame(0x100000ULL + 4 * PAGE_SIZE) == PMM_FREE_OK);
+    assert(pmm_free_frame(0x100000ULL + 4 * PAGE_SIZE) == PMM_FREE_ERR_STATE);
+    assert(pmm_get_free_frames() == 1);
+
+    /* Atomic range release: if any frame in range is already free or out of
+       range, no frame in the request becomes free. */
+    assert(pmm_free_frames(0x100000ULL + 3 * PAGE_SIZE, 3) == PMM_FREE_ERR_STATE);
+    assert(pmm_is_frame_used(0x100000ULL + 3 * PAGE_SIZE));
+    assert(pmm_is_frame_used(0x100000ULL + 5 * PAGE_SIZE));
+    assert(pmm_get_free_frames() == 1);
+
+    assert(pmm_free_frames(0x100000ULL + 62 * PAGE_SIZE, 4) == PMM_FREE_ERR_RANGE);
+    assert(pmm_is_frame_used(0x100000ULL + 62 * PAGE_SIZE));
+    assert(pmm_free_frames(0x100000ULL, 0) == PMM_FREE_OK);
+
+    printf("[PASS] test_pmm_release_validation_and_atomic_range\n");
+}
+
+static void test_pmm_cursor_wrap_and_alloc_below(void) {
+    uint8_t test_bitmap[8]; /* 64 frames */
+    pmm_init(test_bitmap, 64);
+
+    /* Free frames 1..15 and advance search cursor past frame 10. */
+    for (int i = 1; i <= 15; i++) {
+        assert(pmm_free_frame((uint64_t)i * PAGE_SIZE) == PMM_FREE_OK);
+    }
+    for (int i = 0; i < 10; i++) {
+        assert(pmm_alloc_frame() == (uint64_t)(i + 1) * PAGE_SIZE);
+    }
+    /* Now cursor is at 11; free 8..10 so 8..13 is a 6-frame run straddling cursor 11. */
+    assert(pmm_free_frames(8 * PAGE_SIZE, 3) == PMM_FREE_OK);
+    uint64_t block = pmm_alloc_frames(6);
+    assert(block == 8 * PAGE_SIZE);
+
+    /* pmm_alloc_frame_below must enforce its ceiling. */
+    assert(pmm_alloc_frame_below(14 * PAGE_SIZE) == PMM_FRAME_INVALID);
+    assert(pmm_alloc_frame_below(15 * PAGE_SIZE) == 14 * PAGE_SIZE);
+
+    printf("[PASS] test_pmm_cursor_wrap_and_alloc_below\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Physical Page Allocator (PMM)\n");
     test_pmm_single_alloc_and_free();
@@ -182,6 +233,8 @@ int main(void) {
     test_pmm_exhaustion();
     test_pmm_invalid_free();
     test_pmm_stress();
+    test_pmm_release_validation_and_atomic_range();
+    test_pmm_cursor_wrap_and_alloc_below();
     printf("All physical page allocator unit tests passed successfully!\n");
     return 0;
 }
