@@ -1,6 +1,7 @@
 # IR05 — IRQ unregister quiescence contract
 
-15 December 2026. Baseline `be6c522` on `phase/e04-nt03-nt04-net-expiry`. This
+15 December 2026. Baseline `be6c522` on `phase/e04-nt03-nt04-net-expiry`,
+landed on `main` as `1939d1e` with test-only CI fix `8a2ef94`. This
 micro-phase implements the [IR05](../../audit/FINDINGS.md#ir05--potential-defect--medium)
 proposed action: define and test whether unregister synchronizes with in-flight
 handlers before retiring callback state.
@@ -54,7 +55,7 @@ handlers before retiring callback state.
 | Determinism pair, drift probe kernel | PASS. kernel `B3A7D7DC`, EFI `09E0F612` across `ir05-drift`/`ir05-driftb`. |
 | Determinism pair, Ring 3 selftest kernel | PASS. kernel `62ABF853`, EFI `73EFE487` across `ir05-r3`/`ir05-r3b`. |
 | QEMU boots | PASS. Standard headless and VGA (32-bpp framebuffer), Ring 3 selftest (`-ExpectRing3Selftest`), drift probe — 20-second window: guest uptime advanced 18999 ms against 20124 ms wall clock (ratio 0.94, gate 0.5-1.5). |
-| CI gates execution | NOT RUN locally; the six workflows first execute on the next run of this branch merged to main. |
+| CI gates execution | PASS on `8a2ef94`. All five triggered workflows green — Zefite OS CI (Linux gcc + clang host suites, MinGW-w64 native suite, kernel/UEFI cross-build with QEMU OVMF boot), Sanitizers & Static Analysis, CodeQL SAST, Reproducibility/Docs/Policy, Security Boundaries & Hygiene. The Live USB E2E workflow did not trigger: its push filter does not list `kernel/core/**` or `kernel/include/**` (pre-existing filter gap; the boot path was exercised by the main CI's QEMU gate and locally by the four QEMU runs above). The first CI run on `1939d1e` failed only the Linux clang host-test build: glibc hides `nanosleep` under strict ANSI, fixed by `8a2ef94` requesting `_POSIX_C_SOURCE` (same pattern as the HP03 clock_gettime fix). |
 
 ## Known limits
 
