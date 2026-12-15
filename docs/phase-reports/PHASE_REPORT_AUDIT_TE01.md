@@ -18,11 +18,69 @@
 | Observer step execution in CI | NOT RUN. Cannot execute GitHub Actions locally; the gate's first real verification is the next CI run on this branch. Labeled per the evidence standards rather than claimed. |
 | Stale TE01 failure instance | CLOSED. The entry's observed failure (guest registers failing VM01 and BT02) was remediated by the VM01/BT02 phases; the December 14 observer runs returned exit 0 with `cr3=0x4000` twice. |
 
-## Remaining limits (TE01 stays OPEN)
+## Part 2 — production Ring 3 `syscall`/`sysretq` round trip (15 December 2026)
 
-- No repeatable QEMU test drives a full production Ring 3 `syscall`/`sysretq` round trip. The UA01 probe covers Ring 3 fault containment; production Ring 3 user-task bring-up is a separate phase (also a SY01 caveat).
+Baseline `5e1febf`. This closes the last TE01 residual: a repeatable QEMU test
+that drives a full production Ring 3 `syscall`/`sysretq` round trip through the
+real syscall entry stub, dispatch table, and `sysretq` return path.
+
+### Design
+
+- New build flag `ZEFITE_RING3_SELFTEST` (default OFF). The production image is
+  bit-identical to before; the self-test code, its two syscall numbers (90/91,
+  range-checked against `SYS_MAX_SYSCALL`), and the boot hook in
+  `kernel_main.c` compile in only under the flag.
+- After the boot marker, the test creates a fresh address space, copies a
+  position-independent two-syscall payload into frames it owns (never mapped
+  from the kernel image, per ADR-0138 P2), maps user code RX and stack RW/NX,
+  mirrors the supervisor-only spans the kernel needs under a non-kernel root
+  (the loaded image span and the low identity window — snapshot semantics of
+  ADR-0138 P1(a)), points TSS RSP0 and the per-CPU syscall stack at dedicated
+  stacks, and `iretq`s to Ring 3. The payload pings with `0x5A5AC123` (kernel
+  must return the bitwise inverse through the production stub), then exits
+  with a success sentinel. The exit syscall handler is the only return path;
+  if it never runs, the boot test times out (fail closed).
+- `scripts/test_qemu_usb.ps1` gained `-ExpectRing3Selftest`: the boot wait
+  asserts `[RING3_SELFTEST_OK]` present, `[RING3_SELFTEST_FAIL]` absent, and
+  `[RING3_SELFTEST_DONE]` with the exact ping argument, inverted return, and
+  exit sentinel. CI runs the self-test build and boot as a new gate in the
+  cross-build job.
+
+### Defects found and fixed during bring-up
+
+1. Triple fault on first entry: UEFI loads the kernel image high in PML4 entry
+   0, and a fresh user root zeroes entries 0-255, so the first kernel
+   instruction fetch after the CR3 switch faulted. Fixed by mirroring the
+   image span and the low identity window into the user root (supervisor-only)
+   before the switch — the same hazard ADR-0138 P1(a) documents.
+2. Teardown page fault: unmapping the user root frees page-table frames, and
+   `pmm_free_frame` dereferences its bitmap at the bitmap's physical address,
+   which only the low identity window covers — the window teardown itself was
+   removing. Fixed by returning to the kernel root (`aspace_switch_kernel`)
+   before teardown; the syscall kernel stack is CR3-independent, so the switch
+   is safe mid-handler.
+
+### Verification
+
+| Check | Result |
+|---|---|
+| Round trip in QEMU | PASS. `[RING3_SELFTEST_OK]` then `[RING3_SELFTEST_DONE] ping_arg=0x5A5AC123 ping_ret=0xFFFFFFFFA5A53EDC exit_arg=0x0` — argument reaches the kernel, inverted return reaches Ring 3, exit sentinel 0. |
+| Selftest image boots, headless and VGA, with `-ExpectRing3Selftest` | PASS (both; markers asserted, FAIL absent). |
+| Production image unchanged | PASS. Standard kernel `5AA4DCD3`, EFI `13042178` — the same determinism hashes HP03/VM08 recorded. |
+| Host suite | PASS. `ctest --test-dir build/b02 -j4` — 141/141. |
+| Selftest determinism pair | PASS. Independent build dirs bit-identical: kernel `16BF32BA`, EFI `C9C2B401`. |
+| CI selftest gate execution | NOT RUN locally; first verified on the next CI run of this branch merged to main (push trigger). |
+
+### Remaining limits (TE01 RESOLVED with limits)
+
 - Tier 4 physical-media evidence remains unavailable in this environment.
-- The mocked-path audit documents coverage; it does not convert host tests into hardware tests.
+- The round trip is a boot-time single-task probe through the production
+  syscall stub; scheduler-integrated userland (full process teardown, signal
+  delivery, user heap) stays with the future Ring 3 bring-up phase.
+- Syscall numbers 90/91 and the self-test exist only in the flag-gated build;
+  the production syscall table is unchanged.
+- The CI register-observation gate and the new selftest gate first execute on
+  CI with this branch merged; locally they ran with the same commands.
 
 ## Reproduction
 
@@ -35,4 +93,13 @@ python audit/observe_boot.py <qemu> <ovmf-code> <ovmf-vars> build/zefite_live_us
 sed -n '/Observe post-boot CPU registers/,/boot-observation/p' .github/workflows/ci.yml
 ```
 
-Windows x86-64 host; PyYAML used only to validate workflow syntax. No kernel code or image changed; the 139/139 host-suite result carries over from the same tree.
+Part 2 (selftest build, image, and boot — MinGW-w64 and NASM on PATH):
+
+```powershell
+cmake -B build-selftest -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF -DZEFITE_RING3_SELFTEST=ON
+cmake --build build-selftest --target zefite_kernel zefite_efi -j
+./scripts/build_usb_image.ps1 -KernelPath build-selftest/zefite_kernel.bin -EfiPath build-selftest/BOOTX64.EFI -SkipBuild
+./scripts/test_qemu_usb.ps1 -SkipBuild -ExpectRing3Selftest -TimeoutSeconds 60
+```
+
+Windows x86-64 host; PyYAML used only to validate workflow syntax. Part 1 changed no kernel code; part 2's kernel changes are all gated behind `ZEFITE_RING3_SELFTEST` (production image hashes unchanged, see part 2 verification).

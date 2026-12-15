@@ -13,6 +13,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 option(ZEFITE_BUILD_KERNEL "Build bare-metal PE64 kernel and UEFI BOOTX64.EFI (requires MinGW x86_64)" ON)
 option(ZEFITE_BUILD_TESTS "Build unit, integration, and e2e test targets" ON)
+option(ZEFITE_RING3_SELFTEST "Compile the Ring 3 syscall/sysretq round-trip boot self-test into the kernel (TE01)" OFF)
 
 # Global freestanding bare-metal compilation flags
 set(KERNEL_C_FLAGS
@@ -54,6 +55,12 @@ set(ZEFITE_ARCH_ASM_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/uaccess_asm.asm
 )
 
+if(ZEFITE_RING3_SELFTEST)
+    list(APPEND ZEFITE_ARCH_ASM_SOURCES
+        ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/ring3_selftest.asm
+    )
+endif()
+
 set(ZEFITE_ARCH_C_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/gdt.c
     ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/tss.c
@@ -63,6 +70,12 @@ set(ZEFITE_ARCH_C_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/pic.c
     ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/pit.c
 )
+
+if(ZEFITE_RING3_SELFTEST)
+    list(APPEND ZEFITE_ARCH_C_SOURCES
+        ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/ring3_selftest.c
+    )
+endif()
 
 # Core freestanding library
 set(ZEFITE_LIB_SOURCES

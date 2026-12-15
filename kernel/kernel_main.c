@@ -50,6 +50,9 @@
 #include "zefite/hw/hw_power.h"
 #include "zefite/hw/hw_diag_log.h"
 #include "zefite/hw/hw_probe.h"
+#ifdef ZEFITE_RING3_SELFTEST
+#include "zefite/arch/x86_64/ring3_selftest.h"
+#endif
 
 /* Modular Initialization Stages */
 
@@ -508,6 +511,10 @@ void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t
     }
     serial_puts("[IRQ] Interrupts enabled (PIT tick verified)\n");
     serial_puts("[ZEFITE_KERNEL_BOOT_OK]\n");
+
+#ifdef ZEFITE_RING3_SELFTEST
+    ring3_selftest_run((uint64_t)image_start, (uint64_t)image_end);
+#endif
 
     /* Production event pump + halt loop */
     while (1) {

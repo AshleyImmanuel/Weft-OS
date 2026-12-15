@@ -116,6 +116,29 @@ jobs:
             build/BOOTX64.EFI
             build/live_usb_manifest.json
 
+      - name: Build Ring 3 round-trip selftest kernel
+        run: |
+          cmake -B build-selftest -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF -DZEFITE_RING3_SELFTEST=ON
+          cmake --build build-selftest --target zefite_kernel zefite_efi -j"$(nproc)"
+
+      - name: Build Ring 3 selftest Live USB image
+        shell: pwsh
+        run: |
+          ./scripts/build_usb_image.ps1 `
+            -MkUsbPath build-tools/mkzefite_usb `
+            -KernelPath build-selftest/zefite_kernel.bin `
+            -EfiPath build-selftest/BOOTX64.EFI `
+            -SkipBuild
+
+      - name: Boot Ring 3 selftest image (full syscall/sysretq round trip)
+        shell: pwsh
+        run: |
+          ./scripts/test_qemu_usb.ps1 `
+            -TimeoutSeconds 60 `
+            -MkUsbPath build-tools/mkzefite_usb `
+            -SkipBuild `
+            -ExpectRing3Selftest
+
   windows-mingw-native:
     name: Native Windows MinGW-w64 Full Build & CTest
     runs-on: windows-latest

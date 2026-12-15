@@ -16,6 +16,9 @@
 #include "zefite/serial.h"
 #include "zefite/kstring.h"
 #include "zefite/socket.h"
+#ifdef ZEFITE_RING3_SELFTEST
+#include "zefite/arch/x86_64/ring3_selftest.h"
+#endif
 
 static int64_t sys_version_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                                   uint64_t a3, uint64_t a4, uint64_t a5) {
@@ -1384,6 +1387,10 @@ static const struct syscall_entry syscall_table[SYS_MAX_SYSCALL] = {
     [SYS_setsockopt]     = { .fn = sys_setsockopt_handler,     .nargs = 5, .name = "sys_setsockopt" },
     [SYS_getsockopt]     = { .fn = sys_getsockopt_handler,     .nargs = 5, .name = "sys_getsockopt" },
     [SYS_shutdown]       = { .fn = sys_shutdown_handler,       .nargs = 2, .name = "sys_shutdown" },
+#ifdef ZEFITE_RING3_SELFTEST
+    [SYS_selftest_ping]  = { .fn = ring3_selftest_sys_ping,    .nargs = 1, .name = "sys_selftest_ping" },
+    [SYS_selftest_exit]  = { .fn = ring3_selftest_sys_exit,    .nargs = 1, .name = "sys_selftest_exit" },
+#endif
 };
 
 const struct syscall_entry *syscall_lookup(uint64_t nr) {

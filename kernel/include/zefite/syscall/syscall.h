@@ -60,6 +60,11 @@
 #define SYS_getsockopt        71
 #define SYS_shutdown          72
 
+#ifdef ZEFITE_RING3_SELFTEST
+#define SYS_selftest_ping     90
+#define SYS_selftest_exit     91
+#endif
+
 #define SYS_MAX_SYSCALL       96
 
 /* Maximum Arguments supported by Syscall ABI */

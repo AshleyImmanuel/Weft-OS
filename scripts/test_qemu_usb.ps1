@@ -3,6 +3,7 @@ param (
     [string]$OvmfCode,
     [string]$OvmfVars,
     [switch]$Graphics,
+    [switch]$ExpectRing3Selftest,
     [string]$MkUsbPath,
     [switch]$SkipBuild
 )
@@ -111,7 +112,9 @@ try {
             $serial.Contains("Boot Info Validated.")
         $rootReady = $serial -cmatch '(?m)^\[VFS\] Mounted live root read-only\r?\n\[VFS\] /etc/version: 0\.1\.0-live\r?$'
         $framebufferReady = $serial -cmatch '\[FB\] Framebuffer device fb0 initialized \([1-9][0-9]*x[1-9][0-9]*, 32 bpp\)'
-        if (($booted -and $rootReady -and (!$Graphics -or $framebufferReady)) -or $proc.HasExited) { break }
+        $selftestReady = $serial -cmatch '\[RING3_SELFTEST_(OK|FAIL)\]'
+        if (($booted -and $rootReady -and (!$Graphics -or $framebufferReady) -and
+                (!$ExpectRing3Selftest -or $selftestReady)) -or $proc.HasExited) { break }
         Start-Sleep -Milliseconds 200
     } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
 } finally {
@@ -138,6 +141,12 @@ $handoff = [Convert]::ToUInt64($Matches[1], 16)
 if ($handoff -lt $imageStart -or $handoff -ge $imageEnd) { throw "Boot info falls outside the kernel image in $log." }
 if (!$rootReady) { throw "Guest read of /etc/version from the read-only live root missing from $log." }
 if ($Graphics -and !$framebufferReady) { throw "The kernel did not initialize a 32-bpp framebuffer. See $log." }
+if ($ExpectRing3Selftest) {
+    if ($serial -cmatch '\[RING3_SELFTEST_FAIL\]') { throw "The Ring 3 round-trip self-test reported failure. See $log." }
+    if (!$serial.Contains("[RING3_SELFTEST_OK]")) { throw "The Ring 3 round-trip self-test completion marker is missing from $log." }
+    if (!$serial.Contains("[RING3_SELFTEST_DONE]")) { throw "The Ring 3 round-trip self-test did not resume the boot thread. See $log." }
+    Write-Host "[PASS] The kernel completed a full Ring 3 syscall/sysretq round trip through the production entry stub."
+}
 if ($Graphics) { Write-Host "[PASS] The kernel initialized the 32-bpp framebuffer on emulated VGA." }
 Write-Host "[PASS] The live USB kernel accepted the firmware handoff and read /etc/version from the read-only live root. The disposable read-only disk digest matched."
 exit 0
