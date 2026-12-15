@@ -3,6 +3,12 @@
    verify accounting across expansion and coalescing churn. Timing values
    are host-arena evidence only; they do not measure bare-metal behavior. */
 
+/* POSIX declarations (clock_gettime, CLOCK_MONOTONIC) are hidden by glibc
+   under -std=c17 strict ANSI unless requested before the first include. */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 199309L
+#endif
+
 #include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
