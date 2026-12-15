@@ -1,3 +1,9 @@
+/* POSIX declarations (nanosleep, pthread) are hidden by glibc under
+   -std=c17 strict ANSI unless requested before the first include. */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 199506L
+#endif
+
 #include <stdio.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -415,6 +421,20 @@ static void test_irq_unregister_thread_context_quiescence(void) {
 #include <pthread.h>
 #include <unistd.h>
 #include <stdatomic.h>
+#include <time.h>
+
+/* nanosleep is POSIX; usleep is the mingw path where it is declared
+ * unconditionally. */
+static void test_msleep(long ms) {
+#if defined(_WIN32)
+    usleep(ms * 1000);
+#else
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+#endif
+}
 
 static atomic_bool waitpath_handler_entered = false;
 static atomic_bool waitpath_unregister_done = false;
@@ -429,7 +449,7 @@ static void waitpath_blocking_handler(const struct interrupt_frame *frame) {
     /* Hold the invocation in flight until the main thread has retired the
      * slot and observed it still in flight; only then does the spin end. */
     for (int i = 0; i < 10000 && !atomic_load_explicit(&waitpath_handler_release, memory_order_acquire); i++) {
-        usleep(1000);
+        test_msleep(1);
     }
     atomic_store_explicit(&waitpath_handler_exited, true, memory_order_release);
 }
@@ -445,10 +465,10 @@ static void *waitpath_dispatcher(void *arg) {
 static void *waitpath_releaser(void *arg) {
     (void)arg;
     for (int i = 0; i < 10000 && !atomic_load_explicit(&waitpath_handler_entered, memory_order_acquire); i++) {
-        usleep(1000);
+        test_msleep(1);
     }
     for (int i = 0; i < 10000 && !atomic_load_explicit(&waitpath_unregister_done, memory_order_acquire); i++) {
-        usleep(1000);
+        test_msleep(1);
     }
     atomic_store_explicit(&waitpath_handler_release, true, memory_order_release);
     return NULL;
@@ -472,7 +492,7 @@ static void test_irq_unregister_waits_for_inflight_handler(void) {
     assert(pthread_create(&releaser, NULL, waitpath_releaser, NULL) == 0);
 
     for (int i = 0; i < 10000 && !atomic_load_explicit(&waitpath_handler_entered, memory_order_acquire); i++) {
-        usleep(1000);
+        test_msleep(1);
     }
     assert(atomic_load_explicit(&waitpath_handler_entered, memory_order_acquire));
     assert(irq_get_inflight_count(9) == 1);
