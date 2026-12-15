@@ -477,14 +477,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## SC04 · Architectural gap · Medium
 
-- Owner items: 92-93,98-100,103,173. Status: OPEN.
+- Owner items: 92-93,98-100,103,173. Status: RESOLVED on the development branch.
 - Source: kernel/sched/sched.c:14,42,55,132; kernel/sched/thread.c:9,86; kernel/sched/process.c:284,323,346; kernel/syscall/channel.c:254.
 - Functions or target: idle_worker, enqueue_ready_locked, sched_yield, thread_create, process_wait, channel_recv.
 - Execution path, root cause and observed behavior: Ready selection is FIFO, the idle worker executes pause, TIDs increment without an exhaustion check, and process_wait returns zero for live children. Channel receive yields while waiting.
 - Expected behavior and consequence: Documented waiting and scheduling behavior must remain live. Real fairness, TID reuse and wake-up latency have not been demonstrated.
-- Proposed action: Specify blocking and wakeup semantics and ID wrap handling before expanding scheduling policy.
+- Fix: Added `kernel/sched/waitq.c` with intrusive wait queues (`wait_queue_prepare_to_wait` links the caller under its condition lock, wake/timeout paths dequeue under the queue lock) plus `sched_wake_thread`, `sched_block_current`, `sched_block_timed`, and `sched_can_block`. `process_wait` blocks until a matching child exits and child exit wakes the parent queue under `parent->lock` (no lost wakeup); `sys_waitpid` keeps the UA01 peek-copy-consume order with a blocking retry loop; `channel_recv` blocks instead of yield-spinning, holds a channel reference for the call, and endpoint close drains both receive queues (woken waiters drop their own reference, terminated-while-blocked waiters have their reference dropped by the drain); `sys_sleep` blocks with a deadline wake instead of spinning; TID exhaustion fails thread creation instead of wrapping; `sched_yield` re-enters RUNNING when it redispatches the just-woken current thread; `thread_destroy` cancels a still-armed wake timer; reclamation detaches threads from any wait queue before destruction.
 - Regression check: Measure fairness and test no-ready, wakeup and ID exhaustion with working hardware ticks.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. `unit_tests_waitq` (8 host tests: prepare/link state, double-prepare rejection, cancel-restore, terminated-waiter skip, timer-driven deadline wake via `timer_on_tick`, host non-blocking gate, woken-thread redispatch as RUNNING) plus the full 140/140 CTest suite, bit-for-bit determinism pair (kernel `A49DD33F`, EFI `49DF004E`), and headless+VGA QEMU live-USB boots ([PHASE_REPORT_AUDIT_SC04.md](../docs/phase-reports/PHASE_REPORT_AUDIT_SC04.md)). Limits: FIFO policy and unused priority field are unchanged by design (ledger's proposed action defers policy expansion); a live Ring 3 wake-latency measurement on hardware is NOT RUN (covered by the TE01 residual); a terminated-while-blocked channel waiter whose peer never closes its endpoint leaks one channel reference (bounded, no UAF); TID wrap exhaustion is source-verified only, not exercised.
 
 ## IR04 · Architectural gap · Medium
 

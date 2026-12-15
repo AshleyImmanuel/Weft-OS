@@ -94,8 +94,20 @@ thread_t *thread_create(const char *name, thread_entry_fn entry, void *arg, size
     kmemset(stack, 0, stack_size);
 
     uint64_t flags = spinlock_irqsave(&thread_subsystem_lock);
-    thread->tid = next_tid++;
+    bool tid_exhausted = (next_tid == THREAD_INVALID_TID);
+    if (!tid_exhausted) {
+        thread->tid = next_tid++;
+    }
     spinlock_irqrestore(&thread_subsystem_lock, flags);
+
+    if (tid_exhausted) {
+        /* 32-bit TID space exhausted: fail creation rather than wrap onto
+           the invalid TID or collide with live threads. */
+        kfree(stack);
+        kfree(thread);
+        serial_puts("[SCHED] Thread ID space exhausted; thread creation refused\n");
+        return NULL;
+    }
 
     kstrlcpy(thread->name, (name != NULL) ? name : "unnamed", THREAD_NAME_MAX);
 
@@ -128,6 +140,10 @@ void thread_destroy(thread_t *thread) {
     if (thread == NULL || thread == &kernel_main_thread) {
         return;
     }
+
+    /* A thread terminated while its wake timer was still armed would
+       otherwise leave a tick callback pointing at freed memory. */
+    timer_cancel_event(&thread->wait_timer);
 
     if (thread->stack_base != NULL) {
         kfree(thread->stack_base);

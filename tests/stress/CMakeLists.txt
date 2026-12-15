@@ -14,6 +14,7 @@ add_executable(stress_tests_kernel
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
     ${CMAKE_SOURCE_DIR}/kernel/sched/thread.c
     ${CMAKE_SOURCE_DIR}/kernel/sched/sched.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/waitq.c
     ${CMAKE_SOURCE_DIR}/kernel/core/panic.c
     ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
 )

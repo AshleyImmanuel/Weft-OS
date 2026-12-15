@@ -1,4 +1,5 @@
 #include "zefite/sched.h"
+#include "zefite/sched/waitq.h"
 #include "zefite/sync.h"
 #include "zefite/timer.h"
 #include "zefite/irq.h"
@@ -17,6 +18,13 @@ static bool irq_resched_switch = false;
 static bool switch_enable_irq = false;
 static sched_rsp0_hook_fn active_rsp0_hook = NULL;
 static uint64_t fallback_kernel_rsp0 = 0;
+
+#if defined(ZEFITE_HOST_TEST)
+static bool host_blocking_enabled = false;
+void sched_host_set_blocking_enabled(bool enabled) {
+    host_blocking_enabled = enabled;
+}
+#endif
 
 static void sched_on_irq_exit(void) {
     uint64_t flags = spinlock_irqsave(&sched_lock);
@@ -162,6 +170,10 @@ void sched_reclaim_thread(thread_t *thread) {
         return;
     }
 
+    /* Detach from any wait queue first so no wake or timeout callback can
+       reach this thread after reclamation. */
+    wait_queue_unlink(thread);
+
     bool destroy_now = false;
     uint64_t flags = spinlock_irqsave(&sched_lock);
     thread->state = THREAD_STATE_TERMINATED;
@@ -227,6 +239,61 @@ size_t sched_get_ready_count(void) {
     return count;
 }
 
+bool sched_can_block(void) {
+#if defined(ZEFITE_HOST_TEST)
+    /* Host builds have no stack switch: blocking is disabled by default.
+       Wait-queue unit tests enable it to exercise the state machine. */
+    return host_blocking_enabled;
+#else
+    if (irq_in_dispatch()) {
+        return false;
+    }
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    bool can = (idle_thread != NULL);
+    spinlock_irqrestore(&sched_lock, flags);
+    return can;
+#endif
+}
+
+void sched_block_current(void) {
+    sched_yield();
+}
+
+void sched_wake_thread(thread_t *thread) {
+    if (thread == NULL || thread == idle_thread) {
+        return;
+    }
+
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    if (thread->state == THREAD_STATE_BLOCKED) {
+        thread->state = THREAD_STATE_READY;
+        enqueue_ready_locked(thread);
+    }
+    spinlock_irqrestore(&sched_lock, flags);
+}
+
+void sched_set_thread_blocked(thread_t *thread) {
+    if (thread == NULL || thread == idle_thread) {
+        return;
+    }
+
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    thread->state = THREAD_STATE_BLOCKED;
+    spinlock_irqrestore(&sched_lock, flags);
+}
+
+void sched_set_thread_running(thread_t *thread) {
+    if (thread == NULL) {
+        return;
+    }
+
+    uint64_t flags = spinlock_irqsave(&sched_lock);
+    if (thread->state == THREAD_STATE_BLOCKED) {
+        thread->state = THREAD_STATE_RUNNING;
+    }
+    spinlock_irqrestore(&sched_lock, flags);
+}
+
 static int switch_kernel_aspace(void) {
 #if defined(ZEFITE_HOST_TEST)
     return ASPACE_OK;
@@ -273,7 +340,13 @@ void sched_yield(void) {
     }
 
     if (next == NULL || next == curr) {
-        if (curr != NULL && curr->state == THREAD_STATE_RUNNING) {
+        if (next != NULL && next == curr) {
+            /* Dispatched ourselves: the thread was woken between prepare
+               and yield, so it is READY but not RUNNING. Re-enter RUNNING
+               or the tick handler would never re-enqueue this thread. */
+            next->state = THREAD_STATE_RUNNING;
+            next->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
+        } else if (curr != NULL && curr->state == THREAD_STATE_RUNNING) {
             curr->time_slice_remaining = SCHED_DEFAULT_QUANTUM;
         }
         spinlock_irqrestore(&sched_lock, flags);

@@ -35,6 +35,8 @@ struct channel {
     bool ep_b_open;
     channel_queue_t queue_to_a; /* Messages sent from B to A */
     channel_queue_t queue_to_b; /* Messages sent from A to B */
+    wait_queue_t wait_to_a;     /* Receivers on endpoint A waiting for queue_to_a */
+    wait_queue_t wait_to_b;     /* Receivers on endpoint B waiting for queue_to_b */
 };
 
 /*
@@ -51,6 +53,22 @@ static void queue_init(channel_queue_t *q) {
     q->head = 0;
     q->tail = 0;
     q->count = 0;
+}
+
+static void channel_retain(channel_t *chan) {
+    uint64_t flags = spinlock_irqsave(&chan->lock);
+    chan->ref_count++;
+    spinlock_irqrestore(&chan->lock, flags);
+}
+
+/* Drop one channel reference; frees the channel when the last one goes. */
+static void channel_release_ref(channel_t *chan) {
+    uint64_t flags = spinlock_irqsave(&chan->lock);
+    bool free_now = (--chan->ref_count == 0);
+    spinlock_irqrestore(&chan->lock, flags);
+    if (free_now) {
+        kfree(chan);
+    }
 }
 
 int channel_create_pair(channel_endpoint_t **out_ep_a, channel_endpoint_t **out_ep_b) {
@@ -83,6 +101,8 @@ int channel_create_pair(channel_endpoint_t **out_ep_a, channel_endpoint_t **out_
     chan->ep_b_open = true;
     queue_init(&chan->queue_to_a);
     queue_init(&chan->queue_to_b);
+    wait_queue_init(&chan->wait_to_a);
+    wait_queue_init(&chan->wait_to_b);
 
     ep_a->channel = chan;
     ep_a->is_endpoint_a = true;
@@ -178,20 +198,35 @@ int channel_endpoint_close(channel_endpoint_t *ep) {
                                                 IPC_CHANNEL_QUEUE_CAPACITY * IPC_MAX_ATTACHED_HANDLES);
     }
 
-    chan->ref_count--;
-    bool should_free_chan = (chan->ref_count == 0);
+    /* Wake receivers on both directions under chan->lock. Every waiter
+       linked on a channel queue holds one channel reference: a woken
+       BLOCKED waiter drops its own reference on resume, while a waiter
+       terminated while blocked can never resume, so its reference is
+       dropped here (SC04). */
+    wait_queue_t *channel_waits[2] = { &chan->wait_to_a, &chan->wait_to_b };
+    for (uint32_t qi = 0; qi < 2; qi++) {
+        for (;;) {
+            thread_t *w = wait_queue_dequeue_one(channel_waits[qi]);
+            if (w == NULL) {
+                break;
+            }
+            if (w->state == THREAD_STATE_BLOCKED) {
+                sched_wake_thread(w);
+            } else {
+                chan->ref_count--;
+            }
+        }
+    }
 
     spinlock_irqrestore(&chan->lock, flags);
-
-    if (should_free_chan) {
-        kfree(chan);
-    }
 
     kfree(ep);
 
     for (size_t i = 0; i < dropped_count; i++) {
         capability_release(&dropped_caps[i]);
     }
+
+    channel_release_ref(chan);
 
     return 0;
 }
@@ -267,9 +302,32 @@ int channel_send(channel_endpoint_t *ep, const zefite_msg_t *msg, uint32_t flags
     dest_q->tail = (dest_q->tail + 1) % IPC_CHANNEL_QUEUE_CAPACITY;
     dest_q->count++;
 
+    /* Release one waiting receiver, if any. A waiter that can never
+       resume (terminated while blocked) drops its channel reference
+       here instead; a freed channel is released only after the lock. */
+    wait_queue_t *dest_wait = ep->is_endpoint_a ? &chan->wait_to_b : &chan->wait_to_a;
+    bool free_chan_after_unlock = false;
+    for (;;) {
+        thread_t *w = wait_queue_dequeue_one(dest_wait);
+        if (w == NULL) {
+            break;
+        }
+        if (w->state == THREAD_STATE_BLOCKED) {
+            sched_wake_thread(w);
+            break;
+        }
+        free_chan_after_unlock = (--chan->ref_count == 0);
+    }
+
     spinlock_irqrestore(&chan->lock, sflags);
+    if (free_chan_after_unlock) {
+        kfree(chan);
+    }
     return 0;
 }
+
+static int channel_recv_body(channel_t *chan, bool is_endpoint_a, zefite_msg_t *msg_out,
+                             uint64_t timeout_ms, process_t *receiver_proc);
 
 int channel_recv(channel_endpoint_t *ep, zefite_msg_t *msg_out, uint64_t timeout_ms, process_t *receiver_proc) {
     if (ep == NULL || msg_out == NULL) {
@@ -281,7 +339,21 @@ int channel_recv(channel_endpoint_t *ep, zefite_msg_t *msg_out, uint64_t timeout
         return -EBADF;
     }
 
-    channel_queue_t *my_q = ep->is_endpoint_a ? &chan->queue_to_a : &chan->queue_to_b;
+    bool is_endpoint_a = ep->is_endpoint_a;
+
+    /* Hold a channel reference across the call so a concurrent endpoint
+       close cannot free the channel while we inspect it or sleep on a
+       receive queue (SC04). */
+    channel_retain(chan);
+    int rc = channel_recv_body(chan, is_endpoint_a, msg_out, timeout_ms, receiver_proc);
+    channel_release_ref(chan);
+    return rc;
+}
+
+static int channel_recv_body(channel_t *chan, bool is_endpoint_a, zefite_msg_t *msg_out,
+                             uint64_t timeout_ms, process_t *receiver_proc) {
+    channel_queue_t *my_q = is_endpoint_a ? &chan->queue_to_a : &chan->queue_to_b;
+    wait_queue_t *my_wait = is_endpoint_a ? &chan->wait_to_a : &chan->wait_to_b;
 
     uint64_t deadline = timer_compute_sleep_deadline(timer_get_uptime_ms(), timeout_ms);
 
@@ -366,10 +438,11 @@ int channel_recv(channel_endpoint_t *ep, zefite_msg_t *msg_out, uint64_t timeout
             return 0;
         }
 
-        bool peer_open = ep->is_endpoint_a ? chan->ep_b_open : chan->ep_a_open;
-        if (!peer_open) {
+        bool own_open = is_endpoint_a ? chan->ep_a_open : chan->ep_b_open;
+        bool peer_open = is_endpoint_a ? chan->ep_b_open : chan->ep_a_open;
+        if (!peer_open || !own_open) {
             spinlock_irqrestore(&chan->lock, sflags);
-            return -EPIPE; /* Peer disconnected and no remaining messages */
+            return -EPIPE; /* Disconnected and no remaining messages */
         }
 
         spinlock_irqrestore(&chan->lock, sflags);
@@ -378,17 +451,51 @@ int channel_recv(channel_endpoint_t *ep, zefite_msg_t *msg_out, uint64_t timeout
             return -EAGAIN;
         }
 
-        if (timer_get_uptime_ms() >= deadline) {
+        uint64_t now_ms = timer_get_uptime_ms();
+        if (now_ms >= deadline) {
             return -ETIMEDOUT;
         }
 
-        if (sched_get_ready_count() > 0) {
-            sched_yield();
-        } else if (cpu_interrupts_enabled()) {
-            hlt();
-        } else {
-            pause();
+        if (!sched_can_block()) {
+            /* Cannot block here (host build or pre-scheduler context):
+               keep the historical yield/pause spin until the deadline. */
+            if (sched_get_ready_count() > 0) {
+                sched_yield();
+            } else if (cpu_interrupts_enabled()) {
+                hlt();
+            } else {
+                pause();
+            }
+            continue;
         }
+
+        /* Recheck under the condition lock and link before releasing it,
+           so a concurrent send or close cannot slip a wakeup past us (SC04). */
+        sflags = spinlock_irqsave(&chan->lock);
+        bool connected = own_open && peer_open;
+        bool has_message = (my_q->count > 0);
+        int prc = 0;
+        if (!has_message && connected) {
+            prc = wait_queue_prepare_to_wait(my_wait);
+        }
+        spinlock_irqrestore(&chan->lock, sflags);
+
+        if (!has_message && connected) {
+            if (prc != 0) {
+                return (prc == -EWOULDBLOCK) ? -EAGAIN : prc;
+            }
+            thread_t *curr = thread_get_current();
+            if (deadline != UINT64_MAX &&
+                wait_queue_arm_timeout(curr, deadline - now_ms) != 0) {
+                /* The deadline cannot be enforced; fail closed instead of
+                   blocking past it. */
+                wait_queue_cancel_prepare(my_wait);
+                return -ETIMEDOUT;
+            }
+            sched_block_current();
+            wait_queue_disarm_timeout(curr);
+        }
+        /* Resumed: recheck queue, connection state, and deadline. */
     }
 }
 

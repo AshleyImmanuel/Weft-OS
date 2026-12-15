@@ -3,8 +3,10 @@
 
 #include "zefite/types.h"
 #include "zefite/sync.h"
+#include "zefite/core/timer.h"
 
 struct process;
+struct wait_queue;
 
 typedef uint32_t tid_t;
 #define THREAD_INVALID_TID 0
@@ -60,6 +62,9 @@ typedef struct thread {
     struct process *process;      /* Owning process */
     struct thread *next;          /* Scheduler list linkage */
     struct thread *proc_next;     /* Process-local thread list linkage */
+    struct wait_queue *wait_queue;/* Wait queue this thread is linked in, NULL if none (guarded by that queue's lock) */
+    struct thread *wait_next;     /* Wait-queue list linkage */
+    timer_event_t wait_timer;     /* One-shot wake timer while blocked with a deadline */
     uint64_t uaccess_fault_rip;   /* Active fault-recovery RIP for copy_from/to_user */
 } thread_t;
 

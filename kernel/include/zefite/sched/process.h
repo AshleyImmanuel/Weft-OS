@@ -5,6 +5,7 @@
 #include "zefite/sync.h"
 #include "zefite/mm/aspace.h"
 #include "zefite/thread.h"
+#include "zefite/sched/waitq.h"
 #include "zefite/capability.h"
 
 typedef uint32_t pid_t;
@@ -40,6 +41,7 @@ typedef struct process {
     struct process *parent;       /* Parent process */
     struct process *children;     /* Head of child processes list */
     struct process *sibling_next; /* Sibling in parent's children list */
+    wait_queue_t children_wait;   /* Threads blocked waiting for a child to exit */
 
     thread_t *threads;            /* List of threads belonging to this process */
     size_t thread_count;          /* Number of active threads */
@@ -75,8 +77,16 @@ int process_remove_thread(process_t *proc, thread_t *thread);
 
 /* Termination and reaping */
 void process_exit(process_t *proc, int exit_code);
+/* Non-blocking observation of a zombie child without reaping it. */
 pid_t process_wait_peek(process_t *parent, pid_t target_pid, int *status_out);
+/* Reap a zombie child; blocks until one is available (thread context on
+   the kernel scheduler). Returns 0 with live children only when blocking
+   is impossible (host builds). */
 pid_t process_wait(process_t *parent, pid_t target_pid, int *status_out);
+/* Block until a matching child is a zombie without reaping it. Returns 0
+   when a zombie is available, -ECHILD when no matching child exists, or
+   -EWOULDBLOCK when the context cannot block. */
+pid_t process_wait_block(process_t *parent, pid_t target_pid);
 void process_destroy(process_t *proc);
 
 /* Metrics */

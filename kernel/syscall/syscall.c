@@ -86,10 +86,23 @@ static int64_t sys_waitpid_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         return -EFAULT;
     }
 
-    /* Observe zombie child without reaping so status copy failure preserves child for retry */
+    /* Observe zombie child without reaping so status copy failure preserves child for retry.
+       With no zombie available, block until one exits (host builds poll). */
     int kernel_status = 0;
-    int32_t candidate = (int32_t)process_wait_peek(parent, target_pid, &kernel_status);
-    if (candidate <= 0) {
+    int32_t candidate = 0;
+    for (;;) {
+        candidate = (int32_t)process_wait_peek(parent, target_pid, &kernel_status);
+        if (candidate != 0) {
+            break; /* Negative error or positive zombie pid */
+        }
+
+        int32_t block_rc = (int32_t)process_wait_block(parent, target_pid);
+        if (block_rc != 0) {
+            return (int64_t)block_rc;
+        }
+    }
+
+    if (candidate < 0) {
         return (int64_t)candidate;
     }
 
@@ -117,6 +130,13 @@ static int64_t sys_sleep_handler(uint64_t a0, uint64_t a1, uint64_t a2,
 
     uint64_t target_ms = timer_compute_sleep_deadline(timer_get_uptime_ms(), ms);
     while (timer_get_uptime_ms() < target_ms) {
+        uint64_t now_ms = timer_get_uptime_ms();
+        if (sched_can_block() && now_ms < target_ms &&
+            sched_block_timed(target_ms - now_ms) == 0) {
+            continue; /* Woken at the deadline; loop recheck exits */
+        }
+
+        /* Cannot block or could not arm the deadline: historical spin. */
         if (sched_get_ready_count() > 0) {
             sched_yield();
         } else if (cpu_interrupts_enabled()) {

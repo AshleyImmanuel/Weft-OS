@@ -84,7 +84,7 @@ Zefite OS adheres to the negative `errno` convention:
 | `0` | `SYS_version` | `0` | Returns packed 32-bit ABI version (`major << 16 \| minor`). |
 | `1` | `SYS_exit` | `1` (`int status`) | Terminates calling thread/process with exit code. |
 | `2` | `SYS_yield` | `0` | Voluntarily yields remaining CPU time quantum. |
-| `3` | `SYS_sleep` | `1` (`uint64_t ms`) | Suspends calling thread for specified milliseconds. |
+| `3` | `SYS_sleep` | `1` (`uint64_t ms`) | Suspends calling thread for specified milliseconds. Blocks on the kernel scheduler with a deadline wake on hardware (SC04). |
 | `4` | `SYS_getpid` | `0` | Returns calling process ID. |
 | `5` | `SYS_gettid` | `0` | Returns calling thread ID. |
 | `6` | `SYS_spawn` | `3` (`const char *path`, `char **argv`, `uint32_t flags`) | Spawns a new isolated process image. |
@@ -130,5 +130,5 @@ Every user-space parameter is untrusted and must be verified against the followi
 
 ### 5.5 Process Isolation, Wait Reaping, and W^X Memory Policy (SY01 / SY02)
 1. **Per-Thread Kernel Entry Stack, Per-CPU SWAPGS Scratch & Canonical SYSRET**: Scheduler switches update active `TSS.RSP0`, `zefite_active_kernel_rsp0`, and per-CPU `zefite_cpu_local.kernel_rsp0` to the incoming thread's kernel stack top (`kernel_stack_top`). `syscall_entry_stub` uses `swapgs` (under `FMASK`-masked `IF=0`) to save user `RSP` into `[gs:8]` and load kernel `RSP` from `[gs:0]`, pushes user `RSP`, zeroes `[gs:8]`, and immediately restores user `GS.base` via `swapgs` before invoking C (`and rsp, -16`, `sub rsp, 32`, `cld`). On return it validates canonical lower-half Ring 3 `RCX` and user `RSP` before `pop rsp` / `o64 sysret`, sanitizes `R11`, and zeroes scratch registers.
-2. **Wait Status Observation Before Reap**: `SYS_waitpid` observes a candidate zombie child (`process_wait_peek`) and delivers/validates the status copy before committing zombie reclamation (`process_wait`), so failed status copies leave the child reapable.
+2. **Wait Status Observation Before Reap**: `SYS_waitpid` observes a candidate zombie child (`process_wait_peek`) and delivers/validates the status copy before committing zombie reclamation (`process_wait`), so failed status copies leave the child reapable. With no zombie available, the kernel blocks the calling thread on the parent's child wait queue until a child exits (SC04); host test builds keep the historical non-blocking polling contract.
 3. **Per-Process Free-Region `SYS_mmap` & Strict W^X**: Hintless `SYS_mmap(0, ...)` searches each process's own `aspace` from per-process `mmap_next_addr` (`[0x40000000, 0x0000700000000000)`). Both `SYS_mmap` and `SYS_mprotect` accept only `SYS_PROT_READ` (`1`), `SYS_PROT_WRITE` (`2`), `SYS_PROT_EXEC` (`4`) and enforce strict W^X by rejecting unknown bits or `SYS_PROT_WRITE | SYS_PROT_EXEC` with `-EINVAL`.

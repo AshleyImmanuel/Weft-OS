@@ -134,6 +134,7 @@ set(ZEFITE_MM_SOURCES
 set(ZEFITE_SCHED_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/sched/thread.c
     ${CMAKE_SOURCE_DIR}/kernel/sched/sched.c
+    ${CMAKE_SOURCE_DIR}/kernel/sched/waitq.c
     ${CMAKE_SOURCE_DIR}/kernel/sched/process.c
     ${CMAKE_SOURCE_DIR}/kernel/sched/service.c
 )

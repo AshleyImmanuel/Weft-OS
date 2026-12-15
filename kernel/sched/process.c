@@ -28,6 +28,7 @@ int process_init_subsystem(void) {
     kernel_process.state = PROCESS_STATE_RUNNING;
     kernel_process.exit_code = 0;
     spinlock_init(&kernel_process.lock);
+    wait_queue_init(&kernel_process.children_wait);
     kernel_process.aspace = aspace_get_kernel();
     kernel_process.mmap_next_addr = ASPACE_USER_MMAP_BASE;
     kernel_process.parent = NULL;
@@ -147,6 +148,7 @@ static process_t *process_create_internal(const char *name, process_t *parent,
     proc->state = PROCESS_STATE_EMBRYO;
     proc->exit_code = 0;
     spinlock_init(&proc->lock);
+    wait_queue_init(&proc->children_wait);
     proc->threads = NULL;
     proc->thread_count = 0;
     proc->start_time_ms = timer_get_uptime_ms();
@@ -401,6 +403,15 @@ void process_exit(process_t *proc, int exit_code) {
 
     spinlock_irqrestore(&proc->lock, flags);
 
+    /* Wake waiters under parent->lock so their check-and-prepare cannot
+       race this zombie transition (SC04). */
+    process_t *wait_parent = proc->parent;
+    if (wait_parent != NULL && wait_parent != proc) {
+        uint64_t wflags = spinlock_irqsave(&wait_parent->lock);
+        wait_queue_wake_all(&wait_parent->children_wait);
+        spinlock_irqrestore(&wait_parent->lock, wflags);
+    }
+
     /* Notify service supervisor if this process was a managed service */
     service_supervisor_on_process_exit(proc->pid, exit_code, exit_code < 0);
 
@@ -410,100 +421,97 @@ void process_exit(process_t *proc, int exit_code) {
     }
 }
 
-static pid_t process_wait_impl(process_t *parent, pid_t target_pid, int *status_out, bool consume) {
+static pid_t process_wait_impl(process_t *parent, pid_t target_pid, int *status_out,
+                               bool consume, bool do_block) {
     if (parent == NULL) {
         return -EINVAL;
     }
-
-    uint64_t flags = spinlock_irqsave(&parent->lock);
-
-    if (parent->children == NULL) {
-        spinlock_irqrestore(&parent->lock, flags);
-        return -ECHILD;
+    if (target_pid == 0) {
+        return -EINVAL; /* Process-group waits are not supported */
     }
 
-    if (target_pid == (pid_t)-1) {
-        process_t *curr = parent->children;
-        process_t *prev = NULL;
+    for (;;) {
+        uint64_t flags = spinlock_irqsave(&parent->lock);
 
-        while (curr != NULL) {
-            if (curr->state == PROCESS_STATE_ZOMBIE) {
-                pid_t found_pid = curr->pid;
-                int exit_code = curr->exit_code;
-
-                if (consume) {
-                    if (prev == NULL) {
-                        parent->children = curr->sibling_next;
-                    } else {
-                        prev->sibling_next = curr->sibling_next;
-                    }
-                    curr->sibling_next = NULL;
-                }
-                spinlock_irqrestore(&parent->lock, flags);
-
-                if (status_out != NULL) {
-                    *status_out = exit_code;
-                }
-                if (consume) {
-                    process_destroy(curr);
-                }
-                return found_pid;
-            }
-            prev = curr;
-            curr = curr->sibling_next;
+        if (parent->children == NULL) {
+            spinlock_irqrestore(&parent->lock, flags);
+            return -ECHILD;
         }
 
-        spinlock_irqrestore(&parent->lock, flags);
-        return 0; /* Children still running, none ready to reap */
-    }
+        bool match_exists = false;
+        process_t *found = NULL;
+        process_t *found_prev = NULL;
 
-    if (target_pid > 0) {
         process_t *curr = parent->children;
         process_t *prev = NULL;
-
         while (curr != NULL) {
-            if (curr->pid == target_pid) {
+            if (target_pid == (pid_t)-1 || curr->pid == target_pid) {
+                match_exists = true;
                 if (curr->state == PROCESS_STATE_ZOMBIE) {
-                    int exit_code = curr->exit_code;
-                    if (consume) {
-                        if (prev == NULL) {
-                            parent->children = curr->sibling_next;
-                        } else {
-                            prev->sibling_next = curr->sibling_next;
-                        }
-                        curr->sibling_next = NULL;
-                    }
-                    spinlock_irqrestore(&parent->lock, flags);
-
-                    if (status_out != NULL) {
-                        *status_out = exit_code;
-                    }
-                    if (consume) {
-                        process_destroy(curr);
-                    }
-                    return target_pid;
+                    found = curr;
+                    found_prev = prev;
+                    break;
                 }
-                spinlock_irqrestore(&parent->lock, flags);
-                return 0; /* Child still active */
             }
             prev = curr;
             curr = curr->sibling_next;
         }
 
-        spinlock_irqrestore(&parent->lock, flags);
-        return -ECHILD;
-    }
+        if (found != NULL) {
+            pid_t found_pid = found->pid;
+            int exit_code = found->exit_code;
 
-    spinlock_irqrestore(&parent->lock, flags);
-    return -EINVAL;
+            if (consume) {
+                if (found_prev == NULL) {
+                    parent->children = found->sibling_next;
+                } else {
+                    found_prev->sibling_next = found->sibling_next;
+                }
+                found->sibling_next = NULL;
+            }
+            spinlock_irqrestore(&parent->lock, flags);
+
+            if (status_out != NULL) {
+                *status_out = exit_code;
+            }
+            if (consume) {
+                process_destroy(found);
+            }
+            return found_pid;
+        }
+
+        if (!match_exists) {
+            spinlock_irqrestore(&parent->lock, flags);
+            return -ECHILD;
+        }
+
+        if (!do_block) {
+            spinlock_irqrestore(&parent->lock, flags);
+            return 0; /* Children still running, none ready to reap */
+        }
+
+        /* The wake in process_exit serializes with this prepare through
+           parent->lock, so a child exiting now cannot be missed (SC04). */
+        int prc = wait_queue_prepare_to_wait(&parent->children_wait);
+        spinlock_irqrestore(&parent->lock, flags);
+        if (prc != 0) {
+            return (prc == -EWOULDBLOCK) ? 0 : prc;
+        }
+        sched_block_current();
+    }
 }
 
 pid_t process_wait_peek(process_t *parent, pid_t target_pid, int *status_out) {
-    return process_wait_impl(parent, target_pid, status_out, false);
+    return process_wait_impl(parent, target_pid, status_out, false, false);
 }
 
 pid_t process_wait(process_t *parent, pid_t target_pid, int *status_out) {
-    return process_wait_impl(parent, target_pid, status_out, true);
+    return process_wait_impl(parent, target_pid, status_out, true, true);
+}
+
+pid_t process_wait_block(process_t *parent, pid_t target_pid) {
+    pid_t rc = process_wait_impl(parent, target_pid, NULL, false, true);
+    return (rc > 0) ? 0 : rc;
 }
 
 void process_destroy(process_t *proc) {
