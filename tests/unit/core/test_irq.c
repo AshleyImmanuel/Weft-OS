@@ -303,6 +303,209 @@ static void test_irq_deferred_reschedule_after_eoi(void) {
     printf("[PASS] test_irq_deferred_reschedule_after_eoi\n");
 }
 
+/* ---- IR05: unregister quiescence contract ---- */
+
+static int self_unregister_calls = 0;
+static uint32_t self_unregister_inflight_seen = 0;
+
+static void self_unregister_handler(const struct interrupt_frame *frame) {
+    (void)frame;
+    self_unregister_calls++;
+    self_unregister_inflight_seen = irq_get_inflight_count(5);
+    assert(irq_unregister_handler(5) == 0);
+    assert(irq_get_handler(5) == NULL);
+}
+
+static void test_irq_unregister_self_from_handler(void) {
+    irq_set_controller(&mock_controller);
+    irq_init();
+    mock_eoi_count = 0;
+    self_unregister_calls = 0;
+    self_unregister_inflight_seen = 0;
+
+    assert(irq_register_handler(5, self_unregister_handler) == 0);
+
+    struct interrupt_frame frame = {0};
+    frame.int_no = IRQ_BASE_VECTOR + 5;
+    irq_dispatch(&frame);
+
+    assert(self_unregister_calls == 1);
+    assert(self_unregister_inflight_seen == 1);
+    assert(mock_eoi_count == 1); /* the in-flight invocation completes normally */
+    assert(irq_get_handler(5) == NULL);
+    assert(irq_get_inflight_count(5) == 0);
+    assert(irq_synchronize_unregister(5) == 0); /* already drained */
+
+    uint64_t unhandled_before = irq_get_unhandled_count();
+    irq_dispatch(&frame);
+    assert(self_unregister_calls == 1); /* retired handler is never invoked again */
+    assert(irq_get_unhandled_count() == unhandled_before + 1);
+    assert(mock_eoi_count == 2);
+
+    printf("[PASS] test_irq_unregister_self_from_handler\n");
+}
+
+static void cross_unregister_outer_handler(const struct interrupt_frame *frame) {
+    (void)frame;
+    assert(irq_unregister_handler(11) == 0);
+}
+
+static void test_irq_unregister_other_irq_from_handler(void) {
+    irq_set_controller(&mock_controller);
+    irq_init();
+
+    assert(irq_register_handler(3, cross_unregister_outer_handler) == 0);
+    assert(irq_register_handler(11, test_handler_irq1) == 0);
+
+    /* Dispatch-context unregister of another IRQ returns without waiting and
+     * must not deadlock against the in-flight dispatch on the call stack. */
+    struct interrupt_frame frame = {0};
+    frame.int_no = IRQ_BASE_VECTOR + 3;
+    irq_dispatch(&frame);
+
+    assert(irq_get_handler(3) != NULL);
+    assert(irq_get_handler(11) == NULL);
+    assert(irq_get_inflight_count(11) == 0);
+
+    printf("[PASS] test_irq_unregister_other_irq_from_handler\n");
+}
+
+static int quiescence_handler_calls = 0;
+static uint32_t quiescence_inflight_inside = 0;
+
+static void quiescence_handler(const struct interrupt_frame *frame) {
+    (void)frame;
+    quiescence_handler_calls++;
+    quiescence_inflight_inside = irq_get_inflight_count(6);
+}
+
+static void test_irq_unregister_thread_context_quiescence(void) {
+    irq_set_controller(&mock_controller);
+    irq_init();
+    mock_eoi_count = 0;
+    quiescence_handler_calls = 0;
+    quiescence_inflight_inside = 0;
+
+    assert(irq_register_handler(6, quiescence_handler) == 0);
+
+    struct interrupt_frame frame = {0};
+    frame.int_no = IRQ_BASE_VECTOR + 6;
+    irq_dispatch(&frame);
+    assert(quiescence_handler_calls == 1);
+    assert(quiescence_inflight_inside == 1);
+    assert(irq_get_inflight_count(6) == 0); /* drained at the dispatch epilogue */
+
+    /* Device-detach order: unregister from thread context, quiesce, then
+     * free state (nothing is in flight here, so synchronize returns at once). */
+    assert(irq_unregister_handler(6) == 0);
+    assert(irq_synchronize_unregister(6) == 0);
+    assert(irq_get_handler(6) == NULL);
+    assert(irq_get_inflight_count(6) == 0);
+
+    uint64_t unhandled_before = irq_get_unhandled_count();
+    irq_dispatch(&frame);
+    assert(quiescence_handler_calls == 1);
+    assert(irq_get_unhandled_count() == unhandled_before + 1);
+    assert(mock_eoi_count == 2); /* EOI is independent of handler presence */
+
+    printf("[PASS] test_irq_unregister_thread_context_quiescence\n");
+}
+
+#if defined(ZEFITE_IRQ_TEST_PTHREAD)
+#include <pthread.h>
+#include <unistd.h>
+#include <stdatomic.h>
+
+static atomic_bool waitpath_handler_entered = false;
+static atomic_bool waitpath_unregister_done = false;
+static atomic_bool waitpath_handler_release = false;
+static atomic_bool waitpath_handler_exited = false;
+static int waitpath_handler_calls = 0;
+
+static void waitpath_blocking_handler(const struct interrupt_frame *frame) {
+    (void)frame;
+    waitpath_handler_calls++;
+    atomic_store_explicit(&waitpath_handler_entered, true, memory_order_release);
+    /* Hold the invocation in flight until the main thread has retired the
+     * slot and observed it still in flight; only then does the spin end. */
+    for (int i = 0; i < 10000 && !atomic_load_explicit(&waitpath_handler_release, memory_order_acquire); i++) {
+        usleep(1000);
+    }
+    atomic_store_explicit(&waitpath_handler_exited, true, memory_order_release);
+}
+
+static void *waitpath_dispatcher(void *arg) {
+    (void)arg;
+    struct interrupt_frame frame = {0};
+    frame.int_no = IRQ_BASE_VECTOR + 9;
+    irq_dispatch(&frame);
+    return NULL;
+}
+
+static void *waitpath_releaser(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 10000 && !atomic_load_explicit(&waitpath_handler_entered, memory_order_acquire); i++) {
+        usleep(1000);
+    }
+    for (int i = 0; i < 10000 && !atomic_load_explicit(&waitpath_unregister_done, memory_order_acquire); i++) {
+        usleep(1000);
+    }
+    atomic_store_explicit(&waitpath_handler_release, true, memory_order_release);
+    return NULL;
+}
+
+static void test_irq_unregister_waits_for_inflight_handler(void) {
+    irq_set_controller(&mock_controller);
+    irq_init();
+    mock_eoi_count = 0;
+    waitpath_handler_calls = 0;
+    atomic_store(&waitpath_handler_entered, false);
+    atomic_store(&waitpath_unregister_done, false);
+    atomic_store(&waitpath_handler_release, false);
+    atomic_store(&waitpath_handler_exited, false);
+
+    assert(irq_register_handler(9, waitpath_blocking_handler) == 0);
+
+    pthread_t dispatcher;
+    pthread_t releaser;
+    assert(pthread_create(&dispatcher, NULL, waitpath_dispatcher, NULL) == 0);
+    assert(pthread_create(&releaser, NULL, waitpath_releaser, NULL) == 0);
+
+    for (int i = 0; i < 10000 && !atomic_load_explicit(&waitpath_handler_entered, memory_order_acquire); i++) {
+        usleep(1000);
+    }
+    assert(atomic_load_explicit(&waitpath_handler_entered, memory_order_acquire));
+    assert(irq_get_inflight_count(9) == 1);
+
+    /* Retire the slot from thread context while the invocation is in
+     * flight; unregister itself returns without waiting. */
+    assert(irq_unregister_handler(9) == 0);
+    assert(irq_get_handler(9) == NULL);
+    assert(irq_get_inflight_count(9) == 1); /* still in flight */
+    atomic_store_explicit(&waitpath_unregister_done, true, memory_order_release);
+
+    /* Quiesce before the (simulated) handler-state free: blocks until the
+     * in-flight invocation drains. */
+    assert(irq_synchronize_unregister(9) == 0);
+
+    assert(atomic_load_explicit(&waitpath_handler_exited, memory_order_acquire));
+    assert(irq_get_inflight_count(9) == 0);
+    assert(mock_eoi_count == 1);
+
+    assert(pthread_join(dispatcher, NULL) == 0);
+    assert(pthread_join(releaser, NULL) == 0);
+
+    struct interrupt_frame frame = {0};
+    frame.int_no = IRQ_BASE_VECTOR + 9;
+    uint64_t unhandled_before = irq_get_unhandled_count();
+    irq_dispatch(&frame);
+    assert(waitpath_handler_calls == 1);
+    assert(irq_get_unhandled_count() == unhandled_before + 1);
+
+    printf("[PASS] test_irq_unregister_waits_for_inflight_handler\n");
+}
+#endif /* ZEFITE_IRQ_TEST_PTHREAD */
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Interrupt Controller & IRQ Dispatcher\n");
     test_irq_registration_and_dispatch();
@@ -310,6 +513,12 @@ int main(void) {
     test_irq_bounds();
     test_pic_mask_math();
     test_irq_deferred_reschedule_after_eoi();
+    test_irq_unregister_self_from_handler();
+    test_irq_unregister_other_irq_from_handler();
+    test_irq_unregister_thread_context_quiescence();
+#if defined(ZEFITE_IRQ_TEST_PTHREAD)
+    test_irq_unregister_waits_for_inflight_handler();
+#endif
     printf("All IRQ unit tests passed successfully!\n");
     return 0;
 }

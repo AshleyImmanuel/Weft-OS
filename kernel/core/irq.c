@@ -3,6 +3,7 @@
 #include "zefite/sync.h"
 
 static irq_handler_t irq_handlers[IRQ_COUNT] = {0};
+static uint32_t irq_inflight[IRQ_COUNT] = {0};
 static uint64_t irq_counts[IRQ_COUNT] = {0};
 static uint64_t unhandled_irq_count = 0;
 static uint64_t spurious_irq_count = 0;
@@ -30,6 +31,7 @@ void irq_init(void) {
     uint64_t flags = spinlock_irqsave(&irq_lock);
     for (int i = 0; i < IRQ_COUNT; i++) {
         irq_handlers[i] = NULL;
+        irq_inflight[i] = 0;
         irq_counts[i] = 0;
     }
     unhandled_irq_count = 0;
@@ -65,6 +67,24 @@ int irq_unregister_handler(uint8_t irq) {
     return 0;
 }
 
+int irq_synchronize_unregister(uint8_t irq) {
+    if (irq >= IRQ_COUNT) {
+        return -1;
+    }
+    /* The slot is already retired, so the in-flight count for this IRQ only
+     * decreases; wait for the invocation(s) snapshotted before the retire to
+     * run their epilogue. Single-CPU dispatch state is global; on an SMP
+     * conversion this wait and irq_dispatch_depth become per-CPU. */
+    uint64_t flags = spinlock_irqsave(&irq_lock);
+    while (irq_inflight[irq] > 0) {
+        spinlock_irqrestore(&irq_lock, flags);
+        pause();
+        flags = spinlock_irqsave(&irq_lock);
+    }
+    spinlock_irqrestore(&irq_lock, flags);
+    return 0;
+}
+
 irq_handler_t irq_get_handler(uint8_t irq) {
     if (irq >= IRQ_COUNT) {
         return NULL;
@@ -73,6 +93,16 @@ irq_handler_t irq_get_handler(uint8_t irq) {
     irq_handler_t handler = irq_handlers[irq];
     spinlock_irqrestore(&irq_lock, flags);
     return handler;
+}
+
+uint32_t irq_get_inflight_count(uint8_t irq) {
+    if (irq >= IRQ_COUNT) {
+        return 0;
+    }
+    uint64_t flags = spinlock_irqsave(&irq_lock);
+    uint32_t count = irq_inflight[irq];
+    spinlock_irqrestore(&irq_lock, flags);
+    return count;
 }
 
 void irq_enable(uint8_t irq) {
@@ -120,8 +150,11 @@ void irq_dispatch(struct interrupt_frame *frame) {
     uint64_t flags = spinlock_irqsave(&irq_lock);
     irq_counts[irq]++;
     irq_handler_t handler = irq_handlers[irq];
+    bool invoked = (handler != NULL);
     if (!handler) {
         unhandled_irq_count++;
+    } else {
+        irq_inflight[irq]++;
     }
     irq_dispatch_depth++;
     spinlock_irqrestore(&irq_lock, flags);
@@ -138,6 +171,9 @@ void irq_dispatch(struct interrupt_frame *frame) {
     flags = spinlock_irqsave(&irq_lock);
     if (irq_dispatch_depth > 0) {
         irq_dispatch_depth--;
+    }
+    if (invoked && irq_inflight[irq] > 0) {
+        irq_inflight[irq]--;
     }
     irq_resched_fn pending_hook = NULL;
     if (irq_dispatch_depth == 0 && irq_resched_pending) {

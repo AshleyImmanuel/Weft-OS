@@ -20,6 +20,14 @@ add_executable(unit_tests_irq
 )
 target_include_directories(unit_tests_irq PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
 target_compile_definitions(unit_tests_irq PRIVATE ZEFITE_HOST_TEST=1)
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads)
+if(Threads_FOUND)
+    # Enables the threaded wait-path coverage for the unregister quiescence
+    # contract; targets without thread support run the single-threaded set.
+    target_compile_definitions(unit_tests_irq PRIVATE ZEFITE_IRQ_TEST_PTHREAD=1)
+    target_link_libraries(unit_tests_irq PRIVATE Threads::Threads)
+endif()
 add_test(NAME unit_tests_irq COMMAND unit_tests_irq)
 
 add_executable(unit_tests_timer
