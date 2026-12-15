@@ -467,14 +467,15 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## HP03 · Performance concern · Low
 
-- Owner items: 69,71-76. Status: OPEN.
+- Owner items: 69,71-76. Status: RESOLVED on the development branch.
 - Source: kernel/mm/heap.c:23,78,170,184,276,297; tests/unit/mm/test_heap.c:34,43,75; tests/stress/test_stress.c.
 - Functions or target: kmalloc, heap_coalesce_block_unlocked, kmalloc_get_block_count.
 - Execution path, root cause and observed behavior: kmalloc scans a single list under an IRQ-saving lock. Existing tests check alignment, payload preservation and some coalescing and stress behavior.
 - Expected behavior and consequence: Search latency, fragmentation and special alignments require workload evidence. The general heap contract alone does not promise DMA or page alignment.
 - Proposed action: Measure before choosing another allocator. Define any specialized alignment contract at the consumer.
+- Fix: Items 69-70 were already implemented by HP01's membership proof and covered by existing tests. Added `kmalloc_get_largest_free_bytes()` introspection, documented the 16-byte payload alignment contract in `heap.h` (page/DMA alignment stays with PMM consumers, item 75), and added `unit_tests_heap_bench` (production heap.c, fixed-seed workloads): uniform 64B churn, mixed 16B..4KiB churn, fill/drain/expand across discontiguous arenas, and a 32767-node scan-tail worst case, with accounting invariants (byte conservation, `used >= live + blocks*H` under load, exact `used == blocks*H` at drain, largest free extent bounds) checked at every sample.
 - Regression check: Measure live bytes, largest free extent and scan latency on controlled workloads. Baseline host tests cover only their own arena shapes.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. Measured: uniform churn 1.3-1.5 us/op with zero fragmentation; mixed churn 10-11 us/op at ~1300 blocks with largest/free 0.95-0.98; fill to 26214 blocks drains back to exactly one coalesced block; discontiguous arenas never merge (largest = max arena payload, not the sum); failing 4096B first-fit scan 0.2996 ms vs 128B hit 0.0004 ms (749x, ~9 ns/node). Evidence supports keeping first-fit and the single lock (pre-SMP, single-threaded). Full 141/141 CTest, determinism pair (kernel `5AA4DCD3`, EFI `13042178`), image SHA `F604DDE4...31467CE` reproduced twice, headless+VGA QEMU boots ([PHASE_REPORT_AUDIT_HP03.md](../docs/phase-reports/PHASE_REPORT_AUDIT_HP03.md)). Limits: host-arena timing only, no bare-metal latency; lock contention unmeasured until SMP (item 73 remains an architectural note); no allocator change justified by the data.
 
 ## SC04 · Architectural gap · Medium
 

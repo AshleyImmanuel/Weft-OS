@@ -407,3 +407,17 @@ size_t kmalloc_get_block_count(void) {
     spinlock_irqrestore(&heap_lock, flags);
     return count;
 }
+
+size_t kmalloc_get_largest_free_bytes(void) {
+    uint64_t flags = spinlock_irqsave(&heap_lock);
+    size_t largest = 0;
+    heap_block_t *curr = heap_head;
+    while (curr) {
+        if (curr->is_free && curr->size > largest) {
+            largest = curr->size;
+        }
+        curr = curr->next;
+    }
+    spinlock_irqrestore(&heap_lock, flags);
+    return largest;
+}

@@ -3,6 +3,10 @@
 
 #include "zefite/types.h"
 
+/* Payload alignment contract: kmalloc/kcalloc/krealloc return 16-byte
+   aligned payloads (HEAP_ALIGNMENT). The heap does not provide page, DMA,
+   or cache-line-specific alignment; consumers needing those must allocate
+   whole physical pages through the PMM and manage the mapping themselves. */
 #define HEAP_ALIGNMENT 16
 #define HEAP_BLOCK_MAGIC 0x48454150 /* "HEAP" */
 
@@ -19,5 +23,8 @@ size_t kmalloc_get_total_bytes(void);
 size_t kmalloc_get_used_bytes(void);
 size_t kmalloc_get_free_bytes(void);
 size_t kmalloc_get_block_count(void);
+/* Largest single free extent (payload bytes), for diagnostics and
+   fragmentation monitoring (HP03). O(free-block) walk under the heap lock. */
+size_t kmalloc_get_largest_free_bytes(void);
 
 #endif /* ZEFITE_MM_HEAP_H */

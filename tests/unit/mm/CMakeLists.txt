@@ -36,6 +36,16 @@ target_include_directories(unit_tests_heap PRIVATE ${CMAKE_SOURCE_DIR}/kernel/in
 target_compile_definitions(unit_tests_heap PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_heap COMMAND unit_tests_heap)
 
+add_executable(unit_tests_heap_bench
+    test_heap_bench.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/heap.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_heap_bench PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_heap_bench PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_heap_bench COMMAND unit_tests_heap_bench)
+
 add_executable(unit_tests_aspace
     test_aspace.c
     ${ZEFITE_MM_SOURCES}
