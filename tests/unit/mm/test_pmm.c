@@ -226,6 +226,53 @@ static void test_pmm_cursor_wrap_and_alloc_below(void) {
     printf("[PASS] test_pmm_cursor_wrap_and_alloc_below\n");
 }
 
+static void test_pmm_rebase_identity_guard(void) {
+    uint8_t test_bitmap[8]; /* 64 frames */
+
+    /* Rebasing is an initialization-time operation: accepted while no frame
+       identity exists, rejected once the allocator has issued or accepted a
+       base-relative address (PM04). */
+    pmm_init(test_bitmap, 64);
+    assert(pmm_set_base_address(0x100000ULL) == 0);
+    assert(pmm_get_base_address() == 0x100000ULL);
+
+    /* Rebase across a live allocation: refused, frame identity and
+       accounting unchanged. */
+    assert(pmm_free_frame(0x100000ULL + 3 * PAGE_SIZE) == PMM_FREE_OK);
+    uint64_t frame = pmm_alloc_frame();
+    assert(frame == 0x100000ULL + 3 * PAGE_SIZE);
+    assert(pmm_set_base_address(0x200000ULL) == PMM_BASE_ERR_ACTIVE);
+    assert(pmm_get_base_address() == 0x100000ULL);
+    assert(pmm_is_frame_used(0x100000ULL + 3 * PAGE_SIZE));
+    assert(pmm_get_free_frames() == 0);
+    assert(pmm_get_used_frames() == 64);
+    assert(pmm_alloc_frame() == PMM_FRAME_INVALID);
+
+    /* Identity persists across release: the allocator has already handed out
+       base-relative addresses, so a later rebase stays refused. */
+    assert(pmm_free_frame(frame) == PMM_FREE_OK);
+    assert(pmm_set_base_address(0x200000ULL) == PMM_BASE_ERR_ACTIVE);
+    assert(pmm_get_base_address() == 0x100000ULL);
+    assert(pmm_get_free_frames() == 1);
+
+    /* Failed rebases also refuse unaligned bases, which would break the
+       frame-address arithmetic. */
+    pmm_init(test_bitmap, 64);
+    assert(pmm_set_base_address(0x100800ULL) == PMM_BASE_ERR_UNALIGNED);
+    assert(pmm_get_base_address() == 0ULL);
+    assert(pmm_free_frame(5 * PAGE_SIZE) == PMM_FREE_OK);
+    assert(pmm_alloc_frame() == 5 * PAGE_SIZE);
+
+    /* A fresh pmm_init resets identity so the harness can re-base. */
+    pmm_init(test_bitmap, 64);
+    assert(pmm_set_base_address(0x300000ULL) == 0);
+    assert(pmm_get_base_address() == 0x300000ULL);
+    assert(pmm_free_frame(0x300000ULL + 7 * PAGE_SIZE) == PMM_FREE_OK);
+    assert(pmm_alloc_frame() == 0x300000ULL + 7 * PAGE_SIZE);
+
+    printf("[PASS] test_pmm_rebase_identity_guard\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Physical Page Allocator (PMM)\n");
     test_pmm_single_alloc_and_free();
@@ -235,6 +282,7 @@ int main(void) {
     test_pmm_stress();
     test_pmm_release_validation_and_atomic_range();
     test_pmm_cursor_wrap_and_alloc_below();
+    test_pmm_rebase_identity_guard();
     printf("All physical page allocator unit tests passed successfully!\n");
     return 0;
 }

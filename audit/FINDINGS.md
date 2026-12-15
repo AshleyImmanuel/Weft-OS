@@ -455,14 +455,15 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## PM04 · Potential defect · Medium
 
-- Owner items: 56. Status: OPEN.
+- Owner items: 56. Status: RESOLVED on the development branch.
 - Source: kernel/mm/pmm.c:14,57,65,169,230; tests/unit/fs/test_vfs_mount.c:42.
 - Functions or target: pmm_set_base_address, pmm_alloc_frame, pmm_free_frame.
 - Execution path, root cause and observed behavior: pmm_set_base_address changes address interpretation without checking for outstanding frames. The host fixture uses it during setup.
 - Expected behavior and consequence: Existing allocations must keep the same physical addresses. No production rebase call was established.
 - Proposed action: Constrain rebasing to initialization or expose it only in the test harness after checking consumers.
+- Fix: Call-site census (33 sites): production never calls it — `pmm_init_from_mmap` initializes with base 0, correct for the normalized map where the frame index equals the absolute physical page number; every caller is a host fixture rebasing immediately after `pmm_init` with a page-aligned pool. Added an initialization-time rebase guard: a `pmm_identity_established` flag is set under `pmm_lock` by every successful allocation (`pmm_alloc_frame`, `pmm_alloc_frame_below`, `pmm_alloc_frames`) and release (`pmm_free_frame`, `pmm_free_frames`) path and reset by `pmm_init`; `pmm_set_base_address` now returns `int` and refuses with `PMM_BASE_ERR_ACTIVE` once identity is established and with `PMM_BASE_ERR_UNALIGNED` for non-page-aligned bases, leaving the previous base and accounting untouched.
 - Regression check: Attempt a rebase across a live host allocation and compare frame identity and accounting.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS. New `test_pmm_rebase_identity_guard` in `unit_tests_pmm` (rebase accepted at init, refused across a live allocation with identity and accounting preserved, refused after a release, unaligned base rejected, `pmm_init` re-enables rebasing) plus the full 140/140 CTest suite, bit-for-bit determinism pair (kernel `34A0ACD9`, EFI `46E55DA9`), image SHA `0FD329F4...BBE95C09` reproduced twice, and headless+VGA QEMU live-USB boots ([PHASE_REPORT_AUDIT_PM04.md](../docs/phase-reports/PHASE_REPORT_AUDIT_PM04.md)). Limits: callers ignoring the int return keep the old base (contract documented in `pmm.h`); production path unchanged (base 0); the rebase guard is host-exercised only since the production kernel never rebases.
 
 ## HP03 · Performance concern · Low
 

@@ -9,6 +9,10 @@ static uint64_t used_frames_count = 0;
 static uint64_t free_frames_count = 0;
 static uint64_t last_search_idx = 1;
 static uint64_t pmm_base_address = 0;
+/* Set once the allocator has issued or accepted any base-relative address.
+   Frame identity is fixed from that point; rebasing would silently
+   reinterpret every outstanding frame (PM04). */
+static bool pmm_identity_established = false;
 static spinlock_t pmm_lock = SPINLOCK_INIT;
 
 /* Frames owned by the allocator itself or permanently unavailable. They stay
@@ -22,10 +26,19 @@ typedef struct pmm_reservation {
 static pmm_reservation_t pmm_reservations[PMM_MAX_RESERVATIONS];
 static uint32_t pmm_reservation_count = 0;
 
-void pmm_set_base_address(uint64_t base) {
+int pmm_set_base_address(uint64_t base) {
     uint64_t flags = spinlock_irqsave(&pmm_lock);
+    if (pmm_identity_established) {
+        spinlock_irqrestore(&pmm_lock, flags);
+        return PMM_BASE_ERR_ACTIVE;
+    }
+    if ((base & (PAGE_SIZE - 1)) != 0) {
+        spinlock_irqrestore(&pmm_lock, flags);
+        return PMM_BASE_ERR_UNALIGNED;
+    }
     pmm_base_address = base;
     spinlock_irqrestore(&pmm_lock, flags);
+    return 0;
 }
 
 uint64_t pmm_get_base_address(void) {
@@ -94,6 +107,7 @@ void pmm_init(uint8_t *bitmap, uint64_t total_frames) {
     free_frames_count = 0;
     last_search_idx = 1;
     pmm_base_address = 0;
+    pmm_identity_established = false;
     pmm_reservation_count = 0;
 
     /* Mark all frames used by default */
@@ -220,6 +234,9 @@ uint64_t pmm_alloc_frame(void) {
     }
 
     uint64_t addr = alloc_frame_in_window_unlocked(1, total_frames_count);
+    if (addr != PMM_FRAME_INVALID) {
+        pmm_identity_established = true;
+    }
     spinlock_irqrestore(&pmm_lock, flags);
     return addr;
 }
@@ -238,6 +255,9 @@ uint64_t pmm_alloc_frame_below(uint64_t max_phys) {
     }
 
     uint64_t addr = alloc_frame_in_window_unlocked(1, limit_frames);
+    if (addr != PMM_FRAME_INVALID) {
+        pmm_identity_established = true;
+    }
     spinlock_irqrestore(&pmm_lock, flags);
     return addr;
 }
@@ -294,6 +314,7 @@ uint64_t pmm_alloc_frames(size_t count) {
                     last_search_idx = (start_frame + count >= total_frames_count)
                                           ? 1
                                           : start_frame + count;
+                    pmm_identity_established = true;
                     uint64_t addr = pmm_base_address + start_frame * PAGE_SIZE;
                     spinlock_irqrestore(&pmm_lock, flags);
                     return addr;
@@ -337,6 +358,7 @@ int pmm_free_frame(uint64_t phys_addr) {
     int rc = validate_release_unlocked(frame_idx);
     if (rc == PMM_FREE_OK) {
         mark_frame_free_unlocked(frame_idx);
+        pmm_identity_established = true;
     }
     spinlock_irqrestore(&pmm_lock, flags);
     return rc;
@@ -369,6 +391,7 @@ int pmm_free_frames(uint64_t phys_addr, size_t count) {
     for (size_t i = 0; i < count; i++) {
         mark_frame_free_unlocked((phys_addr - pmm_base_address) / PAGE_SIZE + i);
     }
+    pmm_identity_established = true;
 
     spinlock_irqrestore(&pmm_lock, flags);
     return PMM_FREE_OK;

@@ -13,8 +13,18 @@
 #define PMM_FREE_ERR_RESERVED  -2
 #define PMM_FREE_ERR_STATE     -3
 
+/* pmm_set_base_address status codes. */
+#define PMM_BASE_ERR_ACTIVE    -1
+#define PMM_BASE_ERR_UNALIGNED -2
+
 void pmm_init(uint8_t *bitmap, uint64_t total_frames);
-void pmm_set_base_address(uint64_t base);
+/* Sets the physical address of frame 0, which defines frame identity: every
+   address the allocator issues or accepts is base + frame_index * PAGE_SIZE.
+   Production initializes with base 0 via pmm_init_from_mmap; rebasing is an
+   initialization-time operation for the host test harness and is rejected
+   once any frame has been allocated or released, so outstanding frames keep
+   their physical identity. */
+int  pmm_set_base_address(uint64_t base);
 uint64_t pmm_get_base_address(void);
 int  pmm_init_from_mmap(void);
 
