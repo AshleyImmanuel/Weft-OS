@@ -14,6 +14,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 option(ZEFITE_BUILD_KERNEL "Build bare-metal PE64 kernel and UEFI BOOTX64.EFI (requires MinGW x86_64)" ON)
 option(ZEFITE_BUILD_TESTS "Build unit, integration, and e2e test targets" ON)
 option(ZEFITE_RING3_SELFTEST "Compile the Ring 3 syscall/sysretq round-trip boot self-test into the kernel (TE01)" OFF)
+option(ZEFITE_TIMER_DRIFT_SELFTEST "Compile the sustained timer-accuracy probe into the kernel (IR04)" OFF)
 
 # Global freestanding bare-metal compilation flags
 set(KERNEL_C_FLAGS
@@ -121,6 +122,12 @@ set(ZEFITE_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/core/panic.c
     ${CMAKE_SOURCE_DIR}/kernel/core/identity.c
 )
+
+if(ZEFITE_TIMER_DRIFT_SELFTEST)
+    list(APPEND ZEFITE_CORE_SOURCES
+        ${CMAKE_SOURCE_DIR}/kernel/core/timer_drift.c
+    )
+endif()
 
 # Cross-subsystem policy coordination and runtime invariant monitoring
 set(ZEFITE_POLICY_SOURCES

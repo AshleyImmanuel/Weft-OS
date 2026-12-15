@@ -53,6 +53,9 @@
 #ifdef ZEFITE_RING3_SELFTEST
 #include "zefite/arch/x86_64/ring3_selftest.h"
 #endif
+#ifdef ZEFITE_TIMER_DRIFT_SELFTEST
+#include "zefite/core/timer_drift.h"
+#endif
 
 /* Modular Initialization Stages */
 
@@ -73,11 +76,13 @@ static void init_arch(void) {
     irq_init();
     kprintf("[IRQ] Interrupt subsystem and 8259 PIC initialized\n");
 
-    /* Probe Local APIC capability */
+    /* Probe Local APIC capability. Detection only: no APIC timer or IPI
+       implementation exists, so the system tick stays on the 8254 PIT
+       regardless of the CPUID result (IR04). */
     if (apic_supported()) {
-        kprintf("[CPU] Local APIC supported via CPUID\n");
+        kprintf("[CPU] Local APIC detected via CPUID (not used as system timer; 8254 PIT in use)\n");
     } else {
-        kprintf("[CPU] Local APIC not detected\n");
+        kprintf("[CPU] Local APIC not detected (8254 PIT provides the system tick)\n");
     }
 
     /* Verify kernel spinlock primitives */
@@ -514,6 +519,10 @@ void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t
 
 #ifdef ZEFITE_RING3_SELFTEST
     ring3_selftest_run((uint64_t)image_start, (uint64_t)image_end);
+#endif
+
+#ifdef ZEFITE_TIMER_DRIFT_SELFTEST
+    timer_drift_probe_start();
 #endif
 
     /* Production event pump + halt loop */

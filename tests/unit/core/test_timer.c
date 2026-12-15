@@ -10,9 +10,10 @@ void serial_puts(const char *str) {
     (void)str;
 }
 
-/* PIT stub for host testing without hardware ports */
-void pit_init(uint32_t frequency_hz) {
-    (void)frequency_hz;
+/* PIT stub for host testing without hardware ports: mirrors the real
+   pit_init contract of returning the effective on-wire rate. */
+uint32_t pit_init(uint32_t frequency_hz) {
+    return pit_effective_frequency_hz(pit_compute_divisor(frequency_hz));
 }
 
 static void test_timer_divisor_math(void) {
@@ -23,6 +24,61 @@ static void test_timer_divisor_math(void) {
     assert(pit_compute_divisor(2000000) == 1);  /* > base freq clamped to 1 */
 
     printf("[PASS] test_timer_divisor_math\n");
+}
+
+static void test_timer_effective_rate(void) {
+    /* The programmed divisor, not the request, defines the on-wire rate. */
+    assert(pit_effective_frequency_hz(0) == 0);
+    assert(pit_effective_frequency_hz(1) == 1193182);
+    assert(pit_effective_frequency_hz(1193) == 1000);    /* requested 1000 Hz */
+    assert(pit_effective_frequency_hz(11931) == 100);    /* requested 100 Hz */
+    assert(pit_effective_frequency_hz(1165) == 1024);    /* requested 1024 Hz */
+    assert(pit_effective_frequency_hz(0xFFFF) == 18);    /* saturating divisor */
+
+    /* Divisor and effective rate always describe the same hardware clock. */
+    for (uint32_t req = 19; req <= 1000; req += 13) {
+        uint16_t div = pit_compute_divisor(req);
+        uint32_t eff = pit_effective_frequency_hz(div);
+        assert(eff >= 1);
+        uint64_t low = (uint64_t)PIT_BASE_FREQ / (div + 1U) + 1U;
+        uint64_t high = (uint64_t)PIT_BASE_FREQ / div + 1U;
+        assert((uint64_t)eff >= low && (uint64_t)eff <= high);
+    }
+
+    printf("[PASS] test_timer_effective_rate\n");
+}
+
+static void test_timer_programmed_rate_uptime(void) {
+    /* 1024 Hz requested -> divisor 1165 -> on-wire 1024.192 Hz. After
+       102419 ticks the exact conversion reads 100000 ms; the integer-Hz
+       conversion would read 100018 ms (18 ms of drift per 100 s). */
+    uint16_t div = pit_compute_divisor(1024);
+    assert(div == 1165);
+    assert(timer_ticks_to_uptime_ms_divisor(102419, div) == 100000);
+    assert(timer_ticks_to_uptime_ms(102419, 1024) == 100018);
+    assert(timer_ticks_to_uptime_ms_divisor(0, div) == 0);
+    assert(timer_ticks_to_uptime_ms_divisor(100, 0) == 0);
+
+    /* timer_get_uptime_ms uses the programmed rate through timer_init. */
+    timer_init(1024);
+    assert(timer_get_frequency() == 1024);
+    for (int i = 0; i < 102419; i++) {
+        timer_on_tick();
+    }
+    assert(timer_get_ticks() == 102419);
+    assert(timer_get_uptime_ms() == 100000);
+
+    /* Clamped request: 10 Hz cannot be programmed; the subsystem reports
+       and converts at the effective saturating rate (~18.2 Hz). */
+    timer_init(10);
+    assert(timer_get_frequency() == 18);
+    for (int i = 0; i < 182; i++) {
+        timer_on_tick();
+    }
+    assert(timer_get_uptime_ms() == 9996);
+
+    timer_init(100);
+    printf("[PASS] test_timer_programmed_rate_uptime\n");
 }
 
 static void test_timer_monotonicity(void) {
@@ -338,7 +394,9 @@ static void test_timer_overflow_guards(void) {
 int main(void) {
     printf("Running Zefite OS Unit Tests: Timer Subsystem and 8254 PIT\n");
     test_timer_divisor_math();
+    test_timer_effective_rate();
     test_timer_monotonicity();
+    test_timer_programmed_rate_uptime();
     test_timer_one_shot_event();
     test_timer_periodic_events();
     test_timer_cancel();

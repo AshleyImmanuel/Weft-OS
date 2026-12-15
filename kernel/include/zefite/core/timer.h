@@ -33,6 +33,10 @@ uint32_t timer_get_frequency(void);
 
 int      timer_ms_to_ticks(uint64_t ms, uint32_t frequency_hz, uint64_t *out_ticks);
 uint64_t timer_ticks_to_uptime_ms(uint64_t ticks, uint32_t frequency_hz);
+/* Exact conversion when the rate is known as a PIT divisor (on-wire rate is
+   PIT_BASE_FREQ / divisor); avoids the accumulated drift of an integer-Hz
+   approximation of the programmed rate. */
+uint64_t timer_ticks_to_uptime_ms_divisor(uint64_t ticks, uint16_t divisor);
 uint64_t timer_compute_sleep_deadline(uint64_t now_ms, uint64_t delay_ms);
 
 int  timer_register_event(timer_event_t *event, uint64_t delay_ms, uint64_t interval_ms, timer_callback_t callback, void *context);

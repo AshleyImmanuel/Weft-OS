@@ -139,6 +139,29 @@ jobs:
             -SkipBuild `
             -ExpectRing3Selftest
 
+      - name: Build timer drift probe kernel
+        run: |
+          cmake -B build-timerdrift -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF -DZEFITE_TIMER_DRIFT_SELFTEST=ON
+          cmake --build build-timerdrift --target zefite_kernel zefite_efi -j"$(nproc)"
+
+      - name: Build timer drift probe Live USB image
+        shell: pwsh
+        run: |
+          ./scripts/build_usb_image.ps1 `
+            -MkUsbPath build-tools/mkzefite_usb `
+            -KernelPath build-timerdrift/zefite_kernel.bin `
+            -EfiPath build-timerdrift/BOOTX64.EFI `
+            -SkipBuild
+
+      - name: Boot timer drift probe (sustained uptime vs wall clock)
+        shell: pwsh
+        run: |
+          ./scripts/test_qemu_usb.ps1 `
+            -TimeoutSeconds 60 `
+            -TimerDriftSeconds 20 `
+            -MkUsbPath build-tools/mkzefite_usb `
+            -SkipBuild
+
   windows-mingw-native:
     name: Native Windows MinGW-w64 Full Build & CTest
     runs-on: windows-latest

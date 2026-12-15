@@ -4,6 +4,7 @@ param (
     [string]$OvmfVars,
     [switch]$Graphics,
     [switch]$ExpectRing3Selftest,
+    [ValidateRange(0, 600)][int]$TimerDriftSeconds = 0,
     [string]$MkUsbPath,
     [switch]$SkipBuild
 )
@@ -117,6 +118,21 @@ try {
                 (!$ExpectRing3Selftest -or $selftestReady)) -or $proc.HasExited) { break }
         Start-Sleep -Milliseconds 200
     } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+
+    if ($TimerDriftSeconds -gt 0 -and !$proc.HasExited) {
+        # Sustained-run reference window (IR04): compare the guest uptime
+        # advance over this wall-clock window against the wall clock itself.
+        $driftWallStartMs = $timer.Elapsed.TotalMilliseconds
+        $serialText = if ($serial) { $serial } else { "" }
+        $armed = [regex]::Match($serialText, 'probe armed at uptime_ms=(\d+)')
+        $driftGuestStartMs = if ($armed.Success) { [int64]$armed.Groups[1].Value } else { 0 }
+        while ($timer.Elapsed.TotalMilliseconds - $driftWallStartMs -lt $TimerDriftSeconds * 1000) {
+            if ($proc.HasExited) { break }
+            Start-Sleep -Milliseconds 200
+            $serial = Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue
+        }
+        $driftWallMs = $timer.Elapsed.TotalMilliseconds - $driftWallStartMs
+    }
 } finally {
     if ($proc) {
         if (!$proc.HasExited) { $proc.Kill() }
@@ -146,6 +162,18 @@ if ($ExpectRing3Selftest) {
     if (!$serial.Contains("[RING3_SELFTEST_OK]")) { throw "The Ring 3 round-trip self-test completion marker is missing from $log." }
     if (!$serial.Contains("[RING3_SELFTEST_DONE]")) { throw "The Ring 3 round-trip self-test did not resume the boot thread. See $log." }
     Write-Host "[PASS] The kernel completed a full Ring 3 syscall/sysretq round trip through the production entry stub."
+}
+if ($TimerDriftSeconds -gt 0) {
+    if (!$driftWallMs) { throw "The timer drift reference window did not run; QEMU exited early. See $log." }
+    $serialText = if ($serial) { $serial } else { "" }
+    $driftSamples = [regex]::Matches($serialText, '\[TIMER_DRIFT\] uptime_ms=(\d+)')
+    if ($driftSamples.Count -lt 3) { throw "The timer drift probe produced fewer than 3 samples in $log." }
+    $driftGuestMs = [int64]$driftSamples[$driftSamples.Count - 1].Groups[1].Value - $driftGuestStartMs
+    $ratio = $driftGuestMs / [double]$driftWallMs
+    if ($ratio -lt 0.5 -or $ratio -gt 1.5) {
+        throw ("Guest uptime advanced {0} ms against a {1:0} ms wall-clock window (ratio {2:0.00}). See $log." -f $driftGuestMs, $driftWallMs, $ratio)
+    }
+    Write-Host ("[PASS] Guest uptime advanced {0} ms against a {1:0} ms wall-clock window over a sustained run (ratio {2:0.00})." -f $driftGuestMs, $driftWallMs, $ratio)
 }
 if ($Graphics) { Write-Host "[PASS] The kernel initialized the 32-bpp framebuffer on emulated VGA." }
 Write-Host "[PASS] The live USB kernel accepted the firmware handoff and read /etc/version from the read-only live root. The disposable read-only disk digest matched."

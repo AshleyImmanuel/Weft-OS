@@ -7,6 +7,7 @@
 static uint64_t monotonic_ticks = 0;
 static uint64_t dispatch_seq = 0;
 static uint32_t configured_frequency = TIMER_DEFAULT_FREQ_HZ;
+static uint16_t configured_divisor = 0;
 static timer_event_t *event_list_head = NULL;
 static timer_tick_hook_fn global_tick_hook = NULL;
 static spinlock_t timer_lock = SPINLOCK_INIT;
@@ -62,6 +63,23 @@ uint64_t timer_ticks_to_uptime_ms(uint64_t ticks, uint32_t frequency_hz) {
     return q * 1000ULL + rem_ms;
 }
 
+/* Exact tick-to-millisecond conversion for a rate known only as a PIT
+   divisor: the on-wire frequency is PIT_BASE_FREQ / divisor, which rounds
+   badly when stored as an integer Hz and accumulates drift. Falls back to
+   the Hz-based conversion if the scaled product would overflow. */
+uint64_t timer_ticks_to_uptime_ms_divisor(uint64_t ticks, uint16_t divisor) {
+    if (divisor == 0) {
+        return 0;
+    }
+
+    uint64_t scaled = (uint64_t)divisor * 1000ULL;
+    if (ticks > (UINT64_MAX - PIT_BASE_FREQ / 2U) / scaled) {
+        return timer_ticks_to_uptime_ms(ticks, pit_effective_frequency_hz(divisor));
+    }
+
+    return (ticks * scaled + (uint64_t)(PIT_BASE_FREQ / 2U)) / (uint64_t)PIT_BASE_FREQ;
+}
+
 uint64_t timer_compute_sleep_deadline(uint64_t now_ms, uint64_t delay_ms) {
     if (delay_ms > UINT64_MAX - now_ms) {
         return UINT64_MAX;
@@ -79,8 +97,17 @@ void timer_init(uint32_t frequency_hz) {
     if (frequency_hz == 0) {
         frequency_hz = TIMER_DEFAULT_FREQ_HZ;
     }
+
+    /* The divisor and effective rate come from the same pure computations
+       pit_init applies, so the stored conversion rate matches the hardware
+       programming exactly. Ticks are reset before the channel is
+       programmed, as before. */
+    uint16_t divisor = pit_compute_divisor(frequency_hz);
+    uint32_t effective_hz = pit_effective_frequency_hz(divisor);
+
     uint64_t flags = spinlock_irqsave(&timer_lock);
-    configured_frequency = frequency_hz;
+    configured_frequency = effective_hz;
+    configured_divisor = divisor;
     monotonic_ticks = 0;
     dispatch_seq++;
     if (dispatch_seq == 0) {
@@ -168,8 +195,13 @@ uint64_t timer_get_ticks(void) {
 uint64_t timer_get_uptime_ms(void) {
     uint64_t flags = spinlock_irqsave(&timer_lock);
     uint64_t ticks = monotonic_ticks;
+    uint16_t divisor = configured_divisor;
     uint32_t freq = configured_frequency;
     spinlock_irqrestore(&timer_lock, flags);
+
+    if (divisor != 0) {
+        return timer_ticks_to_uptime_ms_divisor(ticks, divisor);
+    }
     return timer_ticks_to_uptime_ms(ticks, freq);
 }
 

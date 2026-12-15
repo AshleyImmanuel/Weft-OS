@@ -491,14 +491,15 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## IR04 · Architectural gap · Medium
 
-- Owner items: 114,296-297. Status: OPEN.
+- Owner items: 114,296-297. Status: RESOLVED with limits.
 - Source: kernel/core/timer.c:19,24,80; kernel/arch/x86_64/pit.c:12,18; kernel/include/zefite/arch/x86_64/pit.h:20; kernel/kernel_main.c:68,73.
 - Functions or target: timer_init, pit_init, pit_compute_divisor, timer_get_uptime_ms, init_arch.
 - Execution path, root cause and observed behavior: Boot selects the PIC before the APIC probe. PIT divides its clock using an integer divisor, while uptime uses the requested frequency.
 - Expected behavior and consequence: The documented controller and effective timer frequency must match the active hardware. Unsupported frequencies can accumulate timing error.
 - Proposed action: Define supported PIT frequencies and report the programmed rate. Gate APIC selection on actual implementation.
+- Fix: `pit.h` documents the divisor bounds (requested rates below ~18.2 Hz saturate at 0xFFFF, above `PIT_BASE_FREQ` clamp to 1) and adds `pit_effective_frequency_hz`; `pit_init` returns the effective on-wire rate and the boot line prints divisor plus requested and effective rates; the timer stores the programmed divisor and `timer_get_uptime_ms` converts exactly through `timer_ticks_to_uptime_ms_divisor` (`ticks*divisor*1000/PIT_BASE_FREQ`), removing the integer-Hz drift; `timer_get_frequency` reports the effective rate; the Local APIC boot message states detection only — the system tick stays on the 8254 PIT because no APIC timer is implemented.
 - Regression check: Compare register programming and elapsed guest ticks against an independent time reference over a sustained run.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: RESOLVED with limits. PASS: extended `unit_tests_timer` (divisor pins for known requests, effective-rate bounds, exact-vs-Hz conversion at 1024 Hz — 102419 ticks read 100000 ms exactly where the integer-Hz path reads 100018 ms, clamped-request uptime at the saturating rate); 141/141 CTest; the sustained-run regression ran in QEMU — a flag-gated probe (`ZEFITE_TIMER_DRIFT_SELFTEST`, off by default) emitted one uptime sample per second and `test_qemu_usb.ps1 -TimerDriftSeconds 20` compared guest advance against a wall-clock window (19999 ms guest vs 20071 ms wall, ratio 1.00, gate 0.5-1.5); determinism pairs kernel `3CAE8EEA`/EFI `A80CE581` (standard, new invariants) and `8EE298E3`/`4A109FA7` (probe); headless+VGA boots; the Ring 3 selftest re-verified on the new kernel. Limits: the drift gate catches gross rate errors, not sub-percent drift (TCG pacing is coarse; the gate tolerates 0.5-1.5x); the exact conversion falls back to the integer-Hz path beyond 64-bit scaling range (~480,000 years at 100 Hz); sub-tick deadline quantization is inherent and unchanged; the CI drift gate first executes on the next run of this branch merged to main. [Phase report](../docs/phase-reports/PHASE_REPORT_AUDIT_IR04.md)
 
 ## FS05 · Potential defect · High
 
