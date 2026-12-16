@@ -525,14 +525,14 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## AR02 · Architectural gap · Low
 
-- Owner items: 344-345. Status: OPEN.
-- Source: kernel/core/device.c:1; kernel/drivers/device.c:1; kernel/core/fault.c:1; kernel/mm/fault.c:1; CMakeLists.txt:71,119.
+- Owner items: 344-345. Status: RESOLVED. The remediation pre-dated this closure: the parallel pair was already removed on main by `5be6178` and no code change was required.
+- Source: kernel/core/device.c:1; kernel/drivers/device.c:1; kernel/core/fault.c:1; kernel/mm/fault.c:1; CMakeLists.txt:71,119 (line numbers as recorded at audit commit `ddfc012`).
 - Functions or target: device_unregister, page_fault_dispatch (parallel implementations).
-- Execution path, root cause and observed behavior: The published tree contains two extra C implementations for device/fault. Neither appears in the generated compile database. The production variants are drivers/device.c and mm/fault.c. The corresponding pairs have different Git blob IDs.
+- Execution path, root cause and observed behavior: The tree audited in `ddfc012` (Dec 10, 2026) contained two extra C implementations for device/fault, absent from the generated compile database. The production variants are drivers/device.c and mm/fault.c. `5be6178` (Dec 12, 2026) removed `kernel/core/device.c` (444 lines) and `kernel/core/fault.c` (131 lines); the historical source checkout is preserved at `5be6178^`.
 - Expected behavior and consequence: Parallel, divergent implementations obscure which code is shipped and tested.
 - Proposed action: Review non-CMake consumers before any removal. Keep the compiled implementation authoritative in audits.
 - Regression check: Compare per-target compile database paths with git ls-files. Preserve the historical source checkout.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: PASS, docs-only closure. Removal verified on main; no tracked reference to either removed path remains outside historical phase reports and this audit entry (`.wake/` backups are local ignored artifacts). Consumer review: every CMake target (root, tests/unit/*, tests/integration, tools) references only the authoritative pair; `device_unregister` is defined once (kernel/drivers/device.c:138), `page_fault_dispatch` once (kernel/mm/fault.c) with callers in arch/x86_64/exceptions.c and syscall/uaccess.c. Focused regression run against build/b02 compile_commands.json (292 TUs): only kernel/drivers/device.c and kernel/mm/fault.c appear for this class; comparing all 274 tracked kernel/tests/tools .c files against the database leaves exactly kernel/arch/x86_64/ring3_selftest.c and kernel/core/timer_drift.c, both wired under the ZEFITE_RING3_SELFTEST and ZEFITE_TIMER_DRIFT_SELFTEST option gates (CMakeLists.txt:77,129) and QEMU-proven in TE01/IR04 — intentional flag-gated selftests, not orphans. 141/141 CTest at the closure commit; all six CI workflows green on `20f81e1`. [Phase report](../docs/phase-reports/PHASE_REPORT_AUDIT_AR02.md)
 
 ## BL01 · Architectural gap · Medium
 
