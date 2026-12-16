@@ -63,3 +63,76 @@ Production sources carry 83 `ZEFITE_HOST_TEST` conditionals across 36 files (inv
 | Power/probe and misc (hw_matrix.c, hw_power.c, image_builder.c, kstring) | Probes return canned results; image building and string helpers run natively | HW matrix honesty verified in every boot log; image determinism hashes per release |
 
 **Residual gaps (tracked, not closed by this revision):** no repeatable QEMU test yet drives a full production Ring 3 syscall/sysretq round trip (the UA01 probe covers fault containment; production Ring 3 user-task bring-up is a separate phase); Tier 4 physical-media tests remain unavailable in this environment.
+
+---
+
+## 4. Contributor Testing Kit (revised 16 December 2026)
+
+Entry points for each tier. Every command in this section was executed at this
+revision (results in the [TK01 phase report](../phase-reports/PHASE_REPORT_AUDIT_TK01.md));
+harness internals are documented in the fuzzing phase reports, not restated here.
+
+### Tier 1 and 2: host suite
+
+```text
+cmake -B build -G Ninja -DZEFITE_BUILD_KERNEL=OFF
+cmake --build build -j8
+ctest --test-dir build --output-on-failure -j8
+```
+
+Host-only configure, 144 tests at this revision, full run about two minutes.
+CI runs the same configure on Linux under both gcc and clang
+([ci.yml](../../.github/workflows/ci.yml), job `host-tests-linux`); that job is
+the gate a local run approximates. A configured tree without
+`ZEFITE_BUILD_KERNEL=OFF` also builds the kernel image and its tools.
+
+### Fuzzing
+
+Deterministic fuzz targets are part of the 144-test CTest suite and need no
+extra steps: `unit_tests_fuzz_net` (DNS/DHCP and the five header parsers),
+`unit_tests_fuzz_dispatch` (ingress dispatch with transmit capture) and
+`fuzz_dispatch_standalone` (the libFuzzer harness driven deterministically).
+Failures print the failing seed, iteration and PRNG state for reproduction.
+
+The coverage-guided engine run lives in CI ([FZ04 report](../phase-reports/PHASE_REPORT_AUDIT_FZ04.md)):
+clang with libFuzzer+ASan+UBSan, `-runs=200000`, in the
+[Sanitizers workflow](../../.github/workflows/sanitizers-and-static-analysis.yml).
+To reproduce locally where clang is available:
+
+```text
+cmake -B build-libfuzzer -G Ninja -DZEFITE_BUILD_KERNEL=OFF \
+  -DZEFITE_ENABLE_LIBFUZZER=ON -DCMAKE_C_COMPILER=clang \
+  -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1"
+cmake --build build-libfuzzer --target fuzz_dispatch_libfuzzer
+ctest --test-dir build-libfuzzer -R "^fuzz_dispatch_libfuzzer$" --output-on-failure
+```
+
+A crashing input saved by libFuzzer replays through the same binary, and the
+standalone deterministic driver covers the harness invariants on a gcc host.
+
+### Tier 3: QEMU boot gate
+
+- Full kernel image build: `powershell -ExecutionPolicy Bypass -File scripts/build.ps1`
+  (wraps `cmake -B build -G Ninja` and `cmake --build build`; produces
+  `build/zefite_kernel.exe` and `build/zefite_kernel.bin`).
+- Headless boot smoke: `powershell -ExecutionPolicy Bypass -File scripts/test_qemu.ps1`.
+  Requires `qemu-system-x86_64` on PATH; without it the script exits 2 with
+  `[STATUS: BLOCKED]` (verified behavior). It builds first if the kernel
+  binary is missing.
+- CI boots the live USB image on every push that touches `kernel/**`,
+  `cmake/**` or the root `CMakeLists.txt`
+  ([Live USB Reproducibility & E2E](../../.github/workflows/live-usb-and-e2e.yml)),
+  then runs [`audit/observe_boot.py`](../../audit/observe_boot.py) as the QMP
+  register-observation gate. A host-suite pass never substitutes for this tier
+  (Section 3).
+
+### What each workflow proves
+
+| Workflow | Evidence |
+|---|---|
+| [Zefite OS CI](../../.github/workflows/ci.yml) | Full CTest suite on Linux (gcc and clang); kernel and UEFI `BOOTX64.EFI` cross-build with a QEMU OVMF boot |
+| [Sanitizers & Static Analysis](../../.github/workflows/sanitizers-and-static-analysis.yml) | Whole CTest suite under ASan+UBSan; coverage-guided libFuzzer dispatch run; freestanding C17 syntax/warning audit and cppcheck |
+| [CodeQL SAST Analysis](../../.github/workflows/codeql.yml) | Static security analysis of the kernel sources |
+| [Security Boundaries & Hygiene](../../.github/workflows/security-and-hygiene.yml) | Boundary and hygiene policy gates |
+| [Reproducibility, Docs & Policy Gates](../../.github/workflows/reproducibility-and-docs.yml) | Documentation and reproducibility policy gates |
+| [Live USB Reproducibility & E2E](../../.github/workflows/live-usb-and-e2e.yml) | Live USB image build determinism and boot E2E on kernel-touching pushes |
