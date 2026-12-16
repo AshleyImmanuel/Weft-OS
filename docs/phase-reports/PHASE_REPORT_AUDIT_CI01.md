@@ -37,13 +37,16 @@ cancel-in-progress` keeps repeated pushes on the same ref cheap.
 
 - YAML parses and the resolved push path list matches the intent
   (`python -c "import yaml; ..."`).
-- The push of this commit itself triggers the workflow through the workflow-file
-  path entry, exercising the edited definition end to end; result recorded
-  below after the run.
+- The push of this commit itself triggered the workflow through the workflow-file
+  path entry, exercising the edited definition end to end: Live USB
+  Reproducibility & E2E completed successfully on `2dad783` (cross-build,
+  deterministic image, SHA-256 parity, OVMF boot, guest E2E suites).
 - No kernel or host code changed; the host suite was not re-run locally (no
   behavior change outside CI definition).
 
 ## Outcome
 
-CI result on the push: see the FINDINGS.md IR05 note and the session record.
-Future kernel-only pushes now start the boot gate.
+All six CI workflows green on `2dad783` (Zefite OS CI, Live USB Reproducibility
+& E2E, Sanitizers & Static Analysis, Security Boundaries & Hygiene,
+Reproducibility Docs & Policy Gates, CodeQL SAST Analysis), confirmed via
+`gh run list`. Future kernel-only pushes now start the boot gate.
