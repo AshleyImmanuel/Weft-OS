@@ -38,11 +38,14 @@ Two build modes come from one file:
 ## CI
 
 `sanitizers-and-static-analysis.yml` gains a `libfuzzer-dispatch` job on
-ubuntu-24.04: configure with clang and
-`-fsanitize=fuzzer,address,undefined`, build only
-`fuzz_dispatch_libfuzzer`, and run it through ctest. A failure prints the
-offending input and reproduces locally with the standalone driver plus the
-deterministic seeds, or with libFuzzer itself where clang is available.
+ubuntu-24.04: configure with clang, ASan+UBSan in the global C flags, and
+`-fsanitize=fuzzer` scoped to the engine target only — in the global flags
+the fuzzer runtime's own `main()` breaks CMake's compiler check with a
+duplicate-symbol link. The job builds only `fuzz_dispatch_libfuzzer` and
+runs it through ctest (`-runs=200000 -max_total_time=180 -max_len=640`).
+A failure prints the offending input and reproduces locally with the
+standalone driver plus the deterministic seeds, or with libFuzzer itself
+where clang is available.
 
 ## Verification
 
