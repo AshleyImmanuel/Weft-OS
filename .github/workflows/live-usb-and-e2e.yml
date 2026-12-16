@@ -4,11 +4,12 @@ on:
   push:
     branches: [ "main" ]
     paths:
-      - "kernel/live/**"
-      - "kernel/hw/**"
-      - "kernel/installer/**"
-      - "kernel/bootmgr/**"
-      - "kernel/arch/x86_64/**"
+      # Every tree that feeds zefite_kernel.bin / BOOTX64.EFI: all kernel
+      # subtrees, the cross toolchain, and the root build definition that
+      # carries kernel compile flags.
+      - "kernel/**"
+      - "cmake/**"
+      - "CMakeLists.txt"
       - "tools/mkusb/**"
       - "scripts/**"
       - "tests/e2e/**"
