@@ -6,7 +6,10 @@
 #include "zefite/errno.h"
 #include "zefite/net/netdev.h"
 #include "zefite/net/ethernet.h"
+#include "zefite/net/arp.h"
 #include "zefite/net/ipv4.h"
+#include "zefite/net/udp.h"
+#include "zefite/net/tcp.h"
 #include "zefite/net/dhcp.h"
 #include "zefite/net/dns.h"
 #include "zefite/timer.h"
@@ -422,6 +425,447 @@ static void fuzz_dhcp_once(const fuzz_packet_t* seed) {
     }
 }
 
+/* ==================== FZ02: Ethernet/ARP/IPv4/UDP/TCP stack parsers ==================== */
+
+#define FUZZ_STACK_ITERATIONS 60000
+
+/* Wire headers are dereferenced through these views inside the parsers; the
+   union base keeps packed-struct member accesses well-aligned under UBSan. */
+typedef union {
+    ipv4_header_t ipv4;
+    udp_header_t  udp;
+    tcp_header_t  tcp;
+    arp_header_t  arp;
+    uint8_t       bytes[640];
+} fuzz_stack_buf_t;
+
+/* Reports the failing iteration only when an invariant is actually broken. */
+#define FUZZ_ASSERT_INV(cond) do { \
+    if (!(cond)) { \
+        fuzz_fail_report(); \
+        TEST_ASSERT(cond); \
+    } \
+} while(0)
+
+static void fuzz_build_eth_seeds(fuzz_packet_t* seeds, size_t* out_count) {
+    size_t n = 0;
+    fuzz_packet_t* s;
+
+    /* Broadcast IPv4 frame with payload */
+    s = &seeds[n++];
+    memset(s->data, 0, sizeof(s->data));
+    memset(s->data, 0xFF, 6);
+    memcpy(&s->data[6], "\x52\x54\x00\xf0\x01\x99", 6);
+    s->data[12] = 0x08; s->data[13] = 0x00;
+    for (size_t i = 14; i < 30; i++) {
+        s->data[i] = (uint8_t)i;
+    }
+    s->len = 30;
+
+    /* Unicast ARP frame */
+    s = &seeds[n++];
+    memcpy(s->data, "\x52\x54\x00\xaa\xbb\xcc", 6);
+    memcpy(&s->data[6], "\x52\x54\x00\xf0\x01\x99", 6);
+    s->data[12] = 0x08; s->data[13] = 0x06;
+    for (size_t i = 14; i < 42; i++) {
+        s->data[i] = (uint8_t)(i * 7);
+    }
+    s->len = 42;
+
+    /* Multicast destination, IPv6 ethertype */
+    s = &seeds[n++];
+    memcpy(s->data, "\x01\x00\x5e\x00\x00\x01", 6);
+    memcpy(&s->data[6], "\x52\x54\x00\xf0\x01\x99", 6);
+    s->data[12] = 0x86; s->data[13] = 0xDD;
+    for (size_t i = 14; i < 22; i++) {
+        s->data[i] = 0xA5;
+    }
+    s->len = 22;
+
+    /* Exact header length, zero payload */
+    s = &seeds[n++];
+    memcpy(s->data, "\x52\x54\x00\xaa\xbb\xcc", 6);
+    memcpy(&s->data[6], "\x52\x54\x00\xf0\x01\x99", 6);
+    s->data[12] = 0x08; s->data[13] = 0x00;
+    s->len = 14;
+
+    /* One payload byte */
+    s = &seeds[n++];
+    memcpy(s->data, "\x52\x54\x00\xaa\xbb\xcc", 6);
+    memcpy(&s->data[6], "\x52\x54\x00\xf0\x01\x99", 6);
+    s->data[12] = 0x08; s->data[13] = 0x00;
+    s->data[14] = 0x01;
+    s->len = 15;
+
+    *out_count = n;
+}
+
+static void fuzz_build_arp_seeds(fuzz_packet_t* seeds, size_t* out_count) {
+    size_t n = 0;
+    fuzz_stack_buf_t b;
+
+    /* Request targeted at our address (reply path, no transmit ops) */
+    memset(&b, 0, sizeof(b));
+    b.arp.htype = net_htons(ARP_HTYPE_ETHERNET);
+    b.arp.ptype = net_htons(ARP_PTYPE_IPV4);
+    b.arp.hlen = ARP_HLEN_ETHERNET;
+    b.arp.plen = ARP_PLEN_IPV4;
+    b.arp.opcode = net_htons(ARP_OP_REQUEST);
+    memcpy(b.arp.sender_mac, "\x52\x54\x00\x11\x22\x33", 6);
+    b.arp.sender_ip = net_ipv4(10, 0, 0, 1);
+    b.arp.target_ip = net_ipv4(10, 0, 0, 5);
+    memcpy(seeds[n].data, b.bytes, sizeof(arp_header_t));
+    seeds[n].len = sizeof(arp_header_t);
+    n++;
+
+    /* Request for another host (learn-only path) */
+    b.arp.target_ip = net_ipv4(10, 0, 0, 99);
+    memcpy(seeds[n].data, b.bytes, sizeof(arp_header_t));
+    seeds[n].len = sizeof(arp_header_t);
+    n++;
+
+    /* Reply (learn-only path) */
+    b.arp.opcode = net_htons(ARP_OP_REPLY);
+    b.arp.target_ip = net_ipv4(10, 0, 0, 5);
+    memcpy(seeds[n].data, b.bytes, sizeof(arp_header_t));
+    seeds[n].len = sizeof(arp_header_t);
+    n++;
+
+    /* Broadcast sender MAC is rejected */
+    memset(b.arp.sender_mac, 0xFF, 6);
+    b.arp.opcode = net_htons(ARP_OP_REQUEST);
+    memcpy(seeds[n].data, b.bytes, sizeof(arp_header_t));
+    seeds[n].len = sizeof(arp_header_t);
+    n++;
+
+    /* Truncated header */
+    memcpy(seeds[n].data, seeds[0].data, 16);
+    seeds[n].len = 16;
+    n++;
+
+    *out_count = n;
+}
+
+static void fuzz_build_ipv4_seeds(fuzz_packet_t* seeds, size_t* out_count) {
+    size_t n = 0;
+    fuzz_stack_buf_t b;
+
+    /* Valid UDP-in-IPv4, checksum verified by the parser */
+    memset(&b, 0, sizeof(b));
+    b.bytes[0] = 0x45;
+    b.bytes[2] = 0; b.bytes[3] = 32;
+    b.bytes[8] = 64;
+    b.bytes[9] = 17;
+    b.ipv4.checksum = ipv4_header_checksum(&b.ipv4);
+    memcpy(seeds[n].data, b.bytes, 32);
+    seeds[n].len = 32;
+    n++;
+
+    /* Minimal ICMP packet, zero payload */
+    memset(&b, 0, sizeof(b));
+    b.bytes[0] = 0x45;
+    b.bytes[2] = 0; b.bytes[3] = 20;
+    b.bytes[8] = 64;
+    b.bytes[9] = 1;
+    b.ipv4.checksum = ipv4_header_checksum(&b.ipv4);
+    memcpy(seeds[n].data, b.bytes, 20);
+    seeds[n].len = 20;
+    n++;
+
+    /* IHL 6 with four option bytes */
+    memset(&b, 0, sizeof(b));
+    b.bytes[0] = 0x46;
+    b.bytes[2] = 0; b.bytes[3] = 24;
+    b.bytes[8] = 64;
+    b.bytes[9] = 6;
+    for (size_t i = 20; i < 24; i++) {
+        b.bytes[i] = 0x01;
+    }
+    b.ipv4.checksum = ipv4_header_checksum(&b.ipv4);
+    memcpy(seeds[n].data, b.bytes, 24);
+    seeds[n].len = 24;
+    n++;
+
+    /* More-fragments flag set */
+    memset(&b, 0, sizeof(b));
+    b.bytes[0] = 0x45;
+    b.bytes[2] = 0; b.bytes[3] = 20;
+    b.bytes[6] = 0x20;
+    b.bytes[8] = 64;
+    b.bytes[9] = 17;
+    b.ipv4.checksum = ipv4_header_checksum(&b.ipv4);
+    memcpy(seeds[n].data, b.bytes, 20);
+    seeds[n].len = 20;
+    n++;
+
+    /* Truncated header */
+    memcpy(seeds[n].data, seeds[0].data, 16);
+    seeds[n].len = 16;
+    n++;
+
+    *out_count = n;
+}
+
+static void fuzz_build_udp_seeds(fuzz_packet_t* seeds, size_t* out_count) {
+    size_t n = 0;
+    fuzz_stack_buf_t b;
+
+    /* Valid 4-byte payload */
+    memset(&b, 0, sizeof(b));
+    b.udp.src_port = net_htons(53);
+    b.udp.dest_port = net_htons(1234);
+    b.udp.length = net_htons(12);
+    memcpy(seeds[n].data, b.bytes, 12);
+    seeds[n].data[8] = 0xDE; seeds[n].data[9] = 0xAD;
+    seeds[n].data[10] = 0xBE; seeds[n].data[11] = 0xEF;
+    seeds[n].len = 12;
+    n++;
+
+    /* Header only */
+    b.udp.length = net_htons(8);
+    memcpy(seeds[n].data, b.bytes, 8);
+    seeds[n].len = 8;
+    n++;
+
+    /* Zero length is rejected */
+    b.udp.length = 0;
+    memcpy(seeds[n].data, b.bytes, 8);
+    seeds[n].len = 8;
+    n++;
+
+    /* Truncated header */
+    memcpy(seeds[n].data, seeds[0].data, 7);
+    seeds[n].len = 7;
+    n++;
+
+    *out_count = n;
+}
+
+static void fuzz_build_tcp_seeds(fuzz_packet_t* seeds, size_t* out_count) {
+    size_t n = 0;
+    fuzz_stack_buf_t b;
+
+    /* Bare SYN */
+    memset(&b, 0, sizeof(b));
+    b.tcp.src_port = net_htons(51000);
+    b.tcp.dest_port = net_htons(80);
+    b.tcp.seq_num = net_htonl(0x1000);
+    b.tcp.data_offset_res = 0x50;
+    b.tcp.flags = TCP_FLAG_SYN;
+    b.tcp.window_size = net_htons(1000);
+    memcpy(seeds[n].data, b.bytes, 20);
+    seeds[n].len = 20;
+    n++;
+
+    /* Twelve option bytes plus payload */
+    memset(&b, 0, sizeof(b));
+    b.tcp.src_port = net_htons(51000);
+    b.tcp.dest_port = net_htons(80);
+    b.tcp.data_offset_res = 0x80;
+    b.tcp.flags = TCP_FLAG_SYN | TCP_FLAG_ACK;
+    b.tcp.window_size = net_htons(1000);
+    for (size_t i = 20; i < 32; i++) {
+        b.bytes[i] = 0x01;
+    }
+    memcpy(seeds[n].data, b.bytes, 36);
+    seeds[n].data[32] = 0xCA; seeds[n].data[33] = 0xFE;
+    seeds[n].data[34] = 0xBA; seeds[n].data[35] = 0xBE;
+    seeds[n].len = 36;
+    n++;
+
+    /* RST/ACK with payload */
+    memset(&b, 0, sizeof(b));
+    b.tcp.src_port = net_htons(80);
+    b.tcp.dest_port = net_htons(51000);
+    b.tcp.data_offset_res = 0x50;
+    b.tcp.flags = TCP_FLAG_RST | TCP_FLAG_ACK;
+    memcpy(seeds[n].data, b.bytes, 26);
+    seeds[n].data[20] = 0x01; seeds[n].data[21] = 0x02;
+    seeds[n].data[22] = 0x03; seeds[n].data[23] = 0x04;
+    seeds[n].data[24] = 0x05; seeds[n].data[25] = 0x06;
+    seeds[n].len = 26;
+    n++;
+
+    /* Zero data offset is rejected */
+    memset(&b, 0, sizeof(b));
+    b.tcp.src_port = net_htons(51000);
+    b.tcp.dest_port = net_htons(80);
+    b.tcp.data_offset_res = 0x00;
+    memcpy(seeds[n].data, b.bytes, 20);
+    seeds[n].len = 20;
+    n++;
+
+    /* Truncated header */
+    memcpy(seeds[n].data, seeds[0].data, 19);
+    seeds[n].len = 19;
+    n++;
+
+    *out_count = n;
+}
+
+static arp_table_t fuzz_arp_table;
+static size_t fuzz_arp_reset_left;
+
+static void fuzz_eth_once(const fuzz_packet_t* seed) {
+    fuzz_stack_buf_t buf;
+    size_t len = seed->len;
+    memcpy(buf.bytes, seed->data, len);
+    len = fuzz_mutate(buf.bytes, len, false);
+    if (len < 1) {
+        len = 1;
+    }
+
+    eth_header_t hdr;
+    const void* payload = NULL;
+    size_t payload_len = 0;
+    if (eth_parse_header(buf.bytes, len, &hdr, &payload, &payload_len) == EOK) {
+        FUZZ_ASSERT_INV((size_t)((const uint8_t*)payload - buf.bytes) == ETH_HLEN);
+        FUZZ_ASSERT_INV(payload_len == len - ETH_HLEN);
+    }
+}
+
+static void fuzz_arp_once(const fuzz_packet_t* seed) {
+    /* Learned entries accumulate in the shared table; clear it periodically
+       so capacity behavior stays uniform across the run. */
+    if (--fuzz_arp_reset_left == 0) {
+        arp_table_clear(&fuzz_arp_table);
+        fuzz_arp_reset_left = 64;
+    }
+
+    fuzz_stack_buf_t buf;
+    size_t len = seed->len;
+    memcpy(buf.bytes, seed->data, len);
+    len = fuzz_mutate(buf.bytes, len, false);
+    if (len < 1) {
+        len = 1;
+    }
+
+    /* NULL device like the ARP unit tests: the reply transmit path is
+       gated on dev->net_ops and skipped. */
+    (void)arp_process_packet(NULL, buf.bytes, len, &fuzz_arp_table,
+                             net_ipv4(10, 0, 0, 5));
+    FUZZ_ASSERT_INV(fuzz_arp_table.count <= ARP_TABLE_CAPACITY);
+}
+
+static void fuzz_ipv4_once(const fuzz_packet_t* seed) {
+    fuzz_stack_buf_t buf;
+    size_t len = seed->len;
+    memcpy(buf.bytes, seed->data, len);
+    len = fuzz_mutate(buf.bytes, len, false);
+    if (len < 1) {
+        len = 1;
+    }
+
+    ipv4_header_t hdr;
+    const void* payload = NULL;
+    size_t payload_len = 0;
+    if (ipv4_parse_header(buf.bytes, len, &hdr, &payload, &payload_len) == EOK) {
+        size_t off = (size_t)((const uint8_t*)payload - buf.bytes);
+        FUZZ_ASSERT_INV(off >= IPV4_MIN_HEADER_LEN && off <= len);
+        FUZZ_ASSERT_INV(off + payload_len <= len);
+    }
+}
+
+static void fuzz_udp_once(const fuzz_packet_t* seed) {
+    fuzz_stack_buf_t buf;
+    size_t len = seed->len;
+    memcpy(buf.bytes, seed->data, len);
+    len = fuzz_mutate(buf.bytes, len, false);
+    if (len < 1) {
+        len = 1;
+    }
+
+    udp_header_t hdr;
+    const void* payload = NULL;
+    size_t payload_len = 0;
+    if (udp_parse_packet(buf.bytes, len, &hdr, &payload, &payload_len) == EOK) {
+        size_t off = (size_t)((const uint8_t*)payload - buf.bytes);
+        FUZZ_ASSERT_INV(off == UDP_HEADER_LEN && off <= len);
+        FUZZ_ASSERT_INV(off + payload_len <= len);
+    }
+}
+
+static void fuzz_tcp_once(const fuzz_packet_t* seed) {
+    fuzz_stack_buf_t buf;
+    size_t len = seed->len;
+    memcpy(buf.bytes, seed->data, len);
+    len = fuzz_mutate(buf.bytes, len, false);
+    if (len < 1) {
+        len = 1;
+    }
+
+    tcp_header_t hdr;
+    const void* payload = NULL;
+    size_t payload_len = 0;
+    if (tcp_parse_segment(buf.bytes, len, &hdr, &payload, &payload_len) == EOK) {
+        size_t off = (size_t)((const uint8_t*)payload - buf.bytes);
+        FUZZ_ASSERT_INV(off >= TCP_HEADER_MIN_LEN && off <= len);
+        FUZZ_ASSERT_INV(off + payload_len == len);
+    }
+}
+
+static void fuzz_run_stack(void) {
+    fuzz_packet_t eth_seeds[5];
+    fuzz_packet_t arp_seeds[5];
+    fuzz_packet_t ipv4_seeds[5];
+    fuzz_packet_t udp_seeds[4];
+    fuzz_packet_t tcp_seeds[5];
+    size_t eth_n = 0, arp_n = 0, ipv4_n = 0, udp_n = 0, tcp_n = 0;
+    fuzz_build_eth_seeds(eth_seeds, &eth_n);
+    fuzz_build_arp_seeds(arp_seeds, &arp_n);
+    fuzz_build_ipv4_seeds(ipv4_seeds, &ipv4_n);
+    fuzz_build_udp_seeds(udp_seeds, &udp_n);
+    fuzz_build_tcp_seeds(tcp_seeds, &tcp_n);
+
+    arp_table_init(&fuzz_arp_table);
+    fuzz_arp_reset_left = 64;
+
+    fuzz_current_target = "eth";
+    for (unsigned long i = 0; i < FUZZ_STACK_ITERATIONS; i++) {
+        fuzz_current_iter = i;
+        fuzz_iter_start_state = fuzz_rng_state;
+        fuzz_eth_once(&eth_seeds[fuzz_rng_below(eth_n)]);
+    }
+    printf("[PASS] fuzz_eth (%u iterations, %zu seeds)\n",
+           (unsigned)FUZZ_STACK_ITERATIONS, eth_n);
+
+    fuzz_current_target = "arp";
+    for (unsigned long i = 0; i < FUZZ_STACK_ITERATIONS; i++) {
+        fuzz_current_iter = i;
+        fuzz_iter_start_state = fuzz_rng_state;
+        fuzz_arp_once(&arp_seeds[fuzz_rng_below(arp_n)]);
+    }
+    printf("[PASS] fuzz_arp (%u iterations, %zu seeds)\n",
+           (unsigned)FUZZ_STACK_ITERATIONS, arp_n);
+
+    fuzz_current_target = "ipv4";
+    for (unsigned long i = 0; i < FUZZ_STACK_ITERATIONS; i++) {
+        fuzz_current_iter = i;
+        fuzz_iter_start_state = fuzz_rng_state;
+        fuzz_ipv4_once(&ipv4_seeds[fuzz_rng_below(ipv4_n)]);
+    }
+    printf("[PASS] fuzz_ipv4 (%u iterations, %zu seeds)\n",
+           (unsigned)FUZZ_STACK_ITERATIONS, ipv4_n);
+
+    fuzz_current_target = "udp";
+    for (unsigned long i = 0; i < FUZZ_STACK_ITERATIONS; i++) {
+        fuzz_current_iter = i;
+        fuzz_iter_start_state = fuzz_rng_state;
+        fuzz_udp_once(&udp_seeds[fuzz_rng_below(udp_n)]);
+    }
+    printf("[PASS] fuzz_udp (%u iterations, %zu seeds)\n",
+           (unsigned)FUZZ_STACK_ITERATIONS, udp_n);
+
+    fuzz_current_target = "tcp";
+    for (unsigned long i = 0; i < FUZZ_STACK_ITERATIONS; i++) {
+        fuzz_current_iter = i;
+        fuzz_iter_start_state = fuzz_rng_state;
+        fuzz_tcp_once(&tcp_seeds[fuzz_rng_below(tcp_n)]);
+    }
+    printf("[PASS] fuzz_tcp (%u iterations, %zu seeds)\n",
+           (unsigned)FUZZ_STACK_ITERATIONS, tcp_n);
+}
+
 static void fuzz_run_dns(void) {
     fuzz_packet_t seeds[8];
     size_t seed_count = 0;
@@ -469,6 +913,7 @@ int main(void) {
 
     fuzz_run_dns();
     fuzz_run_dhcp();
+    fuzz_run_stack();
 
     printf("[PASS] test_net_fuzz: no crashes, hangs or invariant violations\n");
     return 0;
