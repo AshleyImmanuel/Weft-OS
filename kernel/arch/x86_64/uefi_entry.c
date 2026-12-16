@@ -2,6 +2,7 @@
 #include "uefi_live_root.h"
 #include "zefite/arch/x86_64/cpu.h"
 #include "zefite/bootinfo.h"
+#include "zefite/core/ssp.h"
 
 /* Both the handoff and the kernel stack reside in the loaded PE image. */
 static struct zefite_boot_info boot_info;
@@ -144,7 +145,12 @@ static uint64_t collect_regions(uint8_t *map, size_t bytes, size_t stride,
     return 0;
 }
 
+/* Entry exemption + first-action guard init, matching kernel_main: the
+ * loader's protected callees must never read an uninitialized guard. */
+__attribute__((no_stack_protector))
 uint64_t EFI_CALL zefite_efi_main(void *image, struct efi_system_table *system) {
+    ssp_init_guard();
+
     if (!image || !system || system->header.signature != EFI_SYSTEM_SIGNATURE ||
         system->header.header_size < sizeof(*system)) return EFI_INVALID_PARAMETER;
     struct efi_boot_services *bs = system->boot_services;

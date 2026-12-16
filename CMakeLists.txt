@@ -15,13 +15,15 @@ option(ZEFITE_BUILD_KERNEL "Build bare-metal PE64 kernel and UEFI BOOTX64.EFI (r
 option(ZEFITE_BUILD_TESTS "Build unit, integration, and e2e test targets" ON)
 option(ZEFITE_RING3_SELFTEST "Compile the Ring 3 syscall/sysretq round-trip boot self-test into the kernel (TE01)" OFF)
 option(ZEFITE_TIMER_DRIFT_SELFTEST "Compile the sustained timer-accuracy probe into the kernel (IR04)" OFF)
+option(ZEFITE_SSP_SELFTEST "Compile the stack-canary corruption self-test into the kernel (BL01)" OFF)
 
 # Global freestanding bare-metal compilation flags
 set(KERNEL_C_FLAGS
     -ffreestanding
     -mgeneral-regs-only
     -mno-red-zone
-    -fno-stack-protector
+    -fstack-protector-strong
+    -mstack-protector-guard=global
     -fno-pie
     -m64
     -O2
@@ -120,6 +122,7 @@ set(ZEFITE_CORE_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
     ${CMAKE_SOURCE_DIR}/kernel/core/timer.c
     ${CMAKE_SOURCE_DIR}/kernel/core/panic.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/ssp.c
     ${CMAKE_SOURCE_DIR}/kernel/core/identity.c
 )
 

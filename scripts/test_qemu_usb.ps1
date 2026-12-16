@@ -4,6 +4,7 @@ param (
     [string]$OvmfVars,
     [switch]$Graphics,
     [switch]$ExpectRing3Selftest,
+    [switch]$ExpectSspSelftest,
     [ValidateRange(0, 600)][int]$TimerDriftSeconds = 0,
     [string]$MkUsbPath,
     [switch]$SkipBuild
@@ -114,8 +115,10 @@ try {
         $rootReady = $serial -cmatch '(?m)^\[VFS\] Mounted live root read-only\r?\n\[VFS\] /etc/version: 0\.1\.0-live\r?$'
         $framebufferReady = $serial -cmatch '\[FB\] Framebuffer device fb0 initialized \([1-9][0-9]*x[1-9][0-9]*, 32 bpp\)'
         $selftestReady = $serial -cmatch '\[RING3_SELFTEST_(OK|FAIL)\]'
+        $sspReady = $serial -cmatch '\[SSP_SELFTEST_TRIGGERED\]'
         if (($booted -and $rootReady -and (!$Graphics -or $framebufferReady) -and
-                (!$ExpectRing3Selftest -or $selftestReady)) -or $proc.HasExited) { break }
+                (!$ExpectRing3Selftest -or $selftestReady) -and
+                (!$ExpectSspSelftest -or $sspReady)) -or $proc.HasExited) { break }
         Start-Sleep -Milliseconds 200
     } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
 
@@ -162,6 +165,12 @@ if ($ExpectRing3Selftest) {
     if (!$serial.Contains("[RING3_SELFTEST_OK]")) { throw "The Ring 3 round-trip self-test completion marker is missing from $log." }
     if (!$serial.Contains("[RING3_SELFTEST_DONE]")) { throw "The Ring 3 round-trip self-test did not resume the boot thread. See $log." }
     Write-Host "[PASS] The kernel completed a full Ring 3 syscall/sysretq round trip through the production entry stub."
+}
+if ($ExpectSspSelftest) {
+    if (!$serial.Contains("[SSP_SELFTEST_TRIGGERED]")) { throw "The stack-canary self-test trigger marker is missing from $log." }
+    if ($serial.Contains("[SSP_SELFTEST] ERROR")) { throw "A frame with a corrupted canary returned without tripping the guard. See $log." }
+    if (!$serial.Contains("Stack canary corrupted")) { throw "The canary mismatch did not reach the panic handler. See $log." }
+    Write-Host "[PASS] The corrupted canary tripped __stack_chk_fail and entered the panic handler halt."
 }
 if ($TimerDriftSeconds -gt 0) {
     if (!$driftWallMs) { throw "The timer drift reference window did not run; QEMU exited early. See $log." }

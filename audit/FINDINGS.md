@@ -536,14 +536,15 @@ The development checkout used these identifiers for its review of `a92b987`. Use
 
 ## BL01 · Architectural gap · Medium
 
-- Owner items: 311-312,314-318. Status: OPEN.
+- Owner items: 311-312,314-318. Status: RESOLVED with limits.
 - Source: CMakeLists.txt:18,21; kernel/CMakeLists.txt:21,45; kernel/arch/x86_64/switch.asm:15; kernel/arch/x86_64/syscall_entry.asm:48.
 - Functions or target: thread_switch_asm, syscall_entry_stub, zefite_kernel_objects (CMake target).
 - Execution path, root cause and observed behavior: The freestanding C flags explicitly disable stack protection. The actual compiled EFI image has executable and read-only PE sections, but the page-table permissions and stack-protector runtime are separate concerns.
 - Expected behavior and consequence: Stack protection, SIMD state and ABI rules require kernel-compatible implementations and binary verification.
 - Proposed action: Specify entropy, guard lifetime and a fault-safe panic handler before enabling canaries. Review machine code at all assembly entries.
+- Fix: kernel and UEFI loader compile with `-fstack-protector-strong -mstack-protector-guard=global` (freestanding image has no TLS). New runtime `kernel/core/ssp.c` + contract in `zefite/core/ssp.h`: global `__stack_chk_guard` in `.bss`, drawn at boot from RDRAND (CPUID-gated, 16 retries) mixed with RDTSC samples, no-RDRAND fallback mixes two TSC samples around an I/O delay; value forced nonzero and never baked into the binary. Guard lifetime: initialized exactly once as the first action of each image entry (`kernel_main`, `zefite_efi_main`), both entries `no_stack_protector` so their prologues never read the zero guard. `__stack_chk_fail` is unprotected, reports via serial and enters `kpanic_with_frame` (interrupts disabled, backtrace, halt). Flag-gated selftest (`ZEFITE_SSP_SELFTEST`, off by default) corrupts a protected frame's canary at `rbp-8` and must trip the panic halt; `test_qemu_usb.ps1 -ExpectSspSelftest` asserts the trigger, and a CI cross-build gate boots the probe image.
 - Regression check: Inspect emitted code and section map and verify approved runtime guards in the guest.
-- Result and limits: Verified by source inspection. The proposed focused regression has not been run.
+- Result and limits: RESOLVED with limits. PASS: machine-code review — `syscall_entry_stub` and `thread_switch_asm` carry zero guard references, 455 C functions call `__stack_chk_fail`, `kernel_main` prologue has no canary load, guard sits in `.bss` via the PECOFF `.refptr` indirection; in-guest QEMU selftest — corrupted canary tripped `__stack_chk_fail` into the panic halt without the corrupted frame returning; standard headless+VGA, Ring 3 and drift boots re-verified on the instrumented kernel; determinism pairs standard `4D6A7004`/`5AB3705F`, SSP probe `CB91D41C`/`F33AEF9F`, drift `7825E048`/`8111D607`, Ring 3 `FEC90B88`/`6E4297A7`; 141/141 CTest; kernel +32,768 bytes, EFI +30,720 bytes within the budget gate. Limits: the no-RDRAND fallback (two TSC samples around an I/O delay) is low entropy on its own; canaries do not stop canary-skipping writes, heap corruption or control-flow hijack; the selftest pins GCC's `rbp-8` canary placement (a compiler change would fail the gate); the EFI fail path's VGA-text alert assumes 0xB8000 is VRAM, which a GOP-only firmware may not map. [Phase report](../docs/phase-reports/PHASE_REPORT_AUDIT_BL01.md)
 
 ## TE02 · False positive · Low
 

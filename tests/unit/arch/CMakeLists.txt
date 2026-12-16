@@ -31,4 +31,5 @@ target_sources(unit_tests_uefi_live_root PRIVATE
     ${CMAKE_SOURCE_DIR}/kernel/lib/sha256.c)
 target_sources(unit_tests_uefi_entry PRIVATE
     ${CMAKE_SOURCE_DIR}/kernel/arch/x86_64/uefi_entry.c
-    ${CMAKE_SOURCE_DIR}/kernel/core/bootinfo.c)
+    ${CMAKE_SOURCE_DIR}/kernel/core/bootinfo.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/ssp.c)

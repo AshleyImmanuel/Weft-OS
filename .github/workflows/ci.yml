@@ -162,6 +162,29 @@ jobs:
             -MkUsbPath build-tools/mkzefite_usb `
             -SkipBuild
 
+      - name: Build stack-canary selftest kernel
+        run: |
+          cmake -B build-ssp -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF -DZEFITE_SSP_SELFTEST=ON
+          cmake --build build-ssp --target zefite_kernel zefite_efi -j"$(nproc)"
+
+      - name: Build stack-canary selftest Live USB image
+        shell: pwsh
+        run: |
+          ./scripts/build_usb_image.ps1 `
+            -MkUsbPath build-tools/mkzefite_usb `
+            -KernelPath build-ssp/zefite_kernel.bin `
+            -EfiPath build-ssp/BOOTX64.EFI `
+            -SkipBuild
+
+      - name: Boot stack-canary selftest image (corrupted canary trips panic)
+        shell: pwsh
+        run: |
+          ./scripts/test_qemu_usb.ps1 `
+            -TimeoutSeconds 60 `
+            -ExpectSspSelftest `
+            -MkUsbPath build-tools/mkzefite_usb `
+            -SkipBuild
+
   windows-mingw-native:
     name: Native Windows MinGW-w64 Full Build & CTest
     runs-on: windows-latest

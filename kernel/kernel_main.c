@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "zefite/bootinfo.h"
+#include "zefite/core/ssp.h"
 #include "zefite/serial.h"
 #include "zefite/kstring.h"
 #include "zefite/arch/x86_64/gdt.h"
@@ -487,7 +488,14 @@ static void init_hardware_platform(void) {
     }
 }
 
+/* Entry exemption: this function runs before the boot-time stack-protector
+ * guard exists, so it must not read one in its own prologue. Its first
+ * action initializes the guard for everything that follows (see
+ * zefite/core/ssp.h). */
+__attribute__((no_stack_protector))
 void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t image_end) {
+    ssp_init_guard();
+
     init_arch();
 
     if (init_memory(info, image_start, image_end) != 0) {
@@ -523,6 +531,12 @@ void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t
 
 #ifdef ZEFITE_TIMER_DRIFT_SELFTEST
     timer_drift_probe_start();
+#endif
+
+#ifdef ZEFITE_SSP_SELFTEST
+    /* Runs last: the deliberate canary corruption ends in the panic
+     * handler's halt loop, so nothing after this point would execute. */
+    ssp_selftest_run();
 #endif
 
     /* Production event pump + halt loop */
