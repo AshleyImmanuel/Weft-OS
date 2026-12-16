@@ -151,7 +151,9 @@ add_test(NAME fuzz_dispatch_standalone COMMAND fuzz_dispatch_standalone)
 
 # Coverage-guided engine build (ZEFITE_ENABLE_LIBFUZZER, used by the CI
 # libFuzzer job with clang): the fuzzer runtime owns main(), so only this
-# target is built and ctest-filtered in that configuration.
+# target is built and ctest-filtered in that configuration. -fsanitize=fuzzer
+# must stay target-scoped: in the global C flags it would break CMake's own
+# compiler check with a duplicate-main link.
 if(ZEFITE_ENABLE_LIBFUZZER)
     add_executable(fuzz_dispatch_libfuzzer
         fuzz_net_dispatch_libfuzzer.c
@@ -160,6 +162,8 @@ if(ZEFITE_ENABLE_LIBFUZZER)
     )
     target_include_directories(fuzz_dispatch_libfuzzer PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
     target_compile_definitions(fuzz_dispatch_libfuzzer PRIVATE ZEFITE_HOST_TEST=1 ZEFITE_LIBFUZZER=1)
+    target_compile_options(fuzz_dispatch_libfuzzer PRIVATE -fsanitize=fuzzer)
+    target_link_options(fuzz_dispatch_libfuzzer PRIVATE -fsanitize=fuzzer)
     add_test(NAME fuzz_dispatch_libfuzzer
         COMMAND fuzz_dispatch_libfuzzer -runs=200000 -max_total_time=180 -max_len=640 -print_final_stats=1)
 endif()
