@@ -621,6 +621,11 @@ static void test_nt03_dns_truncation_and_dhcp_lease_expiry(void) {
     TEST_ASSERT(dhcp_client_get_state(&client) == DHCP_STATE_INIT);
     TEST_ASSERT(dhcp_client_get_lease(&client, &lease) == -ENODATA);
 
+    /* Payloads beyond the fixed dhcp_packet_t buffer are rejected before the
+       option scan can read past the caller's packet memory (FZ01). */
+    TEST_ASSERT(dhcp_client_process_ack(&client, &ack_pkt, sizeof(ack_pkt) + 1) == -EINVAL);
+    TEST_ASSERT(dhcp_client_process_offer(&client, &ack_pkt, sizeof(ack_pkt) + 1) == -EINVAL);
+
     printf("[PASS] test_nt03_dns_truncation_and_dhcp_lease_expiry\n");
 }
 

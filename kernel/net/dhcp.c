@@ -320,7 +320,9 @@ static int dhcp_parse_options(const uint8_t* options, size_t opt_len, dhcp_lease
 
 /* Process Inbound DHCPOFFER */
 int dhcp_client_process_offer(dhcp_client_t* client, const dhcp_packet_t* pkt, size_t len) {
-    if (!client || !pkt || len < sizeof(dhcp_packet_t) - DHCP_OPTIONS_BUF_LEN) {
+    if (!client || !pkt ||
+        len < sizeof(dhcp_packet_t) - DHCP_OPTIONS_BUF_LEN ||
+        len > sizeof(dhcp_packet_t)) {
         return -EINVAL;
     }
 
@@ -355,7 +357,9 @@ int dhcp_client_process_offer(dhcp_client_t* client, const dhcp_packet_t* pkt, s
 
 /* Process Inbound DHCPACK / DHCPNAK */
 int dhcp_client_process_ack(dhcp_client_t* client, const dhcp_packet_t* pkt, size_t len) {
-    if (!client || !pkt || len < sizeof(dhcp_packet_t) - DHCP_OPTIONS_BUF_LEN) {
+    if (!client || !pkt ||
+        len < sizeof(dhcp_packet_t) - DHCP_OPTIONS_BUF_LEN ||
+        len > sizeof(dhcp_packet_t)) {
         return -EINVAL;
     }
 
