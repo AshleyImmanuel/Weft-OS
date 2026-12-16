@@ -138,6 +138,32 @@ target_include_directories(unit_tests_fuzz_dispatch PRIVATE ${CMAKE_SOURCE_DIR}/
 target_compile_definitions(unit_tests_fuzz_dispatch PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_fuzz_dispatch COMMAND unit_tests_fuzz_dispatch)
 
+# Standalone driver for the libFuzzer dispatch harness: the same per-input
+# entry point the engine drives, run deterministically in the host suite.
+add_executable(fuzz_dispatch_standalone
+    fuzz_net_dispatch_libfuzzer.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/serial.c
+)
+target_include_directories(fuzz_dispatch_standalone PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(fuzz_dispatch_standalone PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME fuzz_dispatch_standalone COMMAND fuzz_dispatch_standalone)
+
+# Coverage-guided engine build (ZEFITE_ENABLE_LIBFUZZER, used by the CI
+# libFuzzer job with clang): the fuzzer runtime owns main(), so only this
+# target is built and ctest-filtered in that configuration.
+if(ZEFITE_ENABLE_LIBFUZZER)
+    add_executable(fuzz_dispatch_libfuzzer
+        fuzz_net_dispatch_libfuzzer.c
+        ${ZEFITE_KERNEL_FULL_CORE}
+        ${CMAKE_SOURCE_DIR}/kernel/drivers/serial.c
+    )
+    target_include_directories(fuzz_dispatch_libfuzzer PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+    target_compile_definitions(fuzz_dispatch_libfuzzer PRIVATE ZEFITE_HOST_TEST=1 ZEFITE_LIBFUZZER=1)
+    add_test(NAME fuzz_dispatch_libfuzzer
+        COMMAND fuzz_dispatch_libfuzzer -runs=200000 -max_total_time=180 -max_len=640 -print_final_stats=1)
+endif()
+
 add_executable(unit_tests_net_cli
     test_net_cli.c
     ${ZEFITE_KERNEL_FULL_CORE}
