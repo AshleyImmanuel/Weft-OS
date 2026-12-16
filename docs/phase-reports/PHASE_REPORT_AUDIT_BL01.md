@@ -54,8 +54,8 @@ entries.
 | In-guest guard verification | PASS. Flag-gated selftest in QEMU: `[SSP_SELFTEST] corrupting canary` → `[SSP_SELFTEST_TRIGGERED]` → `stack-protector: canary mismatch detected` → panic banner → halt; the corrupted frame never returned. |
 | QEMU boots | PASS. Standard headless and VGA (32-bpp framebuffer), Ring 3 syscall/sysretq round trip, drift probe — 20-second window: 19999 ms guest vs 20115 ms wall (ratio 0.99). |
 | Determinism pairs | PASS. Standard kernel `4D6A7004`/EFI `5AB3705F` (`bl01-std`/`bl01-stdb`, new invariants), SSP probe `CB91D41C`/`F33AEF9F`, drift probe `7825E048`/`8111D607`, Ring 3 kernel `FEC90B88`/`6E4297A7`. |
-| Image size | Installed kernel binary +32,768 bytes (13,611,712 → 13,644,480); BOOTX64.EFI +30,720 bytes (649,216 → 679,936). Within the existing budget gate (CI step re-checked on the next run). |
-| CI gates execution | NOT RUN locally; the new CI step first executes on the next run of this branch merged to main. |
+| Image size | Installed kernel binary +32,768 bytes (13,611,712 → 13,644,480); BOOTX64.EFI +30,720 bytes (649,216 → 679,936). Within the existing budget gate. |
+| CI gates execution | PASS on `9164cf7`. All six workflows green — Zefite OS CI (including the new stack-canary selftest gate's first execution and the binary-budget check on the instrumented images), Sanitizers & Static Analysis, CodeQL SAST, Live USB Reproducibility & E2E, Reproducibility/Docs/Policy, Security Boundaries & Hygiene. |
 
 ## Known limits
 
