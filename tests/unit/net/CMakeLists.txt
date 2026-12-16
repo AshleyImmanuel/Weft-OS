@@ -129,6 +129,15 @@ target_include_directories(unit_tests_fuzz_net PRIVATE ${CMAKE_SOURCE_DIR}/kerne
 target_compile_definitions(unit_tests_fuzz_net PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_fuzz_net COMMAND unit_tests_fuzz_net)
 
+add_executable(unit_tests_fuzz_dispatch
+    test_net_fuzz_dispatch.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/serial.c
+)
+target_include_directories(unit_tests_fuzz_dispatch PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_fuzz_dispatch PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_fuzz_dispatch COMMAND unit_tests_fuzz_dispatch)
+
 add_executable(unit_tests_net_cli
     test_net_cli.c
     ${ZEFITE_KERNEL_FULL_CORE}
