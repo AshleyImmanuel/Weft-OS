@@ -18,6 +18,17 @@ target_include_directories(unit_tests_pmm PRIVATE ${CMAKE_SOURCE_DIR}/kernel/inc
 target_compile_definitions(unit_tests_pmm PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_pmm COMMAND unit_tests_pmm)
 
+add_executable(unit_tests_pmm_measurement
+    test_pmm_measurement.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/pmm.c
+    ${CMAKE_SOURCE_DIR}/kernel/mm/mmap.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_pmm_measurement PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_pmm_measurement PRIVATE ZEFITE_HOST_TEST=1)
+add_test(NAME unit_tests_pmm_measurement COMMAND unit_tests_pmm_measurement)
+
 add_executable(unit_tests_vmm
     test_vmm.c
     ${ZEFITE_MM_CORE_BUNDLE}

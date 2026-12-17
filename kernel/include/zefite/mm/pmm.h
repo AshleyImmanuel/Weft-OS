@@ -48,4 +48,10 @@ bool pmm_is_frame_used(uint64_t phys_addr);
 uint64_t pmm_get_bitmap_base(void);
 uint64_t pmm_get_bitmap_bytes(void);
 
+#if defined(ZEFITE_HOST_TEST)
+/* PM03 measurement instrumentation: bit positions examined by the most
+   recently completed allocator scan. Defined only in host test builds. */
+uint64_t pmm_get_last_scan_bits(void);
+#endif
+
 #endif /* ZEFITE_MM_PMM_H */

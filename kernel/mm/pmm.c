@@ -26,6 +26,34 @@ typedef struct pmm_reservation {
 static pmm_reservation_t pmm_reservations[PMM_MAX_RESERVATIONS];
 static uint32_t pmm_reservation_count = 0;
 
+#if ZEFITE_HOST_TEST
+/* Scan-length instrumentation for the PM03 measurement study: bit positions
+   examined by the allocator scan currently in progress and by the last
+   completed one. Host test builds only; production builds carry no counter. */
+static uint64_t pmm_scan_bits_in_progress = 0;
+static uint64_t pmm_last_scan_bits = 0;
+
+uint64_t pmm_get_last_scan_bits(void) {
+    return pmm_last_scan_bits;
+}
+
+static void pmm_scan_begin(void) {
+    pmm_scan_bits_in_progress = 0;
+}
+
+static void pmm_scan_end(void) {
+    pmm_last_scan_bits = pmm_scan_bits_in_progress;
+}
+
+static void pmm_scan_count(uint64_t bits) {
+    pmm_scan_bits_in_progress += bits;
+}
+#else
+static inline void pmm_scan_begin(void) { }
+static inline void pmm_scan_end(void) { }
+static inline void pmm_scan_count(uint64_t bits) { (void)bits; }
+#endif
+
 int pmm_set_base_address(uint64_t base) {
     uint64_t flags = spinlock_irqsave(&pmm_lock);
     if (pmm_identity_established) {
@@ -202,6 +230,7 @@ static uint64_t alloc_frame_in_window_unlocked(uint64_t first_idx, uint64_t end_
         uint64_t begin = (pass == 0) ? scan_from : 1;
         uint64_t stop = (pass == 0) ? total_frames_count : scan_from;
         for (uint64_t idx = begin; idx < stop; idx++) {
+            pmm_scan_count(1);
             if (idx < first_idx) {
                 continue;
             }
@@ -213,6 +242,7 @@ static uint64_t alloc_frame_in_window_unlocked(uint64_t first_idx, uint64_t end_
 
             if (pmm_bitmap[byte] == 0xFF) {
                 idx = byte * 8 + 7;
+                pmm_scan_count(7);
                 continue;
             }
             if (!(pmm_bitmap[byte] & (1U << bit))) {
@@ -233,7 +263,9 @@ uint64_t pmm_alloc_frame(void) {
         return PMM_FRAME_INVALID;
     }
 
+    pmm_scan_begin();
     uint64_t addr = alloc_frame_in_window_unlocked(1, total_frames_count);
+    pmm_scan_end();
     if (addr != PMM_FRAME_INVALID) {
         pmm_identity_established = true;
     }
@@ -254,7 +286,9 @@ uint64_t pmm_alloc_frame_below(uint64_t max_phys) {
         limit_frames = total_frames_count;
     }
 
+    pmm_scan_begin();
     uint64_t addr = alloc_frame_in_window_unlocked(1, limit_frames);
+    pmm_scan_end();
     if (addr != PMM_FRAME_INVALID) {
         pmm_identity_established = true;
     }
@@ -284,6 +318,7 @@ uint64_t pmm_alloc_frames(size_t count) {
         scan_from = 1;
     }
 
+    pmm_scan_begin();
     for (uint64_t pass = 0; pass < 2; pass++) {
         uint64_t begin = (pass == 0) ? scan_from : 1;
         uint64_t stop = total_frames_count;
@@ -299,6 +334,7 @@ uint64_t pmm_alloc_frames(size_t count) {
         start_frame = 0;
 
         for (uint64_t idx = begin; idx < stop; idx++) {
+            pmm_scan_count(1);
             uint64_t byte = idx / 8;
             uint8_t bit = (uint8_t)(idx % 8);
 
@@ -316,6 +352,7 @@ uint64_t pmm_alloc_frames(size_t count) {
                                           : start_frame + count;
                     pmm_identity_established = true;
                     uint64_t addr = pmm_base_address + start_frame * PAGE_SIZE;
+                    pmm_scan_end();
                     spinlock_irqrestore(&pmm_lock, flags);
                     return addr;
                 }
@@ -324,11 +361,13 @@ uint64_t pmm_alloc_frames(size_t count) {
                 /* If entire byte is 0xFF, skip remaining bits in this byte */
                 if (bit == 0 && pmm_bitmap[byte] == 0xFF) {
                     idx += 7;
+                    pmm_scan_count(7);
                 }
             }
         }
     }
 
+    pmm_scan_end();
     spinlock_irqrestore(&pmm_lock, flags);
     return PMM_FRAME_INVALID;
 }
