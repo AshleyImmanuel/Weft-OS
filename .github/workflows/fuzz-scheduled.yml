@@ -1,0 +1,81 @@
+# ==============================================================================
+# Zefite OS - Sustained libFuzzer Campaign (scheduled)
+# FZ04 records the CI smoke budget (-runs=200000 / 180 s per invocation) as a
+# smoke test, with longer campaigns assigned to scheduled workflows. This file
+# implements that campaign: a weekly extended coverage-guided run of the net
+# dispatch harness with the same sanitizer configuration as the smoke job.
+# ==============================================================================
+name: Sustained Fuzzing
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      max_total_time:
+        description: "libFuzzer wall-clock budget in seconds"
+        required: false
+        default: "900"
+
+concurrency:
+  group: fuzz-scheduled-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  libfuzzer-sustained:
+    name: Sustained libFuzzer Dispatch Campaign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install toolchain
+        uses: ./.github/actions/apt-install
+        with:
+          packages: clang nasm ninja-build cmake
+
+      - name: Resolve fuzzing budget
+        id: budget
+        run: |
+          if [ -n "${{ github.event.inputs.max_total_time }}" ]; then
+            echo "seconds=${{ github.event.inputs.max_total_time }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "seconds=900" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure libFuzzer dispatch target
+        run: |
+          cmake -B build-libfuzzer -G Ninja \
+            -DZEFITE_BUILD_KERNEL=OFF \
+            -DZEFITE_ENABLE_LIBFUZZER=ON \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1"
+
+      - name: Build libFuzzer dispatch target
+        run: cmake --build build-libfuzzer --target fuzz_dispatch_libfuzzer -j"$(nproc)"
+
+      - name: Run sustained coverage-guided fuzzing
+        env:
+          ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1:abort_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: |
+          set -o pipefail
+          mkdir -p build-libfuzzer/corpus build-libfuzzer/artifacts
+          ./build-libfuzzer/fuzz_dispatch_libfuzzer \
+            -max_total_time=${{ steps.budget.outputs.seconds }} \
+            -max_len=640 \
+            -rss_limit_mb=4096 \
+            -artifact_prefix=build-libfuzzer/artifacts/ \
+            -print_final_stats=1 \
+            build-libfuzzer/corpus | tee build-libfuzzer/fuzz_campaign.log
+
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: libfuzzer-crashes
+          path: |
+            build-libfuzzer/artifacts/
+            build-libfuzzer/fuzz_campaign.log
+          if-no-files-found: ignore

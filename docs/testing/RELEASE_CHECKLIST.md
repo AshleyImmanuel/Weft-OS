@@ -31,7 +31,7 @@
 | `RC-L07` | `R10` | Update compatibility check & safe journaled apply preserving external OS & recovery route | `TESTED` | `unit_tests_bootmgr_update`, `KL-BOOT-01` |
 | `RC-L08` | `R11` | Pre-release security boundary audit & cyber-mode removal verification | `TESTED` | `docs/security/SECURITY_AUDIT_R11.md` + `cyber-cleaner` full build/ctest pass |
 | `RC-L09` | `R12` | Size accounting and performance baseline | `PARTIAL` | Kernel binary 12,477,228 B, disk image 33,554,432 B, live USB image 67,108,864 B. Guest boot time, clean desktop install size and idle RAM comparison with Windows 11 remain unmeasured. See [product requirements](../requirements/PRODUCT_REQUIREMENTS.md). |
-| `RC-L10` | `R13` | Reproducible release archive + SHA-256 manifest + verification docs without autonomous signing keys | `PARTIAL` | `scripts/package_release.ps1` syntax-verified; full signed distribution requires offline owner signing ceremony |
+| `RC-L10` | `R13` | Reproducible release archive + SHA-256 manifest + verification docs without autonomous signing keys | `PARTIAL` | `scripts/package_release.ps1` rebuilds the live USB image from the staged payloads and enforces the `mkzefite_usb` boot preflight before archiving; full signed distribution requires offline owner signing ceremony |
 | `RC-L11` | `H05`/`H12` | QEMU OVMF / physical USB boot | `PARTIAL` | The rebuilt working-tree image passed USB firmware boot and kernel memory-map handoff under QEMU. The archived RC1 fails preflight. Physical hardware remains untested. [R14 evidence](../phase-reports/PHASE_REPORT_R14.md) |
 
 ---

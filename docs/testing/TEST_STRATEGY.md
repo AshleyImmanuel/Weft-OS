@@ -110,6 +110,11 @@ ctest --test-dir build-libfuzzer -R "^fuzz_dispatch_libfuzzer$" --output-on-fail
 A crashing input saved by libFuzzer replays through the same binary, and the
 standalone deterministic driver covers the harness invariants on a gcc host.
 
+A weekly sustained campaign runs the same harness for 900 seconds (the FZ04
+smoke budget is a smoke test, not a campaign) in the [Sustained Fuzzing
+workflow](../../.github/workflows/fuzz-scheduled.yml), which also accepts a
+manual dispatch budget and uploads crash artifacts on failure.
+
 ### Tier 3: QEMU boot gate
 
 - Full kernel image build: `powershell -ExecutionPolicy Bypass -File scripts/build.ps1`

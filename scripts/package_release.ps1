@@ -10,7 +10,8 @@ param(
     [string]$BuildDir = "build",
     [string]$DistDir = "dist",
     [switch]$SkipBuild,
-    [switch]$AllowUnsignedArtifacts
+    [switch]$AllowUnsignedArtifacts,
+    [string]$MkUsbPath
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,16 +47,49 @@ $BootEfi = Join-Path $BuildPath "BOOTX64.EFI"
 $DiskImg = Join-Path $BuildPath "zefite_disk.img"
 $UsbImg = Join-Path $BuildPath "zefite_live_usb.img"
 $UsbRelDest = "images/zefite_live_usb.img"
-if (-not (Test-Path $UsbImg)) {
-    $FallbackUsb = Join-Path $BuildPath "zefite_usb.img"
-    if (Test-Path $FallbackUsb) {
-        $UsbImg = $FallbackUsb
-        $UsbRelDest = "images/zefite_usb.img"
+$UsbManifest = Join-Path $BuildPath "live_usb_manifest.json"
+if ($MkUsbPath) {
+    $MkUsbExe = (Get-Item -LiteralPath $MkUsbPath -ErrorAction Stop).FullName
+} else {
+    $MkUsbExe = Join-Path $BuildPath "mkzefite_usb.exe"
+    if (-not (Test-Path $MkUsbExe)) {
+        $MkUsbUnix = Join-Path $BuildPath "mkzefite_usb"
+        if (Test-Path $MkUsbUnix) {
+            $MkUsbExe = $MkUsbUnix
+        }
     }
 }
 
 if (-not (Test-Path $KernelBin) -and -not $AllowUnsignedArtifacts) {
     Write-Host "[package_release] WARNING: $KernelBin not found. Staging available source/docs/metadata only."
+}
+
+# Rebuild the live USB image from the current kernel and EFI payloads instead of
+# staging whatever image file happens to exist. The RC1 archive shipped an image
+# containing the 512-byte mkusb stub EFI because packaging consumed a pre-built
+# image without inspecting its EFI payload; the preflight below now rejects that
+# class of image at packaging time.
+if (Test-Path $MkUsbExe) {
+    if ((Test-Path $KernelBin) -and (Test-Path $BootEfi)) {
+        Write-Host "[package_release] Rebuilding deterministic live USB image from the current kernel and EFI payloads..."
+        & $MkUsbExe --kernel $KernelBin --efi $BootEfi --output $UsbImg --manifest $UsbManifest --size-mb 64 --deterministic --confirm-target CONFIRM_DISPOSABLE_TARGET
+        if ($LASTEXITCODE -ne 0) {
+            throw "Live USB image build failed with exit code $LASTEXITCODE"
+        }
+    }
+    if (Test-Path $UsbImg) {
+        & $MkUsbExe --check-boot-inputs $UsbImg
+        if ($LASTEXITCODE -ne 0) {
+            throw "Boot preflight failed for $UsbImg; refusing to package an image without an executable EFI payload."
+        }
+        & $MkUsbExe --verify $UsbImg
+        if ($LASTEXITCODE -ne 0) {
+            throw "Live USB image verification failed for $UsbImg."
+        }
+    }
+}
+elseif (Test-Path $UsbImg) {
+    Write-Host "[package_release] WARNING: mkzefite_usb not found; staging $UsbImg without boot preflight."
 }
 
 if (Test-Path $StagingDir) {

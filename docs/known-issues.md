@@ -1,10 +1,11 @@
 # Zefite OS Known Issues and Limitations
 
-Last Updated: `2026-12-17` (ADR-0137 Stage 1 Landing)
+Last Updated: `2026-12-17` (Production Fix Sweep: RC1 packaging gate, scheduled fuzzing)
 
 ## 1. Execution & Environment Gaps
-1. **RC1 live USB lacks an executable kernel loader**
-   - RC1 contains the 512-byte built-in EFI fixture at `/EFI/BOOT/BOOTX64.EFI`. The image passes integrity verification, but the fixture has no executable section to load the kernel. The firmware boot preflight exits 1. See the [R14 report](phase-reports/PHASE_REPORT_R14.md).
+1. **RC1 live USB lacks an executable kernel loader**:
+   - The published RC1 archive contains the 512-byte built-in EFI fixture at `/EFI/BOOT/BOOTX64.EFI`. The image passes integrity verification, but the fixture has no executable section to load the kernel. The firmware boot preflight exits 1. See the [R14 report](phase-reports/PHASE_REPORT_R14.md).
+   - Remediated for future packages: `scripts/package_release.ps1` now rebuilds the live USB image from the current kernel and EFI payloads and runs the `mkzefite_usb` boot preflight (`--check-boot-inputs`) before staging, so a placeholder EFI payload aborts packaging with exit 1. Verified: the rebuilt package embeds the real `BOOTX64.EFI` (SHA-256 `132fbb9f...`) byte-identical to the dedicated image-build flow; a stale stub image is refused. The already-published RC1 archive is unchanged.
    - `scripts/test_qemu.ps1` exits with status `2` (`BLOCKED`) when `qemu-system-x86_64` is not installed on the host.
    - The working-tree USB image boots under QEMU/OVMF, mounts the read-only live root (`/etc/version: 0.1.0-live`), initializes a 1280 x 800, 32-bpp framebuffer on emulated VGA, and renders the initial `desktop_session` welcome window and shell panel onto `fb0`. Interactive hardware PS/2 sign-in, installer transactions, and dual-boot recovery have host-harness evidence only.
 2. **Physical Hardware & Real USB Media Unverified**:

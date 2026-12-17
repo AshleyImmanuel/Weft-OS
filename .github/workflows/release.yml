@@ -68,6 +68,7 @@ jobs:
             -Version "${{ steps.ver.outputs.version }}" `
             -BuildDir build `
             -DistDir dist `
+            -MkUsbPath build-host/mkzefite_usb `
             -SkipBuild `
             -AllowUnsignedArtifacts
 
