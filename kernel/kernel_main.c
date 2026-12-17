@@ -35,14 +35,18 @@
 #include "zefite/drivers/ahci.h"
 #include "zefite/drivers/nvme.h"
 #include "zefite/drivers/virtio_blk.h"
+#if ZEFITE_COMPONENT_NET
 #include "zefite/net/net.h"
 #include "zefite/drivers/loopback.h"
 #include "zefite/drivers/virtio_net.h"
 #include "zefite/drivers/virtio_net_pci.h"
+#endif
 #include "zefite/video/surface.h"
 #include "zefite/video/framebuffer.h"
 #include "zefite/video/app_manifest.h"
+#if ZEFITE_COMPONENT_DESKTOP
 #include "zefite/video/desktop_session.h"
+#endif
 #include "zefite/live/live_policy.h"
 #include "zefite/live/root_snapshot.h"
 #include "zefite/hw/hw_matrix.h"
@@ -240,7 +244,9 @@ static int init_tasks(void) {
 static char g_boot_root_status[64] = "Memory-only baseline";
 static vinput_device_t g_kbd0;
 static vinput_device_t g_mouse0;
+#if ZEFITE_COMPONENT_DESKTOP
 static desktop_session_t g_desktop_session;
+#endif
 
 static void mount_legacy_root(void) {
     /* Enforce RO internal-disk policy before probing/mounting when live USB media is present */
@@ -382,6 +388,7 @@ static void init_storage_and_devices(void) {
     }
 }
 
+#if ZEFITE_COMPONENT_NET
 static void init_network(void) {
     /* Register and initialize software loopback device lo0 */
     static net_device_t default_lo0;
@@ -421,6 +428,7 @@ static void init_network(void) {
     net_subsystem_init();
     kprintf("[NET] Network protocol stack and service daemon initialized\n");
 }
+#endif /* ZEFITE_COMPONENT_NET */
 
 static void init_display(struct zefite_boot_info *info) {
     if (!info) {
@@ -434,6 +442,7 @@ static void init_display(struct zefite_boot_info *info) {
                 (unsigned int)default_fb0.frontbuffer.height,
                 (unsigned int)default_fb0.frontbuffer.bpp);
 
+#if ZEFITE_COMPONENT_DESKTOP
         app_registry_init();
         int drc = desktop_session_init(&g_desktop_session, &default_fb0, g_boot_root_status);
         if (drc == EOK) {
@@ -442,6 +451,7 @@ static void init_display(struct zefite_boot_info *info) {
         } else {
             kprintf("[DESKTOP] Session initialization skipped/failed: %d\n", drc);
         }
+#endif /* ZEFITE_COMPONENT_DESKTOP */
     } else {
         kprintf("[FB] No framebuffer provided by bootloader or initialization failed: %d\n", rc);
     }
@@ -508,7 +518,9 @@ void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t
     }
     init_storage_and_devices();
     init_display(info);
+#if ZEFITE_COMPONENT_NET
     init_network();
+#endif
     init_hardware_platform();
 
     /* All boot initialization and IRQ handlers are ready: unmask CPU
@@ -543,10 +555,14 @@ void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t
     while (1) {
         sched_reap_terminated();
         ps2_poll();
+#if ZEFITE_COMPONENT_NET
         virtio_net_pci_poll_all();
+#endif
+#if ZEFITE_COMPONENT_DESKTOP
         if (g_desktop_session.initialized) {
             (void)desktop_session_poll_input(&g_desktop_session, &g_kbd0, &g_mouse0);
         }
+#endif
         hlt();
     }
 }

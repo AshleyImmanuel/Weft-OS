@@ -185,6 +185,28 @@ jobs:
             -MkUsbPath build-tools/mkzefite_usb `
             -SkipBuild
 
+      - name: Build component-excluded kernel (ADR-0137 Stage 1)
+        run: |
+          cmake -B build-nocomp -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF -DZEFITE_COMPONENT_INSTALLER=OFF -DZEFITE_COMPONENT_DESKTOP=OFF -DZEFITE_COMPONENT_BOOTMGR=OFF
+          cmake --build build-nocomp --target zefite_kernel zefite_efi -j"$(nproc)"
+
+      - name: Build component-excluded Live USB image
+        shell: pwsh
+        run: |
+          ./scripts/build_usb_image.ps1 `
+            -MkUsbPath build-tools/mkzefite_usb `
+            -KernelPath build-nocomp/zefite_kernel.bin `
+            -EfiPath build-nocomp/BOOTX64.EFI `
+            -SkipBuild
+
+      - name: Boot component-excluded image (installer, desktop and bootmgr absent)
+        shell: pwsh
+        run: |
+          ./scripts/test_qemu_usb.ps1 `
+            -TimeoutSeconds 30 `
+            -MkUsbPath build-tools/mkzefite_usb `
+            -SkipBuild
+
   windows-mingw-native:
     name: Native Windows MinGW-w64 Full Build & CTest
     runs-on: windows-latest

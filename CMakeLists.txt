@@ -16,6 +16,19 @@ option(ZEFITE_BUILD_TESTS "Build unit, integration, and e2e test targets" ON)
 option(ZEFITE_RING3_SELFTEST "Compile the Ring 3 syscall/sysretq round-trip boot self-test into the kernel (TE01)" OFF)
 option(ZEFITE_TIMER_DRIFT_SELFTEST "Compile the sustained timer-accuracy probe into the kernel (IR04)" OFF)
 option(ZEFITE_SSP_SELFTEST "Compile the stack-canary corruption self-test into the kernel (BL01)" OFF)
+# ADR-0137 Stage 1: severable kernel-image composition. Default ON keeps the
+# privileged image identical to the pre-Stage-1 build.
+option(ZEFITE_COMPONENT_INSTALLER "Link the installer subsystem into the privileged kernel image (ADR-0137 Stage 1)" ON)
+option(ZEFITE_COMPONENT_DESKTOP "Link the desktop session/compositor subsystem into the privileged kernel image (ADR-0137 Stage 1)" ON)
+option(ZEFITE_COMPONENT_BOOTMGR "Link the boot manager subsystem into the privileged kernel image (ADR-0137 Stage 1)" ON)
+option(ZEFITE_COMPONENT_NET "Link the network subsystem into the privileged kernel image (ADR-0137 Stage 1)" ON)
+
+if(ZEFITE_BUILD_TESTS)
+    # Host test targets compile kernel sources without the kernel object
+    # library's per-target definitions; pin the components ON so guarded
+    # behavior in tests matches the default image.
+    add_compile_definitions(ZEFITE_COMPONENT_INSTALLER=1 ZEFITE_COMPONENT_DESKTOP=1 ZEFITE_COMPONENT_BOOTMGR=1 ZEFITE_COMPONENT_NET=1)
+endif()
 
 # Global freestanding bare-metal compilation flags
 set(KERNEL_C_FLAGS

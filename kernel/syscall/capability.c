@@ -19,9 +19,11 @@ int capability_retain(const capability_t *cap) {
     if (cap->type == CAP_TYPE_FILE) {
         return vfs_file_ref((vfs_file_t *)cap->object);
     }
+#if ZEFITE_COMPONENT_NET
     if (cap->type == CAP_TYPE_SOCKET) {
         return socket_ref((zefite_socket_t *)cap->object);
     }
+#endif
     return 0;
 }
 
@@ -34,8 +36,10 @@ void capability_release(const capability_t *cap) {
         channel_endpoint_close((channel_endpoint_t *)cap->object);
     } else if (cap->type == CAP_TYPE_FILE) {
         vfs_close((vfs_file_t *)cap->object);
+#if ZEFITE_COMPONENT_NET
     } else if (cap->type == CAP_TYPE_SOCKET) {
         socket_close((zefite_socket_t *)cap->object);
+#endif
     }
 }
 

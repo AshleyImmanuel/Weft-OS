@@ -17,7 +17,33 @@ set(KERNEL_SOURCES
 )
 list(REMOVE_DUPLICATES KERNEL_SOURCES)
 
+# ADR-0137 Stage 1 severability: ZEFITE_KERNEL_FULL_CORE aggregates every
+# subsystem, so component exclusion runs on the merged image list, after
+# deduplication. The compile definitions below must agree with these filters;
+# kernel_main.c guards its call sites with them.
+if(NOT ZEFITE_COMPONENT_INSTALLER)
+    list(FILTER KERNEL_SOURCES EXCLUDE REGEX "/kernel/installer/")
+endif()
+if(NOT ZEFITE_COMPONENT_BOOTMGR)
+    list(FILTER KERNEL_SOURCES EXCLUDE REGEX "/kernel/bootmgr/")
+endif()
+if(NOT ZEFITE_COMPONENT_DESKTOP)
+    list(FILTER KERNEL_SOURCES EXCLUDE REGEX "/kernel/video/(desktop_session|compositor|compositor_service|app_launch|shell|settings|notification|lockscreen|winclient|accessories|clipboard|workspace|multimon)[.]c$")
+    list(FILTER KERNEL_SOURCES EXCLUDE REGEX "/kernel/gp/(gp_display_ui|gp_account_ui|gp_files_ui|gp_launcher_ui|gp_recovery_ui|gp_storage_ui)[.]c$")
+    list(FILTER KERNEL_SOURCES EXCLUDE REGEX "/kernel/apps/cap_ui[.]c$")
+endif()
+if(NOT ZEFITE_COMPONENT_NET)
+    list(FILTER KERNEL_SOURCES EXCLUDE REGEX "/kernel/net/")
+endif()
+
 add_library(zefite_kernel_objects OBJECT ${KERNEL_SOURCES})
+
+target_compile_definitions(zefite_kernel_objects PRIVATE
+    ZEFITE_COMPONENT_INSTALLER=$<BOOL:${ZEFITE_COMPONENT_INSTALLER}>
+    ZEFITE_COMPONENT_DESKTOP=$<BOOL:${ZEFITE_COMPONENT_DESKTOP}>
+    ZEFITE_COMPONENT_BOOTMGR=$<BOOL:${ZEFITE_COMPONENT_BOOTMGR}>
+    ZEFITE_COMPONENT_NET=$<BOOL:${ZEFITE_COMPONENT_NET}>
+)
 
 target_compile_options(zefite_kernel_objects PRIVATE
     $<$<COMPILE_LANGUAGE:C>:${KERNEL_C_FLAGS}>

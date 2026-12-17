@@ -86,7 +86,7 @@ jobs:
         run: |
           fail=0
           for src in $(find kernel -name '*.c' | sort); do
-            if ! x86_64-w64-mingw32-gcc -ffreestanding -std=c17 -mno-red-zone -fno-stack-protector -Wall -Wextra -Ikernel/include -Ikernel/arch/x86_64 -fsyntax-only "$src"; then
+            if ! x86_64-w64-mingw32-gcc -ffreestanding -std=c17 -mno-red-zone -fno-stack-protector -Wall -Wextra -DZEFITE_COMPONENT_INSTALLER=1 -DZEFITE_COMPONENT_DESKTOP=1 -DZEFITE_COMPONENT_BOOTMGR=1 -DZEFITE_COMPONENT_NET=1 -Ikernel/include -Ikernel/arch/x86_64 -fsyntax-only "$src"; then
               echo "FAILED freestanding check: $src"
               fail=1
             fi

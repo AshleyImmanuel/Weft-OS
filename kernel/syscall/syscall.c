@@ -385,7 +385,9 @@ static int64_t sys_write_handler(uint64_t a0, uint64_t a1, uint64_t a2,
             total_written += written_now;
         }
         ret = (int64_t)total_written;
-    } else if (cap.type == CAP_TYPE_SOCKET) {
+    }
+#if ZEFITE_COMPONENT_NET
+    else if (cap.type == CAP_TYPE_SOCKET) {
         zefite_socket_t *sock = (zefite_socket_t *)cap.object;
         char buf[SYS_WRITE_CHUNK_SIZE];
         size_t total_written = 0;
@@ -411,6 +413,7 @@ static int64_t sys_write_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         }
         ret = (int64_t)total_written;
     }
+#endif
 
 out:
     if (retained) {
@@ -488,7 +491,9 @@ static int64_t sys_read_handler(uint64_t a0, uint64_t a1, uint64_t a2,
             total_read += read_now;
         }
         ret = (int64_t)total_read;
-    } else if (cap.type == CAP_TYPE_SOCKET) {
+    }
+#if ZEFITE_COMPONENT_NET
+    else if (cap.type == CAP_TYPE_SOCKET) {
         zefite_socket_t *sock = (zefite_socket_t *)cap.object;
         char buf[SYS_WRITE_CHUNK_SIZE];
         size_t total_read = 0;
@@ -514,6 +519,7 @@ static int64_t sys_read_handler(uint64_t a0, uint64_t a1, uint64_t a2,
         }
         ret = (int64_t)total_read;
     }
+#endif
 
 out:
     if (retained) {
@@ -876,6 +882,7 @@ static int64_t sys_sysinfo_handler(uint64_t a0, uint64_t a1, uint64_t a2,
     return 0;
 }
 
+#if ZEFITE_COMPONENT_NET
 static int64_t sys_socket_handler(uint64_t a0, uint64_t a1, uint64_t a2,
                                  uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a3; (void)a4; (void)a5;
@@ -1349,6 +1356,8 @@ static int64_t sys_shutdown_handler(uint64_t a0, uint64_t a1, uint64_t a2,
 }
 
 /* Syscall Table */
+#endif /* ZEFITE_COMPONENT_NET */
+
 static const struct syscall_entry syscall_table[SYS_MAX_SYSCALL] = {
     [SYS_version]        = { .fn = sys_version_handler,        .nargs = 0, .name = "sys_version" },
     [SYS_exit]           = { .fn = sys_exit_handler,           .nargs = 1, .name = "sys_exit" },
@@ -1374,6 +1383,7 @@ static const struct syscall_entry syscall_table[SYS_MAX_SYSCALL] = {
     [SYS_service_ctrl]   = { .fn = sys_service_ctrl_handler,   .nargs = 3, .name = "sys_service_ctrl" },
     [SYS_sysinfo]        = { .fn = sys_sysinfo_handler,        .nargs = 1, .name = "sys_sysinfo" },
     [SYS_time]           = { .fn = sys_time_handler,           .nargs = 0, .name = "sys_time" },
+#if ZEFITE_COMPONENT_NET
     [SYS_socket]         = { .fn = sys_socket_handler,         .nargs = 3, .name = "sys_socket" },
     [SYS_bind]           = { .fn = sys_bind_handler,           .nargs = 3, .name = "sys_bind" },
     [SYS_connect]        = { .fn = sys_connect_handler,        .nargs = 3, .name = "sys_connect" },
@@ -1387,6 +1397,7 @@ static const struct syscall_entry syscall_table[SYS_MAX_SYSCALL] = {
     [SYS_setsockopt]     = { .fn = sys_setsockopt_handler,     .nargs = 5, .name = "sys_setsockopt" },
     [SYS_getsockopt]     = { .fn = sys_getsockopt_handler,     .nargs = 5, .name = "sys_getsockopt" },
     [SYS_shutdown]       = { .fn = sys_shutdown_handler,       .nargs = 2, .name = "sys_shutdown" },
+#endif /* ZEFITE_COMPONENT_NET */
 #ifdef ZEFITE_RING3_SELFTEST
     [SYS_selftest_ping]  = { .fn = ring3_selftest_sys_ping,    .nargs = 1, .name = "sys_selftest_ping" },
     [SYS_selftest_exit]  = { .fn = ring3_selftest_sys_exit,    .nargs = 1, .name = "sys_selftest_exit" },
