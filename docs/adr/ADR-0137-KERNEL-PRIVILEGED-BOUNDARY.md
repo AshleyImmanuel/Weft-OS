@@ -1,6 +1,6 @@
 # ADR-0137: Kernel privileged boundary — current inventory and staged isolation proposal
 
-- Status: PROPOSED (awaiting owner decision; no implementation under this ADR before approval)
+- Status: PARTIALLY ACCEPTED. Stage 1 (severable build components) approved by the owner and implemented on 17 December 2026 — see [phase report](../phase-reports/PHASE_REPORT_AUDIT_AR01_STAGE1.md). Stages 2 and 3 and the minimal privileged set remain PROPOSED, awaiting the owner decision each stage gate requires.
 - Date: 14 December 2026
 - Deciders: Project Owner
 - Related: [ADR-0002](ADR-0002-STANDALONE-KERNEL-DISTRIBUTION.md), [ADR-0004](ADR-0004-KERNEL-USER-BOUNDARY-AND-PRIVILEGE-MODEL.md), [ADR-0133](ADR-0133-RELEASE-PACKAGING.md), [ADR-0136](ADR-0136-RETIRE-AI-PLATFORM.md), audit finding [AR01](../../audit/FINDINGS.md#ar01--architectural-gap--high)
