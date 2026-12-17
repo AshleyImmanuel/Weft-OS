@@ -53,10 +53,13 @@ callers outside their own directories.
   13,644,480 to 13,448,864 bytes (-195,616); `BOOTX64.EFI` 679,936 to
   515,584 bytes (-164,352).
 - PASS: `ZEFITE_COMPONENT_NET=OFF` also links (16 socket symbols guarded in
-  the syscall layer and capability retain/release); kernel image drops to
-  3,027,616 bytes (-78%). The network acceptance criteria of the ADR cover
-  only the three non-network components; the NET switch is verified
-  linkable, and its QEMU boot is not a CI gate at this stage.
+  the syscall layer and capability retain/release); the component closure
+  also removes the `kernel/drivers/net/` devices (netdev, loopback,
+  virtio_net) and the `gp_net_ui` settings surface, which nothing else
+  references; kernel image drops to 2,214,624 bytes (-84%). The network
+  acceptance criteria of the ADR cover only the three non-network
+  components; the NET switch is verified linkable, and its QEMU boot is not
+  a CI gate at this stage.
 - PASS: 145/145 CTest after reconfiguration (the run that surfaced a hang
   was an output-pipe wedge in the local harness, not the suite; the ctest
   log records 145 start entries, zero failure markers, zero nonzero exits,
@@ -71,10 +74,12 @@ callers outside their own directories.
 
 ## Limits
 
-- With NET excluded, the `virtio_net`/`loopback` driver objects remain in
-  the image unreferenced (they belong to the drivers subsystem, which is
-  Stage 3's target); `init_network` and the poll call are compiled out, so
-  nothing invokes them.
+- The NET exclusion set was corrected during verification: an initial
+  per-file regex for the `drivers/net` devices silently failed to match
+  their actual `kernel/drivers/net/` path and left 813 KB of unreferenced
+  objects in the image; the directory-level filter removed them. The
+  corrected set is `/kernel/net/`, `/kernel/drivers/net/` and
+  `kernel/gp/gp_net_ui.c`.
 - The desktop exclusion set is measured from the current link closure; new
   references into the excluded files from retained code will fail the link
   of an excluded build, which is the intended Stage 1 property (composition

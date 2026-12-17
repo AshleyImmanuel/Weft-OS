@@ -1,6 +1,6 @@
 # Zefite OS Known Issues and Limitations
 
-Last Updated: `2026-12-06` (Release Candidate `0.1.0-rc1` Audit)
+Last Updated: `2026-12-17` (ADR-0137 Stage 1 Landing)
 
 ## 1. Execution & Environment Gaps
 1. **RC1 live USB lacks an executable kernel loader**
@@ -37,3 +37,9 @@ Last Updated: `2026-12-06` (Release Candidate `0.1.0-rc1` Audit)
     - `scripts/package_release.ps1` generates deterministic SHA-256 manifests (`SHA256SUMS.txt`) and `RELEASE_METADATA.json` without any embedded or automated production signing keys. Official distribution requires out-of-band owner signing.
 11. **No Hardware TPM/HSM Root of Trust in Host Prototype**:
     - Host tests do not exercise hardware TPM sealing.
+
+## 5. Kernel Architecture
+12. **Privileged Image Is Monolithic (Ring 0)**:
+    - Every kernel object — drivers, filesystems, networking, desktop session, installer, boot manager — links into one privileged image and executes at CPL 0. Severable build components (ADR-0137 Stage 1) landed on 17 December 2026: `ZEFITE_COMPONENT_INSTALLER/DESKTOP/BOOTMGR/NET` CMake switches exclude subsystems from the image (all-on default byte-identical; installer+desktop+bootmgr-excluded boot verified in QEMU per push; `NET=OFF` kernel image 2,214,624 bytes), but the components remain in Ring 0 when present. Moving installer/desktop/bootmgr to Ring 3 services (Stage 2) and driver isolation behind a kernel DMA/IRQ shim (Stage 3) are implemented-and-verified proposals awaiting per-stage owner authorization. See [ADR-0137](adr/ADR-0137-KERNEL-PRIVILEGED-BOUNDARY.md).
+13. **Single-CPU Execution Assumed**:
+    - The kernel runs uniprocessor: no SMP bring-up, per-CPU runqueues, or remote TLB invalidation (vacuously satisfied single-CPU per the [VM08 report](phase-reports/PHASE_REPORT_AUDIT_VM08.md)). SMP decisions are owner-gated under [ADR-0138](adr/ADR-0138-MEMORY-MAPPING-CONTRACT.md).
