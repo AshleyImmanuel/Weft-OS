@@ -34,6 +34,12 @@ if(NOT ZEFITE_COMPONENT_DESKTOP)
 endif()
 if(NOT ZEFITE_COMPONENT_NET)
     list(FILTER KERNEL_SOURCES EXCLUDE REGEX "/kernel/net/")
+    # The drivers/net/* devices (netdev, loopback, virtio_net) are only wired
+    # by init_network, which is compiled out with the component; gp_net_ui is
+    # the network settings surface and calls into the protocol stack. Keep
+    # all of them out of the image.
+    list(FILTER KERNEL_SOURCES EXCLUDE REGEX "/kernel/drivers/net/")
+    list(FILTER KERNEL_SOURCES EXCLUDE REGEX "/kernel/gp/gp_net_ui[.]c$")
 endif()
 
 add_library(zefite_kernel_objects OBJECT ${KERNEL_SOURCES})
