@@ -59,6 +59,26 @@ cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZ
 cmake --build build --target zefite_kernel zefite_efi -j
 ```
 
+### Component Switches (ADR-0137 Stage 1)
+
+Four CMake options control which subsystems link into the privileged kernel
+image; all default ON, and the default build is unchanged:
+
+```bash
+cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF \
+  -DZEFITE_COMPONENT_INSTALLER=OFF -DZEFITE_COMPONENT_DESKTOP=OFF -DZEFITE_COMPONENT_BOOTMGR=OFF
+cmake --build build --target zefite_kernel zefite_efi -j
+```
+
+With installer, desktop and bootmgr excluded, the image links with 29 fewer
+objects and still boots to `[ZEFITE_KERNEL_BOOT_OK]` and mounts the read-only
+live root — CI verifies this boot on every push
+(`ZEFITE_COMPONENT_NET=OFF` is also linkable and removes the network
+subsystem). The component definitions must match the link filters, so build
+both images through CMake rather than recompiling sources by hand. See
+[ADR-0137](docs/adr/ADR-0137-KERNEL-PRIVILEGED-BOUNDARY.md) for the staged
+boundary this implements.
+
 ### Build and Boot Live USB Image in QEMU
 
 ```powershell
