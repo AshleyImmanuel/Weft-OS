@@ -165,6 +165,25 @@ static void test_no_scratch_reports_fail(void) {
     assert(vdb_ro.write_calls == 0);
 }
 
+static void test_explicit_role_registration_honors_exemption(void) {
+    device_subsystem_init();
+    live_policy_state_t *gpol = live_policy_global();
+    live_policy_init(gpol);
+
+    disk_write_selftest_arm();
+
+    static scratch_backend_t ahci0;
+    init_backend(&ahci0, "ahci0", DEV_FLAG_NONE);
+
+    assert(live_policy_activate(gpol, true) == EOK);
+
+    /* Real controller drivers register with an explicit INTERNAL_FIXED role,
+     * bypassing live_policy_classify_device; the funnel must still exempt. */
+    assert(live_policy_register_device(gpol, &ahci0.dev, LIVE_MEDIA_INTERNAL_FIXED) == EOK);
+    assert((ahci0.dev.flags & DEV_FLAG_READONLY) == 0);
+    assert(live_policy_check_device_write(gpol, &ahci0.dev) == EOK);
+}
+
 static void test_exemption_api_edges(void) {
     live_policy_scratch_exempt_reset();
     assert(live_policy_scratch_exempt_add("") == -EINVAL);
@@ -182,6 +201,7 @@ int main(void) {
     test_exemption_and_roundtrip();
     test_failing_write_reports_fail();
     test_no_scratch_reports_fail();
+    test_explicit_role_registration_honors_exemption();
     test_exemption_api_edges();
     printf("[PASS] disk_write_selftest exemption, roundtrip, and failure paths\n");
     return 0;

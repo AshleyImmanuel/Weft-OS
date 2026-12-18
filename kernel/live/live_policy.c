@@ -179,6 +179,16 @@ int live_policy_register_device(live_policy_state_t *state, device_t *dev, live_
         return -EINVAL;
     }
 
+#ifdef ZEFITE_DISK_SELFTEST
+    /* Real controller drivers register with an explicit provenance role and
+     * never pass through live_policy_classify_device, so the boot disk
+     * self-test scratch exemption must apply here, at the funnel every
+     * registration path shares. */
+    if (role == LIVE_MEDIA_INTERNAL_FIXED && scratch_exempt_unlocked(dev)) {
+        role = LIVE_MEDIA_RAM_SCRATCH;
+    }
+#endif
+
     live_protected_record_t *existing = find_record_by_name(state, dev->name);
     if (existing) {
         existing->dev = dev;
