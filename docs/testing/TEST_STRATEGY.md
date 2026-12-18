@@ -130,6 +130,13 @@ manual dispatch budget and uploads crash artifacts on failure.
   then runs [`audit/observe_boot.py`](../../audit/observe_boot.py) as the QMP
   register-observation gate. A host-suite pass never substitutes for this tier
   (Section 3).
+- The boot disk write+flush self-test (`ZEFITE_DISK_SELFTEST`, AR03) runs in
+  the same workflow: CI builds a self-test kernel and boots three QEMU
+  variants (virtio on i440FX, AHCI and NVMe on q35), each attaching a
+  disposable 16 MiB writable scratch disk. The kernel writes, flushes,
+  verifies and restores the scratch disk's last sector and prints
+  `[DISK_SELFTEST_OK]`; production builds do not compile the self-test or the
+  scratch exemption.
 
 ### What each workflow proves
 

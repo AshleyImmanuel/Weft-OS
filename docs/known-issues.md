@@ -1,6 +1,6 @@
 # Zefite OS Known Issues and Limitations
 
-Last Updated: `2026-12-17` (Production Fix Sweep: RC1 packaging gate, scheduled fuzzing)
+Last Updated: `2026-12-18` (AR03: QEMU disk write+flush self-test for virtio, AHCI, NVMe)
 
 ## 1. Execution & Environment Gaps
 1. **RC1 live USB lacks an executable kernel loader**:
@@ -23,9 +23,10 @@ Last Updated: `2026-12-17` (Production Fix Sweep: RC1 packaging gate, scheduled 
 ## 3. Hardware Drivers & Media Support
 6. **Storage Controllers**:
    - Virtual block (`vblk`), IDE/ATA PIO (`ata.c`), AHCI SATA DMA (`ahci.c`), PCIe NVMe (`nvme.c`), and Legacy/Transitional VirtIO-Blk PCI (`virtio_blk.c`, discovered via `pci.c`) paths exist.
-   - AHCI is polled, single command slot, 48-bit LBA ATA disks only (ATAPI and non-LBA48 devices are skipped). IDENTIFY and DMA read are verified on QEMU q35 (ICH9 AHCI); DMA write and flush have host-mock evidence only. See the [H15 report](phase-reports/PHASE_REPORT_H15_AHCI_SATA.md).
-   - NVMe is polled, single Admin SQ/CQ and single I/O SQ/CQ #1 with a 4 KiB DMA bounce page (512-4096 B sectors; no MSI-X or multi-queue). Identify and sector-0 read are verified on QEMU q35 (`0x1B36:0x0010`); DMA write and flush have host-mock evidence only. Static H05 defaults keep `nvme-pcie` as `UNSUPPORTED` and promote it to `PARTIAL` at runtime when a namespace is probed. See the [H16 report](phase-reports/PHASE_REPORT_H16_NVME.md).
-   - VirtIO-Blk PCI (`0x1AF4:0x1001`) uses the Legacy BAR0 I/O transport with a polled single split virtqueue and 4 KiB bounce page (modern-only `0x1042` capability transport and MSI-X are deferred). Probe and sector-0 read are verified on QEMU i440FX (`test_qemu_usb.ps1`); write and flush have host-mock evidence only. See the [H17 report](phase-reports/PHASE_REPORT_H17_VIRTIO_BLK.md).
+   - AHCI is polled, single command slot, 48-bit LBA ATA disks only (ATAPI and non-LBA48 devices are skipped). IDENTIFY, DMA read, and (via the boot disk self-test) DMA write and flush are verified on QEMU q35 (ICH9 AHCI). See the [H15 report](phase-reports/PHASE_REPORT_H15_AHCI_SATA.md).
+   - NVMe is polled, single Admin SQ/CQ and single I/O SQ/CQ #1 with a 4 KiB DMA bounce page (512-4096 B sectors; no MSI-X or multi-queue). Identify, sector-0 read, and (via the boot disk self-test) DMA write and flush are verified on QEMU q35 (`0x1B36:0x0010`). Static H05 defaults keep `nvme-pcie` as `UNSUPPORTED` and promote it to `PARTIAL` at runtime when a namespace is probed. See the [H16 report](phase-reports/PHASE_REPORT_H16_NVME.md).
+   - VirtIO-Blk PCI (`0x1AF4:0x1001`) uses the Legacy BAR0 I/O transport with a polled single split virtqueue and 4 KiB bounce page (modern-only `0x1042` capability transport and MSI-X are deferred). Probe, sector-0 read, and (via the boot disk self-test) write and flush are verified on QEMU i440FX (`test_qemu_usb.ps1`). See the [H17 report](phase-reports/PHASE_REPORT_H17_VIRTIO_BLK.md).
+   - The boot disk write+flush self-test (`ZEFITE_DISK_SELFTEST`, CI-only) writes, flushes, verifies, and restores the last sector of one name-exempted disposable scratch disk (`vda`/`ahci0`/`nvme0n1`) per QEMU variant; the read-only-internal live policy and `DEV_FLAG_READONLY` refusals still protect every non-exempt device. See the [AR03 report](phase-reports/PHASE_REPORT_AUDIT_AR03_DISK_SELFTEST.md).
 7. **Networking**:
    - Single active Ethernet path (`virtio_net`, `virtio_net_pci`, `hw_net_path`) is supported: `virtio_net_pci.c` probes Legacy/Transitional VirtIO-Net PCI (`0x1AF4:0x1000`, BAR0 I/O, polled RX/TX split virtqueues, 10-byte legacy header) and falls back to software `virtio_net` when absent (`-nic none`). PCI probe, hardware MAC readout, and link state are verified on QEMU i440FX (`-device virtio-net-pci`); live QEMU wire TX/RX exchange, modern `0x1041` MMIO capabilities, and MSI-X remain deferred. 802.11 Wi-Fi adapters (`wifi-generic`) are `UNSUPPORTED` (`-ENOTSUP`) due to absent firmware loader and 802.11 stack. See the [H18 report](phase-reports/PHASE_REPORT_H18_VIRTIO_NET_PCI.md).
 8. **Audio Codecs**:
