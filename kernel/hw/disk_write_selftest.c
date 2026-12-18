@@ -49,7 +49,14 @@ void disk_write_selftest_run(void) {
     device_t *scratch = NULL;
     for (size_t i = 0; i < sizeof(g_scratch_names) / sizeof(g_scratch_names[0]); i++) {
         device_t *dev = device_lookup_by_name(g_scratch_names[i]);
-        if (dev && dev->dev_class == DEV_CLASS_BLOCK &&
+        serial_puts("[DISK_SELFTEST_SCAN] ");
+        serial_puts(g_scratch_names[i]);
+        if (!dev) {
+            serial_puts(": absent\n");
+            continue;
+        }
+        serial_puts((dev->flags & DEV_FLAG_READONLY) ? ": readonly\n" : ": writable\n");
+        if (dev->dev_class == DEV_CLASS_BLOCK &&
             (dev->flags & DEV_FLAG_READONLY) == 0U) {
             if (scratch) {
                 serial_puts("[DISK_SELFTEST_FAIL] multiple writable scratch devices\n");

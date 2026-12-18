@@ -95,7 +95,8 @@ try {
         "-drive", "if=none,id=internal,format=raw,readonly=on,file=internal.img",
         "-serial", "file:serial.log"
     )
-    if (!($ExpectDiskSelftest -and $ScratchBus -eq "")) {
+    $virtioScratch = $ExpectDiskSelftest -and ($ScratchBus -eq "" -or $ScratchBus -eq "virtio")
+    if (!$virtioScratch) {
         $qemuArgs += @("-device", "virtio-blk-pci,drive=internal")
     }
     if ($ExpectDiskSelftest) {
