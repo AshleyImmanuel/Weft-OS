@@ -1,6 +1,6 @@
 # Zefite OS Known Issues and Limitations
 
-Last Updated: `2026-12-18` (AR03: QEMU disk write+flush self-test for virtio, AHCI, NVMe)
+Last Updated: `2026-12-18` (AR04: QEMU DHCP wire TX/RX self-test for the virtio-net path)
 
 ## 1. Execution & Environment Gaps
 1. **RC1 live USB lacks an executable kernel loader**:
@@ -28,7 +28,7 @@ Last Updated: `2026-12-18` (AR03: QEMU disk write+flush self-test for virtio, AH
    - VirtIO-Blk PCI (`0x1AF4:0x1001`) uses the Legacy BAR0 I/O transport with a polled single split virtqueue and 4 KiB bounce page (modern-only `0x1042` capability transport and MSI-X are deferred). Probe, sector-0 read, and (via the boot disk self-test) write and flush are verified on QEMU i440FX (`test_qemu_usb.ps1`). See the [H17 report](phase-reports/PHASE_REPORT_H17_VIRTIO_BLK.md).
    - The boot disk write+flush self-test (`ZEFITE_DISK_SELFTEST`, CI-only) writes, flushes, verifies, and restores the last sector of one name-exempted disposable scratch disk (`vda`/`ahci0`/`nvme0n1`) per QEMU variant; the read-only-internal live policy and `DEV_FLAG_READONLY` refusals still protect every non-exempt device. See the [AR03 report](phase-reports/PHASE_REPORT_AUDIT_AR03_DISK_SELFTEST.md).
 7. **Networking**:
-   - Single active Ethernet path (`virtio_net`, `virtio_net_pci`, `hw_net_path`) is supported: `virtio_net_pci.c` probes Legacy/Transitional VirtIO-Net PCI (`0x1AF4:0x1000`, BAR0 I/O, polled RX/TX split virtqueues, 10-byte legacy header) and falls back to software `virtio_net` when absent (`-nic none`). PCI probe, hardware MAC readout, and link state are verified on QEMU i440FX (`-device virtio-net-pci`); live QEMU wire TX/RX exchange, modern `0x1041` MMIO capabilities, and MSI-X remain deferred. 802.11 Wi-Fi adapters (`wifi-generic`) are `UNSUPPORTED` (`-ENOTSUP`) due to absent firmware loader and 802.11 stack. See the [H18 report](phase-reports/PHASE_REPORT_H18_VIRTIO_NET_PCI.md).
+   - Single active Ethernet path (`virtio_net`, `virtio_net_pci`, `hw_net_path`) is supported: `virtio_net_pci.c` probes Legacy/Transitional VirtIO-Net PCI (`0x1AF4:0x1000`, BAR0 I/O, polled RX/TX split virtqueues, 10-byte legacy header) and falls back to software `virtio_net` when absent (`-nic none`). PCI probe, hardware MAC readout, and link state are verified on QEMU i440FX (`-device virtio-net-pci`); the boot DHCP wire self-test (`ZEFITE_NET_SELFTEST`, CI-only) additionally drives a full DISCOVER..OFFER..REQUEST..ACK..BOUND exchange through the production eth/IPv4/UDP dispatch stack against QEMU user-mode networking and leases 10.0.2.15. The wire path stays self-test-only for now: production boots do not yet run automatic DHCP acquisition. Modern `0x1041` MMIO capabilities, MSI-X, and DNS-over-the-wire verification remain deferred. 802.11 Wi-Fi adapters (`wifi-generic`) are `UNSUPPORTED` (`-ENOTSUP`) due to absent firmware loader and 802.11 stack. See the [H18 report](phase-reports/PHASE_REPORT_H18_VIRTIO_NET_PCI.md) and the [AR04 report](phase-reports/PHASE_REPORT_AUDIT_AR04_NET_WIRE.md).
 8. **Audio Codecs**:
    - Virtual PCM sink (`gp_audio` `VIRT_PCM_SINK`) is tested; AC97, Intel HDA, and `virtio-snd` hardware codecs remain deferred (`PARTIAL`).
 9. **Display & Input**:
