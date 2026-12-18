@@ -86,3 +86,22 @@ jobs:
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectDiskSelftest -ScratchBus virtio -MkUsbPath build-host/mkzefite_usb -SkipBuild
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectDiskSelftest -ScratchBus ahci -MkUsbPath build-host/mkzefite_usb -SkipBuild
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectDiskSelftest -ScratchBus nvme -MkUsbPath build-host/mkzefite_usb -SkipBuild
+
+      - name: Build DHCP wire self-test kernel
+        run: |
+          cmake -B build-netselftest -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF -DZEFITE_COMPONENT_NET=ON -DZEFITE_NET_SELFTEST=ON
+          cmake --build build-netselftest --target zefite_kernel zefite_efi -j"$(nproc)"
+
+      - name: Build DHCP wire self-test live USB image
+        shell: pwsh
+        run: |
+          ./scripts/build_usb_image.ps1 `
+            -MkUsbPath build-host/mkzefite_usb `
+            -KernelPath build-netselftest/zefite_kernel.bin `
+            -EfiPath build-netselftest/BOOTX64.EFI `
+            -SkipBuild
+
+      - name: Run DHCP wire self-test against QEMU user-mode networking
+        shell: pwsh
+        run: |
+          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectNetSelftest -MkUsbPath build-host/mkzefite_usb -SkipBuild

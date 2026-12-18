@@ -7,6 +7,7 @@ param (
     [switch]$ExpectSspSelftest,
     [switch]$ExpectDiskSelftest,
     [ValidateSet("", "virtio", "ahci", "nvme")][string]$ScratchBus = "",
+    [switch]$ExpectNetSelftest,
     [ValidateRange(0, 600)][int]$TimerDriftSeconds = 0,
     [string]$MkUsbPath,
     [switch]$SkipBuild
@@ -120,6 +121,11 @@ try {
         }
     }
     if ($Graphics) { $qemuArgs += @("-device", "VGA") }
+    if ($ExpectNetSelftest) {
+        # User-mode networking (slirp) behind a virtio-net NIC: the DHCP
+        # self-test's server at 10.0.2.2 leases 10.0.2.15 to the guest.
+        $qemuArgs += @("-nic", "user,model=virtio-net-pci")
+    }
     Write-Host "QEMU logs: $($run.FullName)"
     $startParams = @{
         FilePath = $qemuPath
@@ -142,10 +148,12 @@ try {
         $selftestReady = $serial -cmatch '\[RING3_SELFTEST_(OK|FAIL)\]'
         $sspReady = $serial -cmatch '\[SSP_SELFTEST_TRIGGERED\]'
         $diskReady = $serial -cmatch '\[DISK_SELFTEST_(OK|FAIL)\]'
+        $netReady = $serial -cmatch '\[NET_SELFTEST_(OK|FAIL)\]'
         if (($booted -and $rootReady -and (!$Graphics -or $framebufferReady) -and
                 (!$ExpectRing3Selftest -or $selftestReady) -and
                 (!$ExpectSspSelftest -or $sspReady) -and
-                (!$ExpectDiskSelftest -or $diskReady)) -or $proc.HasExited) { break }
+                (!$ExpectDiskSelftest -or $diskReady) -and
+                (!$ExpectNetSelftest -or $netReady)) -or $proc.HasExited) { break }
         Start-Sleep -Milliseconds 200
     } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
 
@@ -211,6 +219,13 @@ if ($ExpectDiskSelftest) {
     if ($serial.Contains("[DISK_SELFTEST_FAIL]")) { Show-SerialTail $log; throw "The disk write self-test reported failure. See $log." }
     if (!$serial.Contains("[DISK_SELFTEST_OK]")) { Show-SerialTail $log; throw "The disk write self-test completion marker is missing from $log." }
     Write-Host "[PASS] The kernel wrote, flushed, verified, and restored the scratch disk last sector."
+}
+if ($ExpectNetSelftest) {
+    if (!$serial.Contains("[NET_SELFTEST_TRIGGERED]")) { Show-SerialTail $log; throw "The DHCP wire self-test did not start a discover over the virtio-net NIC. See $log." }
+    if ($serial.Contains("[NET_SELFTEST_FAIL]")) { Show-SerialTail $log; throw "The DHCP wire self-test reported failure. See $log." }
+    if (!$serial.Contains("[NET_SELFTEST_OK]")) { Show-SerialTail $log; throw "The DHCP wire self-test completion marker is missing from $log." }
+    if ($serial -notmatch '\[NET_SELFTEST_OK\] lease=10\.0\.2\.15') { Show-SerialTail $log; throw "The DHCP wire self-test did not record the expected slirp lease 10.0.2.15. See $log." }
+    Write-Host "[PASS] The kernel completed a DHCP DISCOVER..BOUND exchange over the emulated virtio-net NIC and leased 10.0.2.15."
 }
 if ($TimerDriftSeconds -gt 0) {
     if (!$driftWallMs) { throw "The timer drift reference window did not run; QEMU exited early. See $log." }

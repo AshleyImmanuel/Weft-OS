@@ -120,6 +120,18 @@ target_include_directories(unit_tests_net_services PRIVATE ${CMAKE_SOURCE_DIR}/k
 target_compile_definitions(unit_tests_net_services PRIVATE ZEFITE_HOST_TEST=1)
 add_test(NAME unit_tests_net_services COMMAND unit_tests_net_services)
 
+# DHCP wire self-test glue (AR04): full DORA exchange against a mock NIC.
+add_executable(unit_tests_net_wire_selftest
+    test_net_wire_selftest.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/net_wire_selftest.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/serial.c
+)
+target_include_directories(unit_tests_net_wire_selftest PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_net_wire_selftest PRIVATE ZEFITE_HOST_TEST=1 ZEFITE_NET_SELFTEST=1)
+target_compile_options(unit_tests_net_wire_selftest PRIVATE -Wall -Wextra)
+add_test(NAME unit_tests_net_wire_selftest COMMAND unit_tests_net_wire_selftest)
+
 add_executable(unit_tests_fuzz_net
     test_net_fuzz.c
     ${ZEFITE_KERNEL_FULL_CORE}

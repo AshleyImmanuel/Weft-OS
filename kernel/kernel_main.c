@@ -54,6 +54,9 @@
 #include "zefite/hw/hw_storage_guard.h"
 #include "zefite/hw/hw_power.h"
 #include "zefite/hw/disk_write_selftest.h"
+#if ZEFITE_COMPONENT_NET
+#include "zefite/net/net_wire_selftest.h"
+#endif
 #include "zefite/hw/hw_diag_log.h"
 #include "zefite/hw/hw_probe.h"
 #ifdef ZEFITE_RING3_SELFTEST
@@ -554,6 +557,13 @@ void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t
      * disk; must precede the SSP self-test, which halts in the panic
      * handler. */
     disk_write_selftest_run();
+#endif
+
+#if defined(ZEFITE_NET_SELFTEST) && ZEFITE_COMPONENT_NET
+    /* Drives a DHCP DISCOVER..BOUND exchange over the virtio-net NIC
+     * against QEMU user-mode networking; must precede the SSP self-test,
+     * which halts in the panic handler. */
+    net_wire_selftest_run();
 #endif
 
 #ifdef ZEFITE_SSP_SELFTEST

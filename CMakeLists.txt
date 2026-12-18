@@ -17,6 +17,7 @@ option(ZEFITE_RING3_SELFTEST "Compile the Ring 3 syscall/sysretq round-trip boot
 option(ZEFITE_TIMER_DRIFT_SELFTEST "Compile the sustained timer-accuracy probe into the kernel (IR04)" OFF)
 option(ZEFITE_SSP_SELFTEST "Compile the stack-canary corruption self-test into the kernel (BL01)" OFF)
 option(ZEFITE_DISK_SELFTEST "Compile the boot disk write+flush self-test into the kernel (writes only a name-exempted disposable QEMU scratch disk)" OFF)
+option(ZEFITE_NET_SELFTEST "Compile the boot DHCP wire self-test into the kernel (drives DISCOVER..BOUND over the virtio-net NIC against QEMU user-mode networking)" OFF)
 # ADR-0137 Stage 1: severable kernel-image composition. Default ON keeps the
 # privileged image identical to the pre-Stage-1 build.
 option(ZEFITE_COMPONENT_INSTALLER "Link the installer subsystem into the privileged kernel image (ADR-0137 Stage 1)" ON)
@@ -293,6 +294,12 @@ set(ZEFITE_HW_SOURCES
 if(ZEFITE_DISK_SELFTEST)
     list(APPEND ZEFITE_HW_SOURCES
         ${CMAKE_SOURCE_DIR}/kernel/hw/disk_write_selftest.c
+    )
+endif()
+
+if(ZEFITE_NET_SELFTEST)
+    list(APPEND ZEFITE_NET_SOURCES
+        ${CMAKE_SOURCE_DIR}/kernel/net/net_wire_selftest.c
     )
 endif()
 

@@ -75,6 +75,10 @@ if(ZEFITE_DISK_SELFTEST)
     target_compile_definitions(zefite_kernel_objects PRIVATE ZEFITE_DISK_SELFTEST=1)
 endif()
 
+if(ZEFITE_NET_SELFTEST)
+    target_compile_definitions(zefite_kernel_objects PRIVATE ZEFITE_NET_SELFTEST=1)
+endif()
+
 # Linker flags for bare-metal x86-64 executable
 add_executable(zefite_kernel $<TARGET_OBJECTS:zefite_kernel_objects>)
 target_link_options(zefite_kernel PRIVATE
