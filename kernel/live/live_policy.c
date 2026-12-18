@@ -24,10 +24,60 @@ void live_policy_init(live_policy_state_t *state) {
 static live_protected_record_t *find_record_by_name(live_policy_state_t *state, const char *name);
 static live_protected_record_t *find_record_by_dev(live_policy_state_t *state, const device_t *dev);
 
+#ifdef ZEFITE_DISK_SELFTEST
+/* Exactly the names armed by the boot disk write self-test may opt out of the
+ * read-only-internal provenance rule so the self-test can exercise real
+ * controller DMA write and flush paths on a disposable scratch disk. The
+ * DEV_FLAG_READONLY refusal still applies: exempting a read-only medium or a
+ * QEMU readonly=on drive never makes it writable. */
+#define LIVE_SCRATCH_EXEMPT_MAX 4
+static char g_scratch_exempt[LIVE_SCRATCH_EXEMPT_MAX][DEVICE_NAME_MAX_LEN];
+static size_t g_scratch_exempt_count = 0;
+
+void live_policy_scratch_exempt_reset(void) {
+    kmemset(g_scratch_exempt, 0, sizeof(g_scratch_exempt));
+    g_scratch_exempt_count = 0;
+}
+
+int live_policy_scratch_exempt_add(const char *name) {
+    if (!name || name[0] == '\0' || kstrlen(name) >= DEVICE_NAME_MAX_LEN) {
+        return -EINVAL;
+    }
+    for (size_t i = 0; i < g_scratch_exempt_count; i++) {
+        if (kstrcmp(g_scratch_exempt[i], name) == 0) {
+            return EOK;
+        }
+    }
+    if (g_scratch_exempt_count >= LIVE_SCRATCH_EXEMPT_MAX) {
+        return -ENOSPC;
+    }
+    kstrlcpy(g_scratch_exempt[g_scratch_exempt_count], name, DEVICE_NAME_MAX_LEN);
+    g_scratch_exempt_count++;
+    return EOK;
+}
+
+static bool scratch_exempt_unlocked(const device_t *dev) {
+    if (dev->flags & DEV_FLAG_READONLY) {
+        return false;
+    }
+    for (size_t i = 0; i < g_scratch_exempt_count; i++) {
+        if (kstrcmp(g_scratch_exempt[i], dev->name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
 live_media_role_t live_policy_classify_device(const device_t *dev) {
     if (!dev || dev->dev_class != DEV_CLASS_BLOCK) {
         return LIVE_MEDIA_UNKNOWN;
     }
+#ifdef ZEFITE_DISK_SELFTEST
+    if (scratch_exempt_unlocked(dev)) {
+        return LIVE_MEDIA_RAM_SCRATCH;
+    }
+#endif
     if (kstrcmp(dev->name, "usb0") == 0 || kstrcmp(dev->name, "live0") == 0 ||
         (dev->flags & DEV_FLAG_REMOVABLE) != 0U) {
         return LIVE_MEDIA_BOOT_USB;

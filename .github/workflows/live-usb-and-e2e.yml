@@ -65,3 +65,20 @@ jobs:
         run: |
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 30 -MkUsbPath build-host/mkzefite_usb -SkipBuild
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 30 -Graphics -MkUsbPath build-host/mkzefite_usb -SkipBuild
+
+      - name: Build disk write+flush self-test kernel and image
+        run: |
+          cmake -B build-diskselftest -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF -DZEFITE_DISK_SELFTEST=ON
+          cmake --build build-diskselftest --target zefite_kernel zefite_efi -j"$(nproc)"
+          ./scripts/build_usb_image.ps1 `
+            -MkUsbPath build-host/mkzefite_usb `
+            -KernelPath build-diskselftest/zefite_kernel.bin `
+            -EfiPath build-diskselftest/BOOTX64.EFI `
+            -SkipBuild
+
+      - name: Run disk write+flush self-test on virtio, AHCI and NVMe scratch disks
+        shell: pwsh
+        run: |
+          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectDiskSelftest -ScratchBus virtio -MkUsbPath build-host/mkzefite_usb -SkipBuild
+          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectDiskSelftest -ScratchBus ahci -MkUsbPath build-host/mkzefite_usb -SkipBuild
+          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectDiskSelftest -ScratchBus nvme -MkUsbPath build-host/mkzefite_usb -SkipBuild

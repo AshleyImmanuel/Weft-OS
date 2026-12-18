@@ -53,6 +53,7 @@
 #include "zefite/hw/hw_display_input.h"
 #include "zefite/hw/hw_storage_guard.h"
 #include "zefite/hw/hw_power.h"
+#include "zefite/hw/disk_write_selftest.h"
 #include "zefite/hw/hw_diag_log.h"
 #include "zefite/hw/hw_probe.h"
 #ifdef ZEFITE_RING3_SELFTEST
@@ -309,6 +310,9 @@ static void init_storage_and_devices(void) {
 
     /* Arm read-only internal-disk provenance policy BEFORE storage controller
        probing whenever live root media is active. */
+#ifdef ZEFITE_DISK_SELFTEST
+    disk_write_selftest_arm();
+#endif
     if (live_root_snapshot.data || live_root_snapshot.bytes) {
         live_policy_activate(live_policy_global(), true);
         kprintf("[LIVE] Armed pre-discovery read-only internal-disk policy across storage buses\n");
@@ -543,6 +547,13 @@ void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t
 
 #ifdef ZEFITE_TIMER_DRIFT_SELFTEST
     timer_drift_probe_start();
+#endif
+
+#ifdef ZEFITE_DISK_SELFTEST
+    /* Writes then restores the last sector of the disposable QEMU scratch
+     * disk; must precede the SSP self-test, which halts in the panic
+     * handler. */
+    disk_write_selftest_run();
 #endif
 
 #ifdef ZEFITE_SSP_SELFTEST

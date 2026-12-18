@@ -60,6 +60,14 @@ live_policy_state_t *live_policy_global(void);
 
 /* Classify block device provenance role and synchronize registered devices */
 live_media_role_t live_policy_classify_device(const device_t *dev);
+
+#ifdef ZEFITE_DISK_SELFTEST
+/* Boot disk write self-test only: register exact device names that the
+ * self-test may write to even when provenance would classify them as an
+ * internal fixed disk. Production builds never compile these. */
+void live_policy_scratch_exempt_reset(void);
+int live_policy_scratch_exempt_add(const char *name);
+#endif
 void live_policy_on_device_registered(device_t *dev);
 void live_policy_on_device_unregistered(device_t *dev);
 int live_policy_device_write_guard(const device_t *dev);

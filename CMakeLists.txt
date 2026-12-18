@@ -16,6 +16,7 @@ option(ZEFITE_BUILD_TESTS "Build unit, integration, and e2e test targets" ON)
 option(ZEFITE_RING3_SELFTEST "Compile the Ring 3 syscall/sysretq round-trip boot self-test into the kernel (TE01)" OFF)
 option(ZEFITE_TIMER_DRIFT_SELFTEST "Compile the sustained timer-accuracy probe into the kernel (IR04)" OFF)
 option(ZEFITE_SSP_SELFTEST "Compile the stack-canary corruption self-test into the kernel (BL01)" OFF)
+option(ZEFITE_DISK_SELFTEST "Compile the boot disk write+flush self-test into the kernel (writes only a name-exempted disposable QEMU scratch disk)" OFF)
 # ADR-0137 Stage 1: severable kernel-image composition. Default ON keeps the
 # privileged image identical to the pre-Stage-1 build.
 option(ZEFITE_COMPONENT_INSTALLER "Link the installer subsystem into the privileged kernel image (ADR-0137 Stage 1)" ON)
@@ -288,6 +289,12 @@ set(ZEFITE_HW_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/hw/hw_diag_log.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/hw_probe.c
 )
+
+if(ZEFITE_DISK_SELFTEST)
+    list(APPEND ZEFITE_HW_SOURCES
+        ${CMAKE_SOURCE_DIR}/kernel/hw/disk_write_selftest.c
+    )
+endif()
 
 # Installer inventory, preview, backup gate, simulator, and txn (Phases R01-R06)
 set(ZEFITE_INSTALLER_SOURCES

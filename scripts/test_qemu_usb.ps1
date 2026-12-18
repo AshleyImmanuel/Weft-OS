@@ -5,6 +5,8 @@ param (
     [switch]$Graphics,
     [switch]$ExpectRing3Selftest,
     [switch]$ExpectSspSelftest,
+    [switch]$ExpectDiskSelftest,
+    [ValidateSet("", "virtio", "ahci", "nvme")][string]$ScratchBus = "",
     [ValidateRange(0, 600)][int]$TimerDriftSeconds = 0,
     [string]$MkUsbPath,
     [switch]$SkipBuild
@@ -94,6 +96,23 @@ try {
         "-device", "virtio-blk-pci,drive=internal",
         "-serial", "file:serial.log"
     )
+    if ($ExpectDiskSelftest) {
+        # Disposable writable scratch disk for the boot disk write+flush
+        # self-test. virtio runs on the default i440FX machine; AHCI and NVMe
+        # run on q35, matching the H15/H16 verification configurations.
+        $scratchStream = [IO.File]::Open((Join-Path $run.FullName "scratch.img"), [IO.FileMode]::CreateNew)
+        try { $scratchStream.SetLength(16MB) } finally { $scratchStream.Dispose() }
+        $qemuArgs += @("-drive", "if=none,id=scratch,format=raw,file=scratch.img")
+        if ($ScratchBus -eq "ahci") {
+            $qemuArgs = @("-machine", "q35") + $qemuArgs
+            $qemuArgs += @("-device", "ide-hd,drive=scratch")
+        } elseif ($ScratchBus -eq "nvme") {
+            $qemuArgs = @("-machine", "q35") + $qemuArgs
+            $qemuArgs += @("-device", "nvme,drive=scratch,serial=ZFSELFTEST")
+        } else {
+            $qemuArgs += @("-device", "virtio-blk-pci,drive=scratch")
+        }
+    }
     if ($Graphics) { $qemuArgs += @("-device", "VGA") }
     Write-Host "QEMU logs: $($run.FullName)"
     $startParams = @{
@@ -116,9 +135,11 @@ try {
         $framebufferReady = $serial -cmatch '\[FB\] Framebuffer device fb0 initialized \([1-9][0-9]*x[1-9][0-9]*, 32 bpp\)'
         $selftestReady = $serial -cmatch '\[RING3_SELFTEST_(OK|FAIL)\]'
         $sspReady = $serial -cmatch '\[SSP_SELFTEST_TRIGGERED\]'
+        $diskReady = $serial -cmatch '\[DISK_SELFTEST_(OK|FAIL)\]'
         if (($booted -and $rootReady -and (!$Graphics -or $framebufferReady) -and
                 (!$ExpectRing3Selftest -or $selftestReady) -and
-                (!$ExpectSspSelftest -or $sspReady)) -or $proc.HasExited) { break }
+                (!$ExpectSspSelftest -or $sspReady) -and
+                (!$ExpectDiskSelftest -or $diskReady)) -or $proc.HasExited) { break }
         Start-Sleep -Milliseconds 200
     } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
 
@@ -171,6 +192,12 @@ if ($ExpectSspSelftest) {
     if ($serial.Contains("[SSP_SELFTEST] ERROR")) { throw "A frame with a corrupted canary returned without tripping the guard. See $log." }
     if (!$serial.Contains("Stack canary corrupted")) { throw "The canary mismatch did not reach the panic handler. See $log." }
     Write-Host "[PASS] The corrupted canary tripped __stack_chk_fail and entered the panic handler halt."
+}
+if ($ExpectDiskSelftest) {
+    if (!$serial.Contains("[DISK_SELFTEST_TRIGGERED]")) { throw "The disk write self-test did not select a writable scratch device. See $log." }
+    if ($serial.Contains("[DISK_SELFTEST_FAIL]")) { throw "The disk write self-test reported failure. See $log." }
+    if (!$serial.Contains("[DISK_SELFTEST_OK]")) { throw "The disk write self-test completion marker is missing from $log." }
+    Write-Host "[PASS] The kernel wrote, flushed, verified, and restored the scratch disk last sector."
 }
 if ($TimerDriftSeconds -gt 0) {
     if (!$driftWallMs) { throw "The timer drift reference window did not run; QEMU exited early. See $log." }

@@ -37,6 +37,18 @@ foreach(live_test_name IN ITEMS
     add_test(NAME ${target_name} COMMAND ${target_name})
 endforeach()
 
+# Boot disk write+flush self-test (AR03): exercises the scratch-device
+# exemption and the write/flush/restore roundtrip against a mock device.
+add_executable(unit_tests_disk_write_selftest
+    test_disk_write_selftest.c
+    ${ZEFITE_LIVE_UNIT_SOURCES}
+    ${CMAKE_SOURCE_DIR}/kernel/hw/disk_write_selftest.c
+)
+target_include_directories(unit_tests_disk_write_selftest PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_disk_write_selftest PRIVATE ZEFITE_HOST_TEST=1 ZEFITE_DISK_SELFTEST=1)
+target_compile_options(unit_tests_disk_write_selftest PRIVATE -Wall -Wextra)
+add_test(NAME unit_tests_disk_write_selftest COMMAND unit_tests_disk_write_selftest)
+
 add_test(NAME usb_boot_inputs
     COMMAND ${CMAKE_COMMAND} -DMKUSB=$<TARGET_FILE:mkzefite_usb>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/test_boot_inputs.cmake)
