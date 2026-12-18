@@ -93,13 +93,18 @@ try {
         "-drive", "if=none,id=live,format=raw,readonly=on,file=../zefite_live_usb.img",
         "-device", "usb-storage,bus=xhci.0,drive=live,bootindex=1",
         "-drive", "if=none,id=internal,format=raw,readonly=on,file=internal.img",
-        "-device", "virtio-blk-pci,drive=internal",
         "-serial", "file:serial.log"
     )
+    if (!($ExpectDiskSelftest -and $ScratchBus -eq "")) {
+        $qemuArgs += @("-device", "virtio-blk-pci,drive=internal")
+    }
     if ($ExpectDiskSelftest) {
         # Disposable writable scratch disk for the boot disk write+flush
-        # self-test. virtio runs on the default i440FX machine; AHCI and NVMe
-        # run on q35, matching the H15/H16 verification configurations.
+        # self-test. The virtio variant attaches the scratch as the ONLY
+        # virtio-blk device (vda) and drops the read-only internal frontend;
+        # its backing file stays attached for the unchanged-digest check.
+        # AHCI and NVMe variants run on q35, matching the H15/H16
+        # verification configurations, and keep the internal virtio disk.
         $scratchStream = [IO.File]::Open((Join-Path $run.FullName "scratch.img"), [IO.FileMode]::CreateNew)
         try { $scratchStream.SetLength(16MB) } finally { $scratchStream.Dispose() }
         $qemuArgs += @("-drive", "if=none,id=scratch,format=raw,file=scratch.img")
@@ -170,7 +175,14 @@ try {
     }
 }
 if ($before -ne $after) { throw "Disposable internal disk digest changed." }
-if (!$booted) { throw "Kernel entry or boot-info validation missing from $log." }
+function Show-SerialTail {
+    param([string]$Path)
+    if (Test-Path -LiteralPath $Path) {
+        Write-Host "--- serial.log tail ---"
+        Get-Content -LiteralPath $Path -Tail 40 | ForEach-Object { Write-Host $_ }
+    }
+}
+if (!$booted) { Show-SerialTail $log; throw "Kernel entry or boot-info validation missing from $log." }
 if ($serial -notmatch '\[MMAP\] Kernel image \[0x([0-9a-f]+), 0x([0-9a-f]+)\)') {
     throw "Kernel image bounds missing from $log."
 }
@@ -179,7 +191,7 @@ $imageEnd = [Convert]::ToUInt64($Matches[2], 16)
 if ($serial -notmatch 'Boot Info Address: 0x([0-9a-f]+)') { throw "Boot info address missing from $log." }
 $handoff = [Convert]::ToUInt64($Matches[1], 16)
 if ($handoff -lt $imageStart -or $handoff -ge $imageEnd) { throw "Boot info falls outside the kernel image in $log." }
-if (!$rootReady) { throw "Guest read of /etc/version from the read-only live root missing from $log." }
+if (!$rootReady) { Show-SerialTail $log; throw "Guest read of /etc/version from the read-only live root missing from $log." }
 if ($Graphics -and !$framebufferReady) { throw "The kernel did not initialize a 32-bpp framebuffer. See $log." }
 if ($ExpectRing3Selftest) {
     if ($serial -cmatch '\[RING3_SELFTEST_FAIL\]') { throw "The Ring 3 round-trip self-test reported failure. See $log." }
@@ -194,9 +206,9 @@ if ($ExpectSspSelftest) {
     Write-Host "[PASS] The corrupted canary tripped __stack_chk_fail and entered the panic handler halt."
 }
 if ($ExpectDiskSelftest) {
-    if (!$serial.Contains("[DISK_SELFTEST_TRIGGERED]")) { throw "The disk write self-test did not select a writable scratch device. See $log." }
-    if ($serial.Contains("[DISK_SELFTEST_FAIL]")) { throw "The disk write self-test reported failure. See $log." }
-    if (!$serial.Contains("[DISK_SELFTEST_OK]")) { throw "The disk write self-test completion marker is missing from $log." }
+    if (!$serial.Contains("[DISK_SELFTEST_TRIGGERED]")) { Show-SerialTail $log; throw "The disk write self-test did not select a writable scratch device. See $log." }
+    if ($serial.Contains("[DISK_SELFTEST_FAIL]")) { Show-SerialTail $log; throw "The disk write self-test reported failure. See $log." }
+    if (!$serial.Contains("[DISK_SELFTEST_OK]")) { Show-SerialTail $log; throw "The disk write self-test completion marker is missing from $log." }
     Write-Host "[PASS] The kernel wrote, flushed, verified, and restored the scratch disk last sector."
 }
 if ($TimerDriftSeconds -gt 0) {

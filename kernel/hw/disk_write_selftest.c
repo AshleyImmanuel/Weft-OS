@@ -11,8 +11,9 @@
  * self-test attaches exactly one writable disposable scratch disk; the other
  * names stay absent. Real media are never eligible: the live USB registers as
  * usb0 (removable), and DEV_FLAG_READONLY refusals apply regardless of the
- * exemption. */
-static const char *const g_scratch_names[] = {"vdb", "ahci0", "nvme0n1"};
+ * exemption. The virtio variant attaches the scratch as the only virtio-blk
+ * device (vda); ahci0 and nvme0n1 are the first drive of their controllers. */
+static const char *const g_scratch_names[] = {"vda", "vdb", "ahci0", "nvme0n1"};
 
 void disk_write_selftest_arm(void) {
     live_policy_scratch_exempt_reset();
