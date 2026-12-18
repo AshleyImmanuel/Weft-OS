@@ -66,10 +66,14 @@ jobs:
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 30 -MkUsbPath build-host/mkzefite_usb -SkipBuild
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 30 -Graphics -MkUsbPath build-host/mkzefite_usb -SkipBuild
 
-      - name: Build disk write+flush self-test kernel and image
+      - name: Build disk write+flush self-test kernel
         run: |
           cmake -B build-diskselftest -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF -DZEFITE_DISK_SELFTEST=ON
           cmake --build build-diskselftest --target zefite_kernel zefite_efi -j"$(nproc)"
+
+      - name: Build disk write+flush self-test live USB image
+        shell: pwsh
+        run: |
           ./scripts/build_usb_image.ps1 `
             -MkUsbPath build-host/mkzefite_usb `
             -KernelPath build-diskselftest/zefite_kernel.bin `
