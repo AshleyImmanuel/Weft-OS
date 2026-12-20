@@ -3,8 +3,11 @@
 #include "zefite/drivers/virtio_net_pci.h"
 #include "zefite/errno.h"
 #include "zefite/kstring.h"
+#include "zefite/net/arp.h"
 #include "zefite/net/dhcp.h"
+#include "zefite/net/dns.h"
 #include "zefite/net/ethernet.h"
+#include "zefite/net/icmp.h"
 #include "zefite/net/ipv4.h"
 #include "zefite/net/udp.h"
 #include "zefite/serial.h"
@@ -16,6 +19,24 @@
  * broadcasts built directly over the device (IPv4 src 0.0.0.0, UDP 68->67,
  * Ethernet ff:ff:ff:ff:ff:ff) instead of going through the routing table. */
 #define NET_SELFTEST_TIMEOUT_MS 10000ULL
+
+/* The poll loops run under two termination bounds: a wall-clock deadline for
+ * the live kernel and an iteration cap for environments whose monotonic clock
+ * does not advance (host unit tests with a stubbed PIT). Retries likewise
+ * fire on either elapsed time or exhausted pump iterations. */
+#define NET_SELFTEST_MAX_ITERATIONS 10000000ULL
+#define NET_SELFTEST_RETRY_ITERATIONS 2000ULL
+
+/* QEMU user-mode networking (slirp) fixture constants: the virtual gateway
+ * 10.0.2.2 answers ICMP echo and ARP, the virtual resolver 10.0.2.3 answers
+ * DNS A queries, and the guest always leases 10.0.2.15. */
+#define NET_SELFTEST_GATEWAY_IP net_ipv4(10, 0, 2, 2)
+#define NET_SELFTEST_RESOLVER_IP net_ipv4(10, 0, 2, 3)
+#define NET_SELFTEST_LOOPBACK_IP net_ipv4(127, 0, 0, 1)
+#define NET_SELFTEST_PING_ID 0x5A17U
+#define NET_SELFTEST_PING_SEQ 1U
+#define NET_SELFTEST_DNS_XID 0x2E4DU
+#define NET_SELFTEST_DNS_PORT 40000U
 
 static udp_socket_t *g_listener;
 static net_device_t *g_self_dev;
@@ -82,6 +103,135 @@ static void net_selftest_fail(const char *step) {
     serial_puts("\n");
 }
 
+/* Exercises the configured unicast path end to end: ipv4_send_packet misses
+ * the ARP cache on the first attempt (the request goes out, -EHOSTUNREACH is
+ * expected), the reply fills the cache, and the retried echo is answered. */
+static int icmp_wire_check(net_device_t *dev) {
+    static const char ping_payload[8] = "zefite1";
+    uint64_t last_send_ms = 0;
+    uint64_t iters_since_send = 0;
+    bool sent_once = false;
+    uint64_t deadline = timer_get_uptime_ms() + NET_SELFTEST_TIMEOUT_MS;
+
+    for (uint64_t iteration = 0; iteration < NET_SELFTEST_MAX_ITERATIONS; iteration++) {
+        uint64_t now = timer_get_uptime_ms();
+        if (now >= deadline) {
+            break;
+        }
+        virtio_net_pci_poll_all();
+        pump_device_frames(dev);
+        iters_since_send++;
+
+        bool received = false;
+        uint64_t rtt_us = 0;
+        if (icmp_check_ping_reply(NET_SELFTEST_PING_ID, NET_SELFTEST_PING_SEQ,
+                                  &received, &rtt_us) == EOK &&
+            received) {
+            /* The echo reply proves the ARP exchange filled the cache. */
+            uint8_t resolved_mac[ETH_ALEN];
+            if (arp_table_lookup(arp_get_default_table(), NET_SELFTEST_GATEWAY_IP,
+                                 resolved_mac) != EOK) {
+                return -EADDRNOTAVAIL;
+            }
+            return EOK;
+        }
+
+        if (!sent_once || now - last_send_ms >= 1000ULL ||
+            iters_since_send >= NET_SELFTEST_RETRY_ITERATIONS) {
+            (void)icmp_send_echo(NET_SELFTEST_GATEWAY_IP, NET_SELFTEST_PING_ID,
+                                 NET_SELFTEST_PING_SEQ, ping_payload,
+                                 sizeof(ping_payload));
+            last_send_ms = now;
+            iters_since_send = 0;
+            sent_once = true;
+        }
+    }
+    return -ETIMEDOUT;
+}
+
+static struct {
+    bool     seen;
+    int      rc;
+    uint32_t ip;
+} g_dns_result;
+
+static int dns_rx_callback(udp_socket_t *sock, uint32_t src_ip, uint16_t src_port,
+                           const void *payload, size_t len, void *arg) {
+    (void)sock;
+    (void)src_ip;
+    (void)src_port;
+    (void)arg;
+    g_dns_result.seen = true;
+    g_dns_result.rc = dns_parse_response(payload, len, NET_SELFTEST_DNS_XID,
+                                         &g_dns_result.ip, NULL);
+    return g_dns_result.rc;
+}
+
+static int dns_wire_check(net_device_t *dev) {
+    udp_socket_t *sock = NULL;
+    int rc = udp_socket_create(&sock);
+    if (rc != EOK || !sock) {
+        return rc != EOK ? rc : -EIO;
+    }
+    rc = udp_socket_bind(sock, 0, NET_SELFTEST_DNS_PORT);
+    if (rc != EOK) {
+        udp_socket_close(sock);
+        return rc;
+    }
+    rc = udp_socket_set_callback(sock, dns_rx_callback, NULL);
+    if (rc != EOK) {
+        udp_socket_close(sock);
+        return rc;
+    }
+
+    uint8_t query[128];
+    size_t query_len = 0;
+    rc = dns_build_query(NET_SELFTEST_DNS_XID, "localhost", DNS_TYPE_A,
+                         query, sizeof(query), &query_len);
+    if (rc != EOK) {
+        udp_socket_close(sock);
+        return rc;
+    }
+
+    kmemset(&g_dns_result, 0, sizeof(g_dns_result));
+    uint64_t last_send_ms = 0;
+    uint64_t iters_since_send = 0;
+    bool sent_once = false;
+    uint64_t deadline = timer_get_uptime_ms() + NET_SELFTEST_TIMEOUT_MS;
+
+    for (uint64_t iteration = 0; iteration < NET_SELFTEST_MAX_ITERATIONS; iteration++) {
+        uint64_t now = timer_get_uptime_ms();
+        if (now >= deadline || g_dns_result.seen) {
+            break;
+        }
+        virtio_net_pci_poll_all();
+        pump_device_frames(dev);
+        iters_since_send++;
+
+        if (!sent_once || now - last_send_ms >= 1000ULL ||
+            iters_since_send >= NET_SELFTEST_RETRY_ITERATIONS) {
+            (void)udp_send(0, NET_SELFTEST_RESOLVER_IP, NET_SELFTEST_DNS_PORT,
+                           DNS_PORT, query, query_len);
+            last_send_ms = now;
+            iters_since_send = 0;
+            sent_once = true;
+        }
+    }
+
+    udp_socket_close(sock);
+
+    if (!g_dns_result.seen) {
+        return -ETIMEDOUT;
+    }
+    if (g_dns_result.rc != EOK) {
+        return g_dns_result.rc;
+    }
+    if (g_dns_result.ip != NET_SELFTEST_LOOPBACK_IP) {
+        return -EADDRNOTAVAIL;
+    }
+    return EOK;
+}
+
 int net_wire_selftest_execute(net_device_t *dev) {
     if (!dev || !(dev->net_flags & NET_FLAG_UP) ||
         !dev->net_ops || !dev->net_ops->transmit || !dev->net_ops->receive) {
@@ -130,7 +280,10 @@ int net_wire_selftest_execute(net_device_t *dev) {
     bool request_sent = false;
     uint64_t deadline = timer_get_uptime_ms() + NET_SELFTEST_TIMEOUT_MS;
 
-    while (timer_get_uptime_ms() < deadline) {
+    for (uint64_t iteration = 0; iteration < NET_SELFTEST_MAX_ITERATIONS; iteration++) {
+        if (timer_get_uptime_ms() >= deadline) {
+            break;
+        }
         virtio_net_pci_poll_all();
         pump_device_frames(dev);
 
@@ -156,6 +309,18 @@ int net_wire_selftest_execute(net_device_t *dev) {
     if (rc != EOK) {
         net_selftest_fail("dhcp exchange timed out");
         rc = -ETIMEDOUT;
+        goto cleanup;
+    }
+
+    if (icmp_wire_check(dev) != EOK) {
+        net_selftest_fail("icmp echo over arp path");
+        rc = -EIO;
+        goto cleanup;
+    }
+    if (dns_wire_check(dev) != EOK) {
+        net_selftest_fail("dns a query");
+        rc = -EIO;
+        goto cleanup;
     }
 
 cleanup:
@@ -177,15 +342,15 @@ cleanup:
                   (unsigned)((ip >> 8) & 0xFFU), (unsigned)(ip & 0xFFU));
         serial_puts("[NET_SELFTEST_OK] lease=");
         serial_puts(ip_str);
-        serial_puts("\n");
+        serial_puts(" icmp=ok dns=ok\n");
     } else {
-        serial_puts("[NET_SELFTEST_OK]\n");
+        serial_puts("[NET_SELFTEST_OK] icmp=ok dns=ok\n");
     }
     return EOK;
 }
 
 void net_wire_selftest_run(void) {
-    const virtio_net_pci_nic_t *nic = virtio_net_pci_get_nic(0U);
+    virtio_net_pci_nic_t *nic = virtio_net_pci_get_nic(0U);
     net_device_t *dev = nic ? &nic->base : NULL;
     if (!dev) {
         net_selftest_fail("no virtio-net NIC probed");

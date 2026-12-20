@@ -224,8 +224,8 @@ if ($ExpectNetSelftest) {
     if (!$serial.Contains("[NET_SELFTEST_TRIGGERED]")) { Show-SerialTail $log; throw "The DHCP wire self-test did not start a discover over the virtio-net NIC. See $log." }
     if ($serial.Contains("[NET_SELFTEST_FAIL]")) { Show-SerialTail $log; throw "The DHCP wire self-test reported failure. See $log." }
     if (!$serial.Contains("[NET_SELFTEST_OK]")) { Show-SerialTail $log; throw "The DHCP wire self-test completion marker is missing from $log." }
-    if ($serial -notmatch '\[NET_SELFTEST_OK\] lease=10\.0\.2\.15') { Show-SerialTail $log; throw "The DHCP wire self-test did not record the expected slirp lease 10.0.2.15. See $log." }
-    Write-Host "[PASS] The kernel completed a DHCP DISCOVER..BOUND exchange over the emulated virtio-net NIC and leased 10.0.2.15."
+    if ($serial -notmatch '\[NET_SELFTEST_OK\] lease=10\.0\.2\.15 icmp=ok dns=ok') { Show-SerialTail $log; throw "The network wire self-test did not record the expected slirp lease, ICMP echo, and DNS A query results. See $log." }
+    Write-Host "[PASS] The kernel completed DHCP DISCOVER..BOUND (10.0.2.15), ARP/ICMP echo, and DNS A query over the emulated virtio-net NIC."
 }
 if ($TimerDriftSeconds -gt 0) {
     if (!$driftWallMs) { throw "The timer drift reference window did not run; QEMU exited early. See $log." }
