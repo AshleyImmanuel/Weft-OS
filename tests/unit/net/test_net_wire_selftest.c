@@ -1,7 +1,8 @@
-/* Host unit test for the AR04 DHCP wire self-test glue (AR04): drives
+/* Host unit test for the AR04/AR05 DHCP wire self-test glue: drives
  * net_wire_selftest_execute() against a mock NIC whose transmit output is
- * captured and answered with synthesized DHCPOFFER/DHCPACK frames, proving
- * the DISCOVER->OFFER->REQUEST->ACK->BOUND wire path end to end. */
+ * captured and answered with synthesized DHCP, ARP, ICMP, and DNS frames,
+ * proving the DISCOVER->OFFER->REQUEST->ACK->BOUND exchange plus the
+ * route/ARP/unicast path (ICMP echo) and a DNS A query round trip. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,8 +14,10 @@
 #include "zefite/net/ethernet.h"
 #include "zefite/net/arp.h"
 #include "zefite/net/ipv4.h"
+#include "zefite/net/icmp.h"
 #include "zefite/net/udp.h"
 #include "zefite/net/dhcp.h"
+#include "zefite/net/dns.h"
 #include "zefite/net/net_wire_selftest.h"
 #include "zefite/kstring.h"
 
@@ -28,19 +31,25 @@ void pit_init(uint32_t frequency_hz) { (void)frequency_hz; }
     } \
 } while(0)
 
-#define MOCK_TX_CAPACITY 8
+#define MOCK_TX_CAPACITY 16
 
 static uint8_t  g_tx_frames[MOCK_TX_CAPACITY][NET_PKT_BUFFER_SIZE];
 static size_t   g_tx_len[MOCK_TX_CAPACITY];
 static size_t   g_tx_count;
+static size_t   g_tx_arp_requests;
+static size_t   g_tx_icmp_requests;
+static size_t   g_tx_dns_queries;
 
 static const uint8_t CLIENT_MAC[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
-static const uint8_t SERVER_MAC[6] = { 0x52, 0x54, 0x00, 0x12, 0x35, 0x03 };
-/* Offered lease 10.0.2.15, server/router 10.0.2.2, mask 255.255.255.0 */
+static const uint8_t SERVER_MAC[6] = { 0x52, 0x54, 0x00, 0x12, 0x35, 0x02 };
+/* Offered lease 10.0.2.15, server/router 10.0.2.2, resolver 10.0.2.3,
+ * mask 255.255.255.0, loopback answer 127.0.0.1 */
 static const uint8_t OFFERED_IP[4]   = { 10, 0, 2, 15 };
 static const uint8_t SERVER_IP[4]    = { 10, 0, 2, 2 };
+static const uint8_t RESOLVER_IP[4]  = { 10, 0, 2, 3 };
 static const uint8_t NETMASK_IP[4]   = { 255, 255, 255, 0 };
 static const uint8_t BROADCAST_IP[4] = { 255, 255, 255, 255 };
+static const uint8_t LOOPBACK_IP[4]  = { 127, 0, 0, 1 };
 
 static uint16_t wire_checksum(const uint8_t *buf, size_t len) {
     uint32_t sum = 0;
@@ -61,6 +70,10 @@ static void put_opt(uint8_t *opts, size_t *idx, uint8_t code, const uint8_t *dat
     opts[(*idx)++] = len;
     memcpy(&opts[*idx], data, len);
     *idx += len;
+}
+
+static void inject_rx(net_device_t *dev, const uint8_t *frame, size_t len) {
+    TEST_ASSERT(net_queue_push(&dev->rx_queue, frame, len, NET_PKT_F_NONE) == EOK);
 }
 
 /* Builds a full Ethernet/IPv4/UDP/DHCP reply frame addressed to the client. */
@@ -121,12 +134,119 @@ static size_t build_dhcp_reply(uint8_t *frame, size_t frame_cap,
     memcpy(&frame[6], SERVER_MAC, 6);
     frame[12] = 0x08; frame[13] = 0x00;
 
-    TEST_ASSERT(ETH_H + ip_total <= frame_cap);
+    TEST_ASSERT((size_t)(ETH_H + ip_total) <= frame_cap);
     return (size_t)ETH_H + ip_total;
 }
 
-static void inject_rx(net_device_t *dev, const uint8_t *frame, size_t len) {
-    TEST_ASSERT(net_queue_push(&dev->rx_queue, frame, len, NET_PKT_F_NONE) == EOK);
+/* Answers a captured ARP request for one of the virtual host addresses. */
+static void reply_to_arp(net_device_t *dev, const uint8_t *frame, size_t len) {
+    TEST_ASSERT(len >= 14 + 28);
+    const uint8_t *arp = &frame[14];
+    const uint8_t *sender_mac = &arp[8];
+    const uint8_t *sender_ip = &arp[14];
+    const uint8_t *target_ip = &arp[24];
+
+    net_pkt_t reply;
+    TEST_ASSERT(arp_build_reply(&reply, SERVER_MAC,
+                                net_ipv4(target_ip[0], target_ip[1], target_ip[2], target_ip[3]),
+                                sender_mac,
+                                net_ipv4(sender_ip[0], sender_ip[1], sender_ip[2], sender_ip[3])) == EOK);
+    /* arp_build_reply already eth-encapsulates (dst = requester MAC). */
+    inject_rx(dev, reply.data, reply.length);
+}
+
+/* Answers a captured ICMP echo request with a reflected reply. */
+static void reply_to_icmp(net_device_t *dev, const uint8_t *frame, size_t len) {
+    TEST_ASSERT(len >= 14 + 20 + 8);
+    const uint8_t *icmp = &frame[14 + 20];
+    TEST_ASSERT(icmp[0] == 8); /* echo request */
+    uint16_t id = (uint16_t)((icmp[4] << 8) | icmp[5]);
+    uint16_t seq = (uint16_t)((icmp[6] << 8) | icmp[7]);
+    const uint8_t *data = &icmp[8];
+    size_t data_len = len - 14 - 20 - 8;
+
+    net_pkt_t reply;
+    TEST_ASSERT(icmp_build_echo_reply(&reply, id, seq, data, data_len) == EOK);
+
+    uint32_t dst_ip;
+    memcpy(&dst_ip, &frame[14 + 12], 4); /* outer IPv4 source = client */
+    net_pkt_t ip_pkt;
+    TEST_ASSERT(ipv4_build_packet(&ip_pkt,
+                                  net_ipv4(SERVER_IP[0], SERVER_IP[1], SERVER_IP[2], SERVER_IP[3]),
+                                  dst_ip, IP_PROTO_ICMP, 64,
+                                  reply.data, reply.length) == EOK);
+    net_pkt_t out;
+    TEST_ASSERT(eth_encapsulate(&out, CLIENT_MAC, SERVER_MAC, ETHERTYPE_IPV4,
+                                ip_pkt.data, ip_pkt.length) == EOK);
+    inject_rx(dev, out.data, out.length);
+}
+
+/* Answers a captured DNS A query with a compressed-name response. */
+static void reply_to_dns(net_device_t *dev, const uint8_t *frame, size_t len) {
+    enum { ETH_H = 14, IP_H = 20, UDP_H = 8 };
+    TEST_ASSERT(len >= ETH_H + IP_H + UDP_H + 12);
+    const uint8_t *dns = &frame[ETH_H + IP_H + UDP_H];
+    const size_t dns_len = len - ETH_H - IP_H - UDP_H;
+
+    /* Copy the question section verbatim: qname (labels to root) + type + class */
+    size_t qname_end = 12;
+    while (qname_end < dns_len && dns[qname_end] != 0) {
+        qname_end += (size_t)dns[qname_end] + 1;
+    }
+    qname_end++; /* root octet */
+    TEST_ASSERT(qname_end + 4 <= dns_len);
+    size_t question_len = (qname_end - 12) + 4;
+
+    uint8_t resp[256];
+    size_t off = 0;
+    memcpy(&resp[off], dns, 2);            /* echo transaction id */
+    off += 2;
+    resp[off++] = 0x81; resp[off++] = 0x80; /* QR|RD|RA, RCODE 0 */
+    resp[off++] = 0x00; resp[off++] = 0x01; /* qdcount */
+    resp[off++] = 0x00; resp[off++] = 0x01; /* ancount */
+    resp[off++] = 0x00; resp[off++] = 0x00; /* nscount */
+    resp[off++] = 0x00; resp[off++] = 0x00; /* arcount */
+    memcpy(&resp[off], &dns[12], question_len); /* question */
+    off += question_len;
+    /* Answer: compressed name pointer to offset 12, A, IN, TTL, RDLENGTH 4 */
+    resp[off++] = 0xC0; resp[off++] = 0x0C;
+    resp[off++] = 0x00; resp[off++] = 1;    /* type A */
+    resp[off++] = 0x00; resp[off++] = 1;    /* class IN */
+    resp[off++] = 0x00; resp[off++] = 0x00; resp[off++] = 0x00; resp[off++] = 60;
+    resp[off++] = 0x00; resp[off++] = 4;    /* rdlength */
+    memcpy(&resp[off], LOOPBACK_IP, 4);
+    off += 4;
+
+    /* UDP header with checksum 0 */
+    const uint8_t *udp = &frame[ETH_H + IP_H];
+    uint16_t client_port = (uint16_t)(((uint16_t)udp[0] << 8) | udp[1]);
+
+    uint8_t out[NET_PKT_BUFFER_SIZE];
+    memcpy(&out[0], CLIENT_MAC, 6);        /* eth header: dst client, src server */
+    memcpy(&out[6], SERVER_MAC, 6);
+    out[12] = 0x08; out[13] = 0x00;
+
+    uint8_t *o_ip = &out[ETH_H];
+    uint16_t ip_total = (uint16_t)(IP_H + UDP_H + off);
+    o_ip[0] = 0x45; o_ip[1] = 0x00;
+    o_ip[2] = (uint8_t)(ip_total >> 8); o_ip[3] = (uint8_t)(ip_total & 0xFF);
+    o_ip[4] = 0; o_ip[5] = 0; o_ip[6] = 0; o_ip[7] = 0;
+    o_ip[8] = 64; o_ip[9] = IP_PROTO_UDP;
+    o_ip[10] = 0; o_ip[11] = 0;
+    memcpy(&o_ip[12], RESOLVER_IP, 4);
+    memcpy(&o_ip[16], &frame[ETH_H + 12], 4); /* dst = client leased IP */
+    uint16_t csum = wire_checksum(o_ip, IP_H);
+    o_ip[10] = (uint8_t)(csum >> 8); o_ip[11] = (uint8_t)(csum & 0xFF);
+
+    uint8_t *o_udp = &out[ETH_H + IP_H];
+    uint16_t udp_len = (uint16_t)(UDP_H + off);
+    o_udp[0] = 0x00; o_udp[1] = 53;
+    o_udp[2] = (uint8_t)(client_port >> 8); o_udp[3] = (uint8_t)(client_port & 0xFF);
+    o_udp[4] = (uint8_t)(udp_len >> 8); o_udp[5] = (uint8_t)(udp_len & 0xFF);
+    o_udp[6] = 0; o_udp[7] = 0;
+    memcpy(&out[ETH_H + IP_H + UDP_H], resp, off);
+
+    inject_rx(dev, out, (size_t)ETH_H + ip_total);
 }
 
 static int mock_transmit(net_device_t *dev, const void *frame, size_t length) {
@@ -134,11 +254,37 @@ static int mock_transmit(net_device_t *dev, const void *frame, size_t length) {
     TEST_ASSERT(length <= NET_PKT_BUFFER_SIZE && length >= 42);
     memcpy(g_tx_frames[g_tx_count], frame, length);
     g_tx_len[g_tx_count] = length;
+    const uint8_t *cur = g_tx_frames[g_tx_count];
+    size_t cur_len = length;
     g_tx_count++;
 
-    /* Echo the captured xid; DISCOVER is answered with an OFFER, the
+    uint16_t ethertype = (uint16_t)((cur[12] << 8) | cur[13]);
+    if (ethertype == ETHERTYPE_ARP) {
+        g_tx_arp_requests++;
+        reply_to_arp(dev, cur, cur_len);
+        return EOK;
+    }
+    if (ethertype == ETHERTYPE_IPV4) {
+        uint8_t proto = cur[14 + 9];
+        if (proto == IP_PROTO_ICMP) {
+            g_tx_icmp_requests++;
+            reply_to_icmp(dev, cur, cur_len);
+            return EOK;
+        }
+        if (proto == IP_PROTO_UDP) {
+            const uint8_t *udp = &cur[14 + 20];
+            uint16_t dport = (uint16_t)((udp[2] << 8) | udp[3]);
+            if (dport == 53) {
+                g_tx_dns_queries++;
+                reply_to_dns(dev, cur, cur_len);
+                return EOK;
+            }
+        }
+    }
+
+    /* DHCP: echo the captured xid; DISCOVER is answered with an OFFER, the
      * REQUEST with an ACK, mirroring the QEMU slirp server. */
-    const uint8_t *xid = &g_tx_frames[g_tx_count - 1][42 + 4];
+    const uint8_t *xid = &cur[42 + 4];
     uint8_t reply[NET_PKT_BUFFER_SIZE];
     size_t reply_len = build_dhcp_reply(reply, sizeof(reply),
                                         g_tx_count == 1 ? DHCP_MSG_OFFER : DHCP_MSG_ACK,
@@ -208,15 +354,20 @@ static void reset_mock(void) {
     memset(g_tx_frames, 0, sizeof(g_tx_frames));
     memset(g_tx_len, 0, sizeof(g_tx_len));
     g_tx_count = 0;
+    g_tx_arp_requests = 0;
+    g_tx_icmp_requests = 0;
+    g_tx_dns_queries = 0;
 }
 
 static void test_wire_exchange_reaches_bound(void) {
     reset_mock();
 
-    /* The execute path dispatches through the live eth/IPv4/UDP registries. */
+    /* The execute path dispatches through the live eth/ARP/IPv4/UDP/ICMP
+     * registries. */
     eth_registry_init(eth_get_default_registry());
     arp_init();
     ipv4_init();
+    icmp_init();
     udp_init();
 
     net_device_t dev;
@@ -231,9 +382,23 @@ static void test_wire_exchange_reaches_bound(void) {
 
     TEST_ASSERT(net_wire_selftest_execute(&dev) == EOK);
 
-    TEST_ASSERT(g_tx_count == 2);
+    TEST_ASSERT(g_tx_arp_requests >= 1);
+    TEST_ASSERT(g_tx_icmp_requests >= 1);
+    TEST_ASSERT(g_tx_dns_queries == 1);
+    TEST_ASSERT(g_tx_count >= 3);
     TEST_ASSERT(dhcp_msg_type(g_tx_frames[0], g_tx_len[0]) == DHCP_MSG_DISCOVER);
-    TEST_ASSERT(dhcp_msg_type(g_tx_frames[1], g_tx_len[1]) == DHCP_MSG_REQUEST);
+
+    /* Exactly one REQUEST and one echo exchange: the mock answers every
+     * frame, so no transport-level retry is needed after ARP resolves. */
+    size_t requests = 0;
+    for (size_t i = 0; i < g_tx_count; i++) {
+        if (dhcp_msg_type(g_tx_frames[i], g_tx_len[i]) == DHCP_MSG_REQUEST) {
+            requests++;
+        }
+    }
+    TEST_ASSERT(requests == 1);
+    TEST_ASSERT(g_tx_icmp_requests == 1);
+
     /* The REQUEST must repeat the offered address and server identifier. */
     uint8_t wire_opt[4];
     find_dhcp_opt(g_tx_frames[1], g_tx_len[1], DHCP_OPT_REQUESTED_IP, wire_opt);
@@ -256,6 +421,12 @@ static void test_wire_exchange_reaches_bound(void) {
     TEST_ASSERT(memcmp(&dev.ipv4_addr, OFFERED_IP, 4) == 0);
     TEST_ASSERT(memcmp(&dev.ipv4_gateway, SERVER_IP, 4) == 0);
     TEST_ASSERT(memcmp(&dev.ipv4_subnet, NETMASK_IP, 4) == 0);
+
+    /* The ICMP leg learned the gateway MAC through the wire ARP exchange. */
+    uint8_t gw_mac[ETH_ALEN];
+    TEST_ASSERT(arp_table_lookup(arp_get_default_table(),
+                                 net_ipv4(10, 0, 2, 2), gw_mac) == EOK);
+    TEST_ASSERT(memcmp(gw_mac, SERVER_MAC, ETH_ALEN) == 0);
 }
 
 static void test_unusable_device_fails_fast(void) {
