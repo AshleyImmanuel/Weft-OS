@@ -137,15 +137,17 @@ manual dispatch budget and uploads crash artifacts on failure.
   verifies and restores the scratch disk's last sector and prints
   `[DISK_SELFTEST_OK]`; production builds do not compile the self-test or the
   scratch exemption.
-- The boot DHCP wire self-test (`ZEFITE_NET_SELFTEST`, AR04) runs in the same
+- The boot network wire self-test (`ZEFITE_NET_SELFTEST`, AR04/AR05) runs in the same
   workflow: CI builds a net self-test kernel and boots QEMU with
-  `-nic user,model=virtio-net-pci`, where slirp answers DHCP on 10.0.2.2.
+  `-nic user,model=virtio-net-pci`, where slirp answers DHCP and ICMP on 10.0.2.2
+  and DNS on 10.0.2.3.
   The kernel sends DISCOVER and REQUEST as link-scope broadcasts, drains
-  received frames through the production eth/IPv4/UDP dispatch stack via a
-  port-68 UDP listener, and prints `[NET_SELFTEST_OK] lease=10.0.2.15` once
-  the client reaches `DHCP_STATE_BOUND`; production builds do not compile
-  the self-test. A host unit test (`unit_tests_net_wire_selftest`) replays
-  the same exchange against a mock NIC.
+  received frames through the production eth/ARP/IPv4/ICMP/UDP dispatch stack via
+  port-68 and port-40000 UDP listeners, resolves ARP and exchanges an ICMP echo
+  with 10.0.2.2, resolves `localhost` to 127.0.0.1 via a DNS A query to 10.0.2.3,
+  and prints `[NET_SELFTEST_OK] lease=10.0.2.15 icmp=ok dns=ok`; production builds
+  do not compile the self-test. A host unit test (`unit_tests_net_wire_selftest`)
+  replays the same DHCP, ARP, ICMP, and DNS exchanges against a mock NIC.
 
 ### What each workflow proves
 
