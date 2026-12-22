@@ -12,6 +12,7 @@
 #include "zefite/net/tcp.h"
 #include "zefite/net/socket.h"
 #include "zefite/net/dhcp.h"
+#include "zefite/net/dhcp_auto.h"
 #include "zefite/net/dns.h"
 #include "zefite/net/diag.h"
 #include "zefite/net/netcli.h"
