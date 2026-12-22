@@ -317,6 +317,7 @@ set(ZEFITE_INSTALLER_SOURCES
 # Boot-entry manager, dual-boot matrix, uninstall, and update (Phases R07-R10)
 set(ZEFITE_BOOTMGR_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/bootmgr/bootmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/bootmgr/bootmgr_efi_var.c
     ${CMAKE_SOURCE_DIR}/kernel/bootmgr/bootmgr_uninstall.c
     ${CMAKE_SOURCE_DIR}/kernel/bootmgr/bootmgr_update.c
     ${CMAKE_SOURCE_DIR}/kernel/bootmgr/dualboot_matrix.c
