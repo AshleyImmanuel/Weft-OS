@@ -240,16 +240,20 @@ static void tcp_selftest_diag(const char *stage, int rc, tcp_state_t state,
                               size_t rx_total) {
     tcp_stats_t st;
     tcp_get_stats(&st);
+    ipv4_registry_t *ipr = ipv4_get_default_registry();
     uint8_t mac[ETH_ALEN];
     int arp_ok = (arp_table_lookup(arp_get_default_table(), NET_SELFTEST_TCP_IP, mac) == EOK) ? 1 : 0;
-    char buf[160];
+    char buf[224];
     ksnprintf(buf, sizeof(buf),
-              "[NET_SELFTEST_TCP_DIAG] stage=%s rc=%d state=%d rx=%u arp=%d tx=%llu rxseg=%llu badcsum=%llu abort=%llu\n",
+              "[NET_SELFTEST_TCP_DIAG] stage=%s rc=%d state=%d rx=%u arp=%d tx=%llu rxseg=%llu badcsum=%llu abort=%llu iprx=%llu ipdrop=%llu ipdisp=%llu\n",
               stage, rc, (int)state, (unsigned)rx_total, arp_ok,
               (unsigned long long)st.tx_segments,
               (unsigned long long)st.rx_segments,
               (unsigned long long)st.bad_checksum,
-              (unsigned long long)st.conn_aborted);
+              (unsigned long long)st.conn_aborted,
+              (unsigned long long)(ipr ? ipr->rx_packets : 0ULL),
+              (unsigned long long)(ipr ? ipr->dropped_packets : 0ULL),
+              (unsigned long long)(ipr ? ipr->dispatched_packets : 0ULL));
     serial_puts(buf);
 }
 
