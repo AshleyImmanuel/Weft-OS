@@ -18,7 +18,7 @@ Last Updated: `2026-12-20` (AR05: QEMU ARP/ICMP echo and DNS A wire self-test le
 4. **No In-Place Filesystem Resizing**:
    - The dual-boot installer (`R03`/`R05`) does not shrink existing NTFS, ext4, or APFS partitions. Dual-booting requires pre-existing unallocated contiguous space (2048-sector aligned).
 5. **In-Memory Boot-Entry Catalog Prototype (`bootmgr`)**:
-   - `kernel/bootmgr/` implements and verifies the full transactional EFI boot-entry catalog (`ZBMR`/`ZBMJ` SHA-256 sealing, external OS preservation, recovery route preservation, update compatibility, and uninstall rollback) against virtual ESP store structures; direct UEFI Runtime Services `SetVariable` (`Boot####`/`BootOrder`) hardware calls require QEMU OVMF / bare-metal integration.
+   - `kernel/bootmgr/` implements and verifies the transactional EFI boot-entry catalog (`ZBMR`/`ZBMJ` SHA-256 sealing, external OS preservation, recovery route preservation, update compatibility, and uninstall rollback) plus the UEFI 2.10 `Boot####`/`BootOrder` codec and rollback-safe `bootmgr_efi_var_ops_t` bridge (R15); direct UEFI Runtime Services `SetVariable` hardware calls require QEMU OVMF / bare-metal integration. See the [R15 report](phase-reports/PHASE_REPORT_R15_BOOTMGR_EFI_VAR.md).
 
 ## 3. Hardware Drivers & Media Support
 6. **Storage Controllers**:
