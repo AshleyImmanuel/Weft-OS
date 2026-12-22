@@ -25,6 +25,9 @@ AR05 left TCP-over-the-wire verification deferred. NT05 adds `tcp_wire_check(dev
 1. Initial `unit_tests_net_wire_selftest` run hit `g_tx_count < MOCK_TX_CAPACITY`: `reply_to_tcp` double-swapped `hdr.src_port` and `hdr.seq_num` (`tcp_parse_segment` already converts header fields to host byte order).
 2. Second run captured the exact frame trace showing `SYN` -> `ACK` handshake succeeded, then an ACK storm occurred because `reply_to_tcp` passed `len - ETH_H - IP_H` (including 60-byte Ethernet padding zeros) instead of slicing to the IPv4 header `total_length`. Slicing strictly to `ip_total - IP_H` made `unit_tests_net_wire_selftest` and all 149 CTest targets pass on the next run. Temporary diagnostic `fprintf` lines were removed.
 
+3. Initial CI QEMU runs (`51125694951`, `51131184358`) failed at `[NET_SELFTEST_FAIL] tcp handshake echo` with `stage=connect rc=0 state=2 rx=0 arp=1 tx=1 rxseg=0`. Switching `guestfwd` to a `-chardev socket` target (`67106fd`) confirmed `echo_accepted=True echo_bytes=0`, and `-object filter-dump` (`26d4eaa`, `51135238727`) captured an invalid wire TCP checksum (`0x6389` vs expected `0x4b10`) on the outbound `SYN`.
+4. Root cause in `kernel/net/tcp.c`: `tcp_checksum` cast a packed `tcp_pseudo_header_t` to `uint16_t*`, allowing GCC `-O2` strict-aliasing optimization to elide pseudo-header field writes. Fixed in `50bd13b` (`9f8cac5` on PR #7) by serializing the 12-byte pseudo-header via `kmemcpy` into `uint8_t pseudo[12]` (matching `udp.c`) and adding an RFC 1071 golden vector (`0x3032U`) in `tests/unit/net/test_tcp.c`.
+
 ## Verification
 
 | Command | Exit | Result |
@@ -33,11 +36,11 @@ AR05 left TCP-over-the-wire verification deferred. NT05 adds `tcp_wire_check(dev
 | `ctest --test-dir build/b02 --output-on-failure -j8` | 0 | PASS (149/149, 37.14 s) |
 | `cmake --build build/knet --target zefite_kernel zefite_efi -j8` | 0 | PASS (`zefite_kernel.bin` 14,050,752 B SHA-256 `5F3C41E5C7545FD1C1338FB20EADD21F60A6E6CC2E3983E9D2AFD1E8A78DFFC7`; `BOOTX64.EFI` 692,224 B SHA-256 `2B8F42849D1DA34B55B2099B7ADEA933DF54A4C892FE7952F4A37A805CC820E7`; only pre-existing `-Wundef` on `pmm.c:29`) |
 | PowerShell `Parser::ParseFile` on `scripts/test_qemu_usb.ps1` | 0 | PASS (`PS1 AST OK`) |
-| QEMU slirp `guestfwd` TCP echo boot probe | N/A | BLOCKED / NOT RUN locally (`qemu-system-x86_64` missing on host; executes in CI `live-usb-and-e2e.yml`) |
+| QEMU slirp `guestfwd` TCP echo boot probe | 0 | PASS in GitHub Actions `live-usb-and-e2e.yml` run `51136507193` (PR #7, image SHA-256 `70368904bb7b0bb2f1362420454bc004481b03335e7da750f7755cb44e00c90a`) and `main` run `51137111501` (`[PASS] The kernel completed DHCP DISCOVER..BOUND (10.0.2.15), ARP/ICMP echo, DNS A query, and TCP echo over the emulated virtio-net NIC.`); local run remains `BLOCKED` (`qemu-system-x86_64` absent) |
 
 ## Limits
 
-- Live QEMU slirp `guestfwd` execution has not run locally yet (`qemu-system-x86_64` absent); CI will verify the wire exchange on push/PR.
+- Live QEMU slirp `guestfwd` execution passed in CI (`51136507193`, `51137111501`); local QEMU remains `BLOCKED` (`qemu-system-x86_64` absent).
 - `ZEFITE_NET_SELFTEST` remains CI-only (`OFF` by default).
 
 ## Next Step

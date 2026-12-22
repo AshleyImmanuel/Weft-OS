@@ -39,11 +39,16 @@ The parked H19 WIP commit (`025cac5`) halted in QEMU when dereferencing raw phys
 | `cmake --build build/kexcl --target zefite_kernel zefite_efi -j8` | 0 | PASS (`zefite_kernel.bin` 13,850,944 B; zero warnings) |
 | `cmake -B build/knonet -G Ninja ... -DZEFITE_BUILD_TESTS=OFF -DZEFITE_COMPONENT_NET=OFF && cmake --build build/knonet --target zefite_kernel zefite_efi -j8` | 0 | PASS (`zefite_kernel.bin` 2,214,624 B, exact match to ADR-0137 Stage 1 `NET=OFF` size; zero `e1000` symbols) |
 | `objdump -dr` / `nm` inspection of `e1000_pci.c.obj`, `build/kdef/zefite_kernel.exe`, and `build/knonet/zefite_kernel.exe` | 0 | PASS (zero XMM/YMM instructions; relocations to `vmm_map_mmio`, `pmm_alloc_frames`, `pmm_free_frames`, and `__stack_chk_fail` confirmed; `e1000_pci_init` and `e1000_pci_poll_all` linked in `kdef` and absent in `knonet`) |
-| QEMU `-device e1000` live-USB boot probe | N/A | BLOCKED / NOT RUN (`qemu-system-x86_64` is not installed or on `PATH` on this host) |
+| QEMU `-device e1000` live-USB boot probe | 0 | PASS in GitHub Actions `live-usb-and-e2e.yml` run `51136507193` (PR #7) and `main` run `51137111501` (`[PASS] The kernel mapped BAR0 and initialized the emulated Intel e1000 PCI NIC.` + `[PASS] Production boot acquired DHCP lease 10.0.2.15 gw=10.0.2.2 over e1000.`); local run remains `BLOCKED` (`qemu-system-x86_64` absent) |
+
+## Post-Merge QEMU Fix (CI Evidence)
+
+- Initial CI QEMU `-nic user,model=e1000` probe (`51123699820`) caught a Double Fault right after `[NET] Loopback device (lo0) initialized`: `e1000_pci_probe_controller` allocated `e1000_pci_nic_t probe` on the kernel stack (`sub $0x309c0, %rsp`, 199,104 B).
+- Fixed in `9048b23` (`391ae51` on PR #6) by probing directly inside the static BSS slot `g_e1000_pci.nics[g_e1000_pci.nic_count]`, reducing the stack frame to `0xd8` B (216 B). Subsequent CI QEMU runs `51136507193` and `main` `51137111501` passed both BAR0 initialization and production auto-DHCP over `e1000`.
 
 ## Limits
 
-- Bare-metal QEMU runtime verification with `-device e1000` is `BLOCKED` locally because `qemu-system-x86_64` is absent on this host; run a QEMU `-nic user,model=e1000` probe in CI or on a host with QEMU before promoting `e1000-pci` from host/build-verified to runtime-verified.
+- Bare-metal QEMU runtime verification is verified in CI (`51136507193`, `51137111501`); local QEMU execution remains `BLOCKED` (`qemu-system-x86_64` absent on this host).
 - Polled operation only (no MSI/MSI-X, no TX/RX checksum offload, no jumbo frames, legacy 16-byte descriptors only).
 - Single-active-NIC probe ordering (`virtio-net-pci` -> `e1000-pci` -> software `virtio_net`) means QEMU invocations attaching `virtio-net-pci` keep their existing behavior unchanged.
 - `net_wire_selftest.c` still targets `virtio_net_pci_get_nic(0U)` specifically; extending wire self-testing to e1000 is left for a follow-up phase.
