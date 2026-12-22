@@ -91,10 +91,42 @@ static void test_response_parsing(void) {
     TEST_ASSERT(r.chunked);
 }
 
+static void test_chunked_decoding(void) {
+    char out[64];
+    size_t out_len = 0U;
+
+    const char *multi = "5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nX-Trail: ok\r\n\r\n";
+    TEST_ASSERT(http_decode_chunked(multi, strlen(multi), out, sizeof(out), &out_len) == EOK);
+    TEST_ASSERT(out_len == 11U);
+    TEST_ASSERT(memcmp(out, "hello world", 11U) == 0);
+
+    const char *empty = "0\r\n\r\n";
+    TEST_ASSERT(http_decode_chunked(empty, strlen(empty), out, sizeof(out), &out_len) == EOK);
+    TEST_ASSERT(out_len == 0U);
+
+    /* Incomplete payload / missing terminator returns -EAGAIN. */
+    const char *trunc = "5\r\nhel";
+    TEST_ASSERT(http_decode_chunked(trunc, strlen(trunc), out, sizeof(out), &out_len) == -EAGAIN);
+    const char *no_end = "2\r\nok\r\n0\r\n";
+    TEST_ASSERT(http_decode_chunked(no_end, strlen(no_end), out, sizeof(out), &out_len) == -EAGAIN);
+
+    /* Output capacity check. */
+    TEST_ASSERT(http_decode_chunked(multi, strlen(multi), out, 4U, &out_len) == -ENOSPC);
+
+    /* Invalid hex / missing CRLF / overflow. */
+    const char *bad_hex = "ZZ\r\nab\r\n0\r\n\r\n";
+    TEST_ASSERT(http_decode_chunked(bad_hex, strlen(bad_hex), out, sizeof(out), &out_len) == -EBADMSG);
+    const char *bad_crlf = "2\r\nabXX0\r\n\r\n";
+    TEST_ASSERT(http_decode_chunked(bad_crlf, strlen(bad_crlf), out, sizeof(out), &out_len) == -EBADMSG);
+    const char *huge = "FFFFFFFFFFFFFFFFF\r\n";
+    TEST_ASSERT(http_decode_chunked(huge, strlen(huge), out, sizeof(out), &out_len) == -EOVERFLOW);
+}
+
 int main(void) {
     test_url_parsing();
     test_request_building();
     test_response_parsing();
+    test_chunked_decoding();
     printf("unit_tests_http: all tests passed\n");
     return 0;
 }
