@@ -9,6 +9,7 @@
 #include "zefite/net/ethernet.h"
 #include "zefite/net/icmp.h"
 #include "zefite/net/ipv4.h"
+#include "zefite/net/tcp.h"
 #include "zefite/net/udp.h"
 #include "zefite/serial.h"
 #include "zefite/timer.h"
@@ -32,11 +33,14 @@
  * DNS A queries, and the guest always leases 10.0.2.15. */
 #define NET_SELFTEST_GATEWAY_IP net_ipv4(10, 0, 2, 2)
 #define NET_SELFTEST_RESOLVER_IP net_ipv4(10, 0, 2, 3)
+#define NET_SELFTEST_TCP_IP net_ipv4(10, 0, 2, 100)
 #define NET_SELFTEST_LOOPBACK_IP net_ipv4(127, 0, 0, 1)
 #define NET_SELFTEST_PING_ID 0x5A17U
 #define NET_SELFTEST_PING_SEQ 1U
 #define NET_SELFTEST_DNS_XID 0x2E4DU
 #define NET_SELFTEST_DNS_PORT 40000U
+#define NET_SELFTEST_TCP_PORT 7777U
+#define NET_SELFTEST_TCP_LOCAL_PORT 49200U
 
 static udp_socket_t *g_listener;
 static net_device_t *g_self_dev;
@@ -232,6 +236,93 @@ static int dns_wire_check(net_device_t *dev) {
     return EOK;
 }
 
+static int tcp_wire_check(net_device_t *dev) {
+    static const char echo_payload[] = "zefite-tcp-wire";
+    const size_t payload_len = sizeof(echo_payload) - 1U;
+
+    tcp_socket_t *sock = NULL;
+    int rc = tcp_socket_create(&sock);
+    if (rc != EOK || !sock) {
+        return rc != EOK ? rc : -EIO;
+    }
+    rc = tcp_socket_bind(sock, 0, NET_SELFTEST_TCP_LOCAL_PORT);
+    if (rc != EOK) {
+        (void)tcp_socket_close(sock);
+        return rc;
+    }
+
+    uint64_t last_send_ms = 0;
+    uint64_t iters_since_send = 0;
+    bool connect_attempted = false;
+    uint64_t deadline = timer_get_uptime_ms() + NET_SELFTEST_TIMEOUT_MS;
+
+    for (uint64_t iteration = 0; iteration < NET_SELFTEST_MAX_ITERATIONS; iteration++) {
+        uint64_t now = timer_get_uptime_ms();
+        if (now >= deadline) {
+            break;
+        }
+        virtio_net_pci_poll_all();
+        pump_device_frames(dev);
+        iters_since_send++;
+
+        if (sock->state == TCP_STATE_ESTABLISHED) {
+            break;
+        }
+        if (sock->state == TCP_STATE_CLOSED) {
+            if (!connect_attempted || now - last_send_ms >= 1000ULL ||
+                iters_since_send >= NET_SELFTEST_RETRY_ITERATIONS) {
+                (void)tcp_socket_connect(sock, NET_SELFTEST_TCP_IP, NET_SELFTEST_TCP_PORT);
+                last_send_ms = now;
+                iters_since_send = 0;
+                connect_attempted = true;
+            }
+        }
+    }
+
+    if (sock->state != TCP_STATE_ESTABLISHED) {
+        (void)tcp_socket_close(sock);
+        return -ETIMEDOUT;
+    }
+
+    rc = tcp_socket_send(sock, echo_payload, payload_len);
+    if (rc != (int)payload_len && rc != EOK) {
+        (void)tcp_socket_close(sock);
+        return rc;
+    }
+
+    uint8_t rx_buf[64];
+    size_t rx_total = 0;
+    deadline = timer_get_uptime_ms() + NET_SELFTEST_TIMEOUT_MS;
+    for (uint64_t iteration = 0; iteration < NET_SELFTEST_MAX_ITERATIONS; iteration++) {
+        if (timer_get_uptime_ms() >= deadline || rx_total >= payload_len) {
+            break;
+        }
+        virtio_net_pci_poll_all();
+        pump_device_frames(dev);
+
+        size_t chunk = 0;
+        if (tcp_socket_recv(sock, rx_buf + rx_total, payload_len - rx_total, &chunk) == EOK &&
+            chunk > 0) {
+            rx_total += chunk;
+        }
+    }
+
+    (void)tcp_socket_close(sock);
+    /* Pump briefly so FIN-ACK/FIN from peer drains cleanly. */
+    for (uint64_t i = 0; i < 64ULL; i++) {
+        virtio_net_pci_poll_all();
+        pump_device_frames(dev);
+    }
+
+    if (rx_total != payload_len) {
+        return -ETIMEDOUT;
+    }
+    if (kmemcmp(rx_buf, echo_payload, payload_len) != 0) {
+        return -EBADMSG;
+    }
+    return EOK;
+}
+
 int net_wire_selftest_execute(net_device_t *dev) {
     if (!dev || !(dev->net_flags & NET_FLAG_UP) ||
         !dev->net_ops || !dev->net_ops->transmit || !dev->net_ops->receive) {
@@ -322,6 +413,11 @@ int net_wire_selftest_execute(net_device_t *dev) {
         rc = -EIO;
         goto cleanup;
     }
+    if (tcp_wire_check(dev) != EOK) {
+        net_selftest_fail("tcp handshake echo");
+        rc = -EIO;
+        goto cleanup;
+    }
 
 cleanup:
     if (g_listener) {
@@ -342,9 +438,9 @@ cleanup:
                   (unsigned)((ip >> 8) & 0xFFU), (unsigned)(ip & 0xFFU));
         serial_puts("[NET_SELFTEST_OK] lease=");
         serial_puts(ip_str);
-        serial_puts(" icmp=ok dns=ok\n");
+        serial_puts(" icmp=ok dns=ok tcp=ok\n");
     } else {
-        serial_puts("[NET_SELFTEST_OK] icmp=ok dns=ok\n");
+        serial_puts("[NET_SELFTEST_OK] icmp=ok dns=ok tcp=ok\n");
     }
     return EOK;
 }
