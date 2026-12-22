@@ -212,6 +212,7 @@ set(ZEFITE_NET_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/net/dhcp.c
     ${CMAKE_SOURCE_DIR}/kernel/net/dhcp_auto.c
     ${CMAKE_SOURCE_DIR}/kernel/net/dns.c
+    ${CMAKE_SOURCE_DIR}/kernel/net/http.c
     ${CMAKE_SOURCE_DIR}/kernel/net/diag.c
     ${CMAKE_SOURCE_DIR}/kernel/net/netcli.c
     ${CMAKE_SOURCE_DIR}/kernel/net/net.c
