@@ -33,7 +33,7 @@ AR04 verified `DISCOVER -> OFFER -> REQUEST -> ACK -> BOUND` over link-scope bro
 | `cmake --build build/knet --target zefite_kernel zefite_efi` | 0 | PASS (`zefite_kernel.bin` 13644512 B, `BOOTX64.EFI` 683520 B) |
 | `./scripts/build_usb_image.ps1 -MkUsbPath build/b02/mkzefite_usb.exe -KernelPath build/knet/zefite_kernel.bin -EfiPath build/knet/BOOTX64.EFI -SkipBuild` | 0 | PASS, deterministic SHA-256 `D92137EA717D22F543C0D113ACB4CC1F20F311953A4E990DC63C97FF30956E70` |
 | `./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectNetSelftest -OvmfCode build/qemu-firmware/edk2-x86_64-code.fd -OvmfVars build/qemu-firmware/edk2-i386-vars.fd -MkUsbPath build/b02/mkzefite_usb.exe -SkipBuild` | 0 | PASS: serial logged `[NET_SELFTEST_OK] lease=10.0.2.15 icmp=ok dns=ok` (`build/qemu-usb-51a8b022-63c7-46fa-9a3f-2f494701f2dd/serial.log`) and re-verified after tightening the script assertion (`build/qemu-usb-bbf3c148-d9f9-47a6-9ce0-39bb63fec8b1`) |
-| GitHub Actions CI | — | NOT RUN (local commit only; push not requested) |
+| GitHub Actions CI | — | NOT RUN: `362e25b` is pushed to `origin/phase/e04-nt03-nt04-net-expiry`, but `gh run list --commit 362e25b586a7e60391e7c3829c8104bdcad0cf21` and `gh run list --branch phase/e04-nt03-nt04-net-expiry` both returned `[]` (exit 0), and `gh pr list --head phase/e04-nt03-nt04-net-expiry --state all` returned `[]` (exit 0). Push triggers target `main` (and `ci.yml` matches `phase-*/**`, not `phase/**`). Latest CI runs on `main` are for AR04 (`de2c193`, runs `50267927052`–`50267927162` and scheduled `50776644551`/`50790035747`/`50791946558`, all `success`). |
 
 ## Debug iterations (recorded honestly)
 
