@@ -378,40 +378,43 @@ static int e1000_pci_probe_controller(const e1000_pci_io_ops_t *ops) {
         return -EINVAL;
     }
 
-    e1000_pci_nic_t probe;
-    kmemset(&probe, 0, sizeof(probe));
-    probe.io = *ops;
+    /* Use the reserved static BSS slot directly; e1000_pci_nic_t embeds two
+     * packet queues (~198 KiB) and must never be allocated on the kernel stack. */
+    e1000_pci_nic_t *nic = &g_e1000_pci.nics[g_e1000_pci.nic_count];
+    kmemset(nic, 0, sizeof(*nic));
+    nic->io = *ops;
 
     /* Mask all interrupts and clear pending status for polled operation */
-    e1k_write(&probe, E1000_REG_IMC, 0xFFFFFFFFU);
-    e1k_write(&probe, E1000_REG_ICR, 0xFFFFFFFFU);
+    e1k_write(nic, E1000_REG_IMC, 0xFFFFFFFFU);
+    e1k_write(nic, E1000_REG_ICR, 0xFFFFFFFFU);
 
     /* Soft reset and wait for CTRL.RST to self-clear, then enable link-up */
-    e1k_write(&probe, E1000_REG_CTRL, E1000_CTRL_RST);
+    e1k_write(nic, E1000_REG_CTRL, E1000_CTRL_RST);
     e1k_barrier();
     bool reset_done = false;
     for (uint32_t i = 0; i < E1000_RESET_POLLS; i++) {
-        if ((e1k_read(&probe, E1000_REG_CTRL) & E1000_CTRL_RST) == 0U) {
+        if ((e1k_read(nic, E1000_REG_CTRL) & E1000_CTRL_RST) == 0U) {
             reset_done = true;
             break;
         }
         pause();
     }
     if (!reset_done) {
+        kmemset(nic, 0, sizeof(*nic));
         return -ETIMEDOUT;
     }
     /* Re-mask interrupts cleared back to defaults by reset */
-    e1k_write(&probe, E1000_REG_IMC, 0xFFFFFFFFU);
-    e1k_write(&probe, E1000_REG_ICR, 0xFFFFFFFFU);
-    e1k_write(&probe, E1000_REG_CTRL, E1000_CTRL_SLU);
+    e1k_write(nic, E1000_REG_IMC, 0xFFFFFFFFU);
+    e1k_write(nic, E1000_REG_ICR, 0xFFFFFFFFU);
+    e1k_write(nic, E1000_REG_CTRL, E1000_CTRL_SLU);
 
-    uint32_t status = e1k_read(&probe, E1000_REG_STATUS);
+    uint32_t status = e1k_read(nic, E1000_REG_STATUS);
     bool link_up = (status & E1000_STATUS_LU) != 0U;
 
     net_mac_addr_t mac;
-    bool have_mac = e1k_read_mac_from_eerd(&probe, &mac);
+    bool have_mac = e1k_read_mac_from_eerd(nic, &mac);
     if (!have_mac) {
-        e1k_read_mac_from_ral(&probe, &mac);
+        e1k_read_mac_from_ral(nic, &mac);
         have_mac = (mac.addr[0] != 0U || mac.addr[1] != 0U ||
                     mac.addr[2] != 0U || mac.addr[3] != 0U ||
                     mac.addr[4] != 0U || mac.addr[5] != 0U);
@@ -424,21 +427,8 @@ static int e1000_pci_probe_controller(const e1000_pci_io_ops_t *ops) {
         mac.addr[4] = 0x34U;
         mac.addr[5] = (uint8_t)(0x89U + g_e1000_pci.nic_count);
     }
-    e1k_program_station_addr(&probe, &mac);
-    e1k_clear_mta(&probe);
-
-    if (e1k_alloc_ring_page(&probe, true) != EOK) {
-        e1k_free_rings(&probe);
-        return -ENOMEM;
-    }
-    if (e1k_alloc_ring_page(&probe, false) != EOK) {
-        e1k_free_rings(&probe);
-        return -ENOMEM;
-    }
-
-    e1000_pci_nic_t *nic = &g_e1000_pci.nics[g_e1000_pci.nic_count];
-    kmemset(nic, 0, sizeof(*nic));
-    nic->io = probe.io;
+    e1k_program_station_addr(nic, &mac);
+    e1k_clear_mta(nic);
 
     char ifname[DEVICE_NAME_MAX_LEN];
     ksnprintf(ifname, sizeof(ifname), "net%u", (unsigned int)g_e1000_pci.nic_count);
@@ -448,14 +438,21 @@ static int e1000_pci_probe_controller(const e1000_pci_io_ops_t *ops) {
                              link_up ? NET_FLAG_UP : NET_FLAG_NONE,
                              &g_e1000_pci_ops);
     if (rc != EOK) {
-        e1k_free_rings(&probe);
+        kmemset(nic, 0, sizeof(*nic));
         return rc;
     }
 
-    nic->tx_ring = probe.tx_ring;
-    nic->tx_buf  = probe.tx_buf;
-    nic->rx_ring = probe.rx_ring;
-    nic->rx_buf  = probe.rx_buf;
+    if (e1k_alloc_ring_page(nic, true) != EOK) {
+        e1k_free_rings(nic);
+        kmemset(nic, 0, sizeof(*nic));
+        return -ENOMEM;
+    }
+    if (e1k_alloc_ring_page(nic, false) != EOK) {
+        e1k_free_rings(nic);
+        kmemset(nic, 0, sizeof(*nic));
+        return -ENOMEM;
+    }
+
     spinlock_init(&nic->lock);
     e1k_setup_tx_ring(nic);
     e1k_setup_rx_ring(nic);
@@ -474,6 +471,7 @@ static int e1000_pci_probe_controller(const e1000_pci_io_ops_t *ops) {
     if (rc != EOK) {
         nic->present = false;
         e1k_free_rings(nic);
+        kmemset(nic, 0, sizeof(*nic));
         return rc;
     }
     if (!link_up) {
