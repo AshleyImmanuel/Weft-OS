@@ -85,6 +85,8 @@ $echoListener = $null
 $echoClient = $null
 $echoStream = $null
 $echoBuf = New-Object byte[] 256
+$echoAccepted = $false
+$echoBytes = 0
 try {
     Copy-Item -LiteralPath $OvmfVars -Destination $vars
     (Get-Item -LiteralPath $vars).IsReadOnly = $false
@@ -144,7 +146,10 @@ try {
             $echoListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
             $echoListener.Start()
             $echoPort = ([System.Net.IPEndPoint]$echoListener.LocalEndpoint).Port
-            $qemuArgs += @("-nic", "user,model=$effectiveNic,guestfwd=tcp:10.0.2.100:7777-tcp:127.0.0.1:$echoPort")
+            $qemuArgs += @(
+                "-chardev", "socket,id=zfecho,host=127.0.0.1,port=$echoPort,server=off",
+                "-nic", "user,model=$effectiveNic,guestfwd=tcp:10.0.2.100:7777-chardev:zfecho"
+            )
         } else {
             # User-mode networking (slirp) behind the selected PCI NIC model:
             # gateway 10.0.2.2 answers DHCP (leasing 10.0.2.15) and ICMP echo.
@@ -169,10 +174,12 @@ try {
             if (!$echoClient -and $echoListener.Pending()) {
                 $echoClient = $echoListener.AcceptTcpClient()
                 $echoStream = $echoClient.GetStream()
+                $echoAccepted = $true
             }
             if ($echoStream -and $echoStream.DataAvailable) {
                 $n = $echoStream.Read($echoBuf, 0, $echoBuf.Length)
                 if ($n -gt 0) {
+                    $echoBytes += $n
                     $echoStream.Write($echoBuf, 0, $n)
                     $echoStream.Flush()
                 }
@@ -235,6 +242,17 @@ function Show-SerialTail {
     if (Test-Path -LiteralPath $Path) {
         Write-Host "--- serial.log tail ---"
         Get-Content -LiteralPath $Path -Tail 40 | ForEach-Object { Write-Host $_ }
+    }
+    $stderrLog = Join-Path (Split-Path -Parent $Path) "qemu.stderr"
+    if (Test-Path -LiteralPath $stderrLog) {
+        $errText = Get-Content -LiteralPath $stderrLog -Raw -ErrorAction SilentlyContinue
+        if ($errText) {
+            Write-Host "--- qemu.stderr ---"
+            Write-Host $errText.TrimEnd()
+        }
+    }
+    if ($ExpectNetSelftest) {
+        Write-Host "echo_accepted=$echoAccepted echo_bytes=$echoBytes"
     }
 }
 if (!$booted) { Show-SerialTail $log; throw "Kernel entry or boot-info validation missing from $log." }
