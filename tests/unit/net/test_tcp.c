@@ -98,6 +98,15 @@ static void test_tcp_checksum_calculation_and_validation(void) {
     uint16_t verify_csum = tcp_checksum(src_ip, dest_ip, pkt.data, pkt.length);
     TEST_ASSERT(verify_csum == expected_csum);
 
+    /* Independent RFC 1071 golden vector (guards against strict-aliasing elision
+     * of the pseudo-header fields on optimized builds). */
+    net_pkt_t syn_pkt;
+    rc = tcp_build_segment(&syn_pkt, net_ipv4(10, 0, 2, 15), net_ipv4(10, 0, 2, 100),
+                           49200U, 7777U, 0x12345678U, 0U, TCP_FLAG_SYN, 8192U, NULL, 0U);
+    TEST_ASSERT(rc == EOK);
+    const tcp_header_t* syn_hdr = (const tcp_header_t*)syn_pkt.data;
+    TEST_ASSERT(net_ntohs(syn_hdr->checksum) == 0x3032U);
+
     /* Corrupt one byte of payload */
     pkt.data[TCP_HEADER_MIN_LEN + 2] ^= 0x55;
     uint16_t corrupt_csum = tcp_checksum(src_ip, dest_ip, pkt.data, pkt.length);
