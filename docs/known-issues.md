@@ -32,7 +32,7 @@ Last Updated: `2026-12-20` (AR05: QEMU ARP/ICMP echo and DNS A wire self-test le
 8. **Audio Codecs**:
    - Virtual PCM sink (`gp_audio` `VIRT_PCM_SINK`) is tested; AC97, Intel HDA, and `virtio-snd` hardware codecs remain deferred (`PARTIAL`).
 9. **Display & Input**:
-   - Double-buffered 32-bpp BGRA8888 GOP/VGA framebuffer, virtual input (`vinput`), and i8042 PS/2 keyboard/mouse (`ps2`, IRQ1/IRQ12) initialization are tested; HDR, VRR, multi-GPU, 16-bpp modes, USB HID boot protocol, and multitouch remain unsupported.
+   - Double-buffered 32-bpp BGRA8888 GOP/VGA framebuffer, virtual input (`vinput`), and i8042 PS/2 keyboard/mouse (`ps2`, IRQ1/IRQ12) initialization are tested; the USB HID 1.11 Boot Protocol keyboard/mouse report codec (`usb_hid_boot`, H21) is host/build-verified ahead of xHCI controller bring-up. HDR, VRR, multi-GPU, 16-bpp modes, live xHCI USB HID transfers, and multitouch remain unsupported. See the [H21 report](phase-reports/PHASE_REPORT_H21_USB_HID_BOOT.md).
 
 ## 4. Security & Release Packaging
 10. **No Autonomous Production Signing Keys**:
