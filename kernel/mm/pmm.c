@@ -86,6 +86,15 @@ static int reserve_frame_range_unlocked(uint64_t start_frame, uint64_t frame_cou
     return 0;
 }
 
+#if defined(ZEFITE_HOST_TEST)
+int pmm_reserve_frame_range_for_test(uint64_t start_frame, uint64_t frame_count) {
+    uint64_t flags = spinlock_irqsave(&pmm_lock);
+    int rc = reserve_frame_range_unlocked(start_frame, frame_count);
+    spinlock_irqrestore(&pmm_lock, flags);
+    return rc;
+}
+#endif
+
 static bool is_frame_reserved_unlocked(uint64_t frame_idx) {
     for (uint32_t i = 0; i < pmm_reservation_count; i++) {
         if (frame_idx >= pmm_reservations[i].start_frame &&

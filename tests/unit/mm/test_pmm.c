@@ -273,6 +273,45 @@ static void test_pmm_rebase_identity_guard(void) {
     printf("[PASS] test_pmm_rebase_identity_guard\n");
 }
 
+/* AU01 / PM01 regression: direct assertion of PMM_FREE_ERR_RESERVED on single
+   and range release attempts touching reserved frames. */
+static void test_pmm_reserved_release_rejected(void) {
+    uint8_t test_bitmap[8]; /* 64 frames */
+    pmm_init(test_bitmap, 64);
+
+    /* Release frames 4 and 6 and allocate them so they are genuinely owned. */
+    assert(pmm_free_frame(4 * PAGE_SIZE) == PMM_FREE_OK);
+    assert(pmm_free_frame(6 * PAGE_SIZE) == PMM_FREE_OK);
+    uint64_t f4 = pmm_alloc_frame();
+    uint64_t f6 = pmm_alloc_frame();
+    assert(f4 == 4 * PAGE_SIZE && f6 == 6 * PAGE_SIZE);
+
+    /* Reserve frame 5 directly and assert PMM_FREE_ERR_RESERVED. */
+    assert(pmm_reserve_frame_range_for_test(5, 1) == 0);
+    uint64_t free_before = pmm_get_free_frames();
+    uint64_t used_before = pmm_get_used_frames();
+
+    assert(pmm_free_frame(5 * PAGE_SIZE) == PMM_FREE_ERR_RESERVED);
+    assert(pmm_get_free_frames() == free_before);
+    assert(pmm_get_used_frames() == used_before);
+
+    /* Range [4, 6] spans a reserved middle frame: entire release must fail
+       atomically, leaving frames 4 and 6 allocated. */
+    assert(pmm_free_frames(4 * PAGE_SIZE, 3) == PMM_FREE_ERR_RESERVED);
+    assert(pmm_get_free_frames() == free_before);
+    assert(pmm_get_used_frames() == used_before);
+    assert(pmm_is_frame_used(4 * PAGE_SIZE));
+    assert(pmm_is_frame_used(5 * PAGE_SIZE));
+    assert(pmm_is_frame_used(6 * PAGE_SIZE));
+
+    /* Adjacent unreserved frames remain releasable. */
+    assert(pmm_free_frame(4 * PAGE_SIZE) == PMM_FREE_OK);
+    assert(pmm_free_frame(6 * PAGE_SIZE) == PMM_FREE_OK);
+    assert(pmm_get_free_frames() == free_before + 2ULL);
+
+    printf("[PASS] test_pmm_reserved_release_rejected\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Physical Page Allocator (PMM)\n");
     test_pmm_single_alloc_and_free();
@@ -283,6 +322,7 @@ int main(void) {
     test_pmm_release_validation_and_atomic_range();
     test_pmm_cursor_wrap_and_alloc_below();
     test_pmm_rebase_identity_guard();
+    test_pmm_reserved_release_rejected();
     printf("All physical page allocator unit tests passed successfully!\n");
     return 0;
 }
