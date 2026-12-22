@@ -76,6 +76,11 @@ void thread_set_current(thread_t *thread);
 void thread_exit(void);
 void thread_trampoline(void);
 
+#if defined(ZEFITE_HOST_TEST)
+/* AU01/SC04 host test hook to exercise 32-bit TID wrap exhaustion. */
+void thread_set_next_tid_for_test(tid_t tid);
+#endif
+
 #if !defined(ZEFITE_HOST_TEST)
 extern void thread_switch_asm(uint64_t **old_rsp, uint64_t *new_rsp);
 #endif

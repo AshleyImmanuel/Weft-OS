@@ -420,10 +420,16 @@ int vmm_set_permissions(page_table_t *pml4, uint64_t virt_addr, uint64_t flags) 
     }
 
     uint64_t irq_flags = spinlock_irqsave(&vmm_lock);
-    page_table_entry_t *pte = vmm_walk_leaf_unlocked(pml4, virt_addr, NULL);
+    int level = 0;
+    page_table_entry_t *pte = vmm_walk_leaf_unlocked(pml4, virt_addr, &level);
     if (!pte) {
         spinlock_irqrestore(&vmm_lock, irq_flags);
         return VMM_ERR_NOT_MAPPED;
+    }
+    if (level != 0 || (*pte & VMM_FLAG_HUGE) != 0) {
+        /* Refuse mutating pre-existing 2 MiB / 1 GiB leaves so PS is never stripped. */
+        spinlock_irqrestore(&vmm_lock, irq_flags);
+        return VMM_ERR_UNSUPPORTED;
     }
 
     uint64_t phys_frame = *pte & VMM_FRAME_MASK;

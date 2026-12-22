@@ -52,6 +52,8 @@ uint64_t pmm_get_bitmap_bytes(void);
 /* PM03 measurement instrumentation: bit positions examined by the most
    recently completed allocator scan. Defined only in host test builds. */
 uint64_t pmm_get_last_scan_bits(void);
+/* AU01/PM01 host test hook to register a reserved frame range directly. */
+int pmm_reserve_frame_range_for_test(uint64_t start_frame, uint64_t frame_count);
 #endif
 
 #endif /* ZEFITE_MM_PMM_H */

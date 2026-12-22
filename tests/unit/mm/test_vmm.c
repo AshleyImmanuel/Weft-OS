@@ -394,6 +394,75 @@ static void test_vmm_map_mmio(void) {
     printf("[PASS] test_vmm_map_mmio\n");
 }
 
+/* AU01 / VM02 regression: synthetic 2 MiB PDE and 1 GiB PDPTE huge-leaf
+   translation, flags lookup, rejection on mutation/unmap, and safe destroy. */
+static void test_vmm_synthetic_huge_leaves(void) {
+    init_mock_pmm();
+    assert(vmm_init(NULL) == VMM_OK);
+
+    uint64_t pml4_phys = 0;
+    page_table_t *pml4 = vmm_create_user_pml4(&pml4_phys);
+    uint64_t pdpt_phys = pmm_alloc_frame();
+    uint64_t pd_phys = pmm_alloc_frame();
+    assert(pml4 != NULL && pml4_phys != 0 && pdpt_phys != PMM_FRAME_INVALID && pd_phys != PMM_FRAME_INVALID);
+
+    page_table_t *pdpt = (page_table_t *)pdpt_phys;
+    page_table_t *pd = (page_table_t *)pd_phys;
+    memset(pdpt, 0, sizeof(page_table_t));
+    memset(pd, 0, sizeof(page_table_t));
+
+    /* Wire PML4[0] -> PDPT, PDPT[0] -> PD. */
+    (*pml4)[0] = pdpt_phys | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
+    (*pdpt)[0] = pd_phys | VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER;
+
+    /* Install synthetic 2 MiB leaf at VA 0x200000 -> PA 0x400000. */
+    const uint64_t va_2m = 0x200000ULL;
+    const uint64_t pa_2m = 0x400000ULL;
+    const uint64_t flags_2m = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER | VMM_FLAG_HUGE;
+    (*pd)[VMM_PD_INDEX(va_2m)] = pa_2m | flags_2m;
+
+    /* Install synthetic 1 GiB leaf at VA 0x40000000 -> PA 0x80000000. */
+    const uint64_t va_1g = 0x40000000ULL;
+    const uint64_t pa_1g = 0x80000000ULL;
+    const uint64_t flags_1g = VMM_FLAG_PRESENT | VMM_FLAG_USER | VMM_FLAG_HUGE;
+    (*pdpt)[VMM_PDPT_INDEX(va_1g)] = pa_1g | flags_1g;
+
+    /* Level-aware translation inside both leaves. */
+    assert(vmm_virt_to_phys(pml4, va_2m) == pa_2m);
+    assert(vmm_virt_to_phys(pml4, va_2m + 0x12345ULL) == pa_2m + 0x12345ULL);
+    assert(vmm_virt_to_phys(pml4, va_2m + 0x1FFFFFULL) == pa_2m + 0x1FFFFFULL);
+    assert(vmm_virt_to_phys(pml4, va_1g) == pa_1g);
+    assert(vmm_virt_to_phys(pml4, va_1g + 0x2345678ULL) == pa_1g + 0x2345678ULL);
+    assert(vmm_virt_to_phys(pml4, va_1g + 0x3FFFFFFFULL) == pa_1g + 0x3FFFFFFFULL);
+
+    /* Flags lookup reports leaf attributes accurately. */
+    uint64_t out_flags = 0;
+    assert(vmm_get_page_flags(pml4, va_2m + 0x2000ULL, &out_flags) == VMM_OK);
+    assert((out_flags & flags_2m) == flags_2m);
+    assert(vmm_get_page_flags(pml4, va_1g + 0x4000ULL, &out_flags) == VMM_OK);
+    assert((out_flags & flags_1g) == flags_1g);
+
+    /* Mutation and unmap must reject huge leaves without altering entries. */
+    uint64_t orig_pde = (*pd)[VMM_PD_INDEX(va_2m)];
+    uint64_t orig_pdpte = (*pdpt)[VMM_PDPT_INDEX(va_1g)];
+    assert(vmm_set_permissions(pml4, va_2m, VMM_FLAG_PRESENT) == VMM_ERR_UNSUPPORTED);
+    assert(vmm_set_permissions(pml4, va_1g, VMM_FLAG_PRESENT) == VMM_ERR_UNSUPPORTED);
+    assert(vmm_unmap_page(pml4, va_2m) == VMM_ERR_UNSUPPORTED);
+    assert(vmm_unmap_page(pml4, va_1g) == VMM_ERR_UNSUPPORTED);
+    assert(vmm_map_page(pml4, va_2m, 0x500000ULL, VMM_FLAG_PRESENT) == VMM_ERR_ALREADY_MAPPED);
+    assert(vmm_map_page(pml4, va_1g, 0x90000000ULL, VMM_FLAG_PRESENT) == VMM_ERR_ALREADY_MAPPED);
+    assert((*pd)[VMM_PD_INDEX(va_2m)] == orig_pde);
+    assert((*pdpt)[VMM_PDPT_INDEX(va_1g)] == orig_pdpte);
+
+    /* Destroy must skip huge leaves instead of freeing unowned base frames;
+       only the 3 intermediate/root table frames return to the pool. */
+    uint64_t free_before_destroy = pmm_get_free_frames();
+    assert(vmm_destroy_user_pml4(pml4, true) == VMM_OK);
+    assert(pmm_get_free_frames() == free_before_destroy + 3ULL);
+
+    printf("[PASS] test_vmm_synthetic_huge_leaves\n");
+}
+
 int main(void) {
     printf("Running Zefite OS Unit Tests: Virtual Memory Manager (4-Level Paging)\n");
     test_vmm_canonical();
@@ -411,6 +480,7 @@ int main(void) {
     test_vmm_unmap_page_ex_reports_frame();
     test_vmm_phys_to_virt_host_contract();
     test_vmm_map_mmio();
+    test_vmm_synthetic_huge_leaves();
     printf("All virtual memory manager unit tests passed successfully!\n");
     return 0;
 }

@@ -10,6 +10,14 @@ static thread_t kernel_main_thread;
 static tid_t next_tid = 1;
 static spinlock_t thread_subsystem_lock = SPINLOCK_INIT;
 
+#if defined(ZEFITE_HOST_TEST)
+void thread_set_next_tid_for_test(tid_t tid) {
+    uint64_t flags = spinlock_irqsave(&thread_subsystem_lock);
+    next_tid = tid;
+    spinlock_irqrestore(&thread_subsystem_lock, flags);
+}
+#endif
+
 int thread_init_subsystem(void) {
     uint64_t flags = spinlock_irqsave(&thread_subsystem_lock);
 

@@ -153,6 +153,28 @@ static void test_thread_min_stack_and_abi_frame(void) {
     printf("[PASS] test_thread_min_stack_and_abi_frame\n");
 }
 
+/* AU01 / SC04 regression: 32-bit TID wrap exhaustion fails closed without
+   assigning THREAD_INVALID_TID or leaking stack/TCB allocations. */
+static void test_thread_tid_exhaustion(void) {
+    thread_set_next_tid_for_test(0xFFFFFFFFU);
+
+    size_t free_before = kmalloc_get_free_bytes();
+    thread_t *last = thread_create("tid_max", dummy_worker, NULL, THREAD_MIN_STACK_SIZE);
+    assert(last != NULL);
+    assert(last->tid == 0xFFFFFFFFU);
+
+    size_t free_before_refused = kmalloc_get_free_bytes();
+    assert(thread_create("tid_wrap", dummy_worker, NULL, THREAD_MIN_STACK_SIZE) == NULL);
+    assert(kmalloc_get_free_bytes() == free_before_refused);
+
+    thread_destroy(last);
+    assert(kmalloc_get_free_bytes() == free_before);
+
+    /* Restore normal TID sequence for any subsequent test. */
+    thread_set_next_tid_for_test(100U);
+    printf("[PASS] test_thread_tid_exhaustion\n");
+}
+
 int main(void) {
     printf("=== Zefite OS Thread Subsystem Unit Tests ===\n");
     test_thread_subsystem_init();
@@ -161,6 +183,7 @@ int main(void) {
     test_thread_execution_simulation();
     test_thread_multiple_instances();
     test_thread_min_stack_and_abi_frame();
+    test_thread_tid_exhaustion();
     printf("All Thread Subsystem tests PASSED successfully.\n");
     return 0;
 }
