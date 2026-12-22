@@ -132,6 +132,16 @@ target_compile_definitions(unit_tests_net_wire_selftest PRIVATE ZEFITE_HOST_TEST
 target_compile_options(unit_tests_net_wire_selftest PRIVATE -Wall -Wextra)
 add_test(NAME unit_tests_net_wire_selftest COMMAND unit_tests_net_wire_selftest)
 
+add_executable(unit_tests_dhcp_auto
+    test_dhcp_auto.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/serial.c
+)
+target_include_directories(unit_tests_dhcp_auto PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_dhcp_auto PRIVATE ZEFITE_HOST_TEST=1)
+target_compile_options(unit_tests_dhcp_auto PRIVATE -Wall -Wextra)
+add_test(NAME unit_tests_dhcp_auto COMMAND unit_tests_dhcp_auto)
+
 add_executable(unit_tests_fuzz_net
     test_net_fuzz.c
     ${ZEFITE_KERNEL_FULL_CORE}

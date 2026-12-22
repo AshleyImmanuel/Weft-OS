@@ -408,9 +408,11 @@ static void init_network(void) {
     }
 
     /* Probe VirtIO-Net PCI, then e1000 PCI, then the virtual net0 fallback */
+    net_device_t *hw_net_dev = NULL;
     int vnp_rc = virtio_net_pci_init();
     if (vnp_rc == EOK) {
-        const virtio_net_pci_nic_t *nic0 = virtio_net_pci_get_nic(0U);
+        virtio_net_pci_nic_t *nic0 = virtio_net_pci_get_nic(0U);
+        hw_net_dev = nic0 ? &nic0->base : NULL;
         char mac_str[18];
         if (nic0 && net_mac_format(&nic0->base.mac, mac_str, sizeof(mac_str)) == EOK) {
             kprintf("[VIRTIO-NET] PCI NIC initialized (%u NIC(s), net0 mac=%s link=%s)\n",
@@ -424,7 +426,8 @@ static void init_network(void) {
     } else {
         int e1k_rc = e1000_pci_init();
         if (e1k_rc == EOK) {
-            const e1000_pci_nic_t *e1k0 = e1000_pci_get_nic(0U);
+            e1000_pci_nic_t *e1k0 = e1000_pci_get_nic(0U);
+            hw_net_dev = e1k0 ? &e1k0->base : NULL;
             char mac_str[18];
             if (e1k0 && net_mac_format(&e1k0->base.mac, mac_str, sizeof(mac_str)) == EOK) {
                 kprintf("[E1000] PCI NIC initialized (%u NIC(s), net0 mac=%s link=%s)\n",
@@ -450,6 +453,19 @@ static void init_network(void) {
     /* Initialize Network Protocol Stack (Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP, DNS, netd) */
     net_subsystem_init();
     kprintf("[NET] Network protocol stack and service daemon initialized\n");
+
+#if !defined(ZEFITE_NET_SELFTEST)
+    if (hw_net_dev && (hw_net_dev->net_flags & NET_FLAG_UP)) {
+        int dhcp_rc = dhcp_auto_start(hw_net_dev);
+        if (dhcp_rc == EOK) {
+            kprintf("[NET] Automatic DHCP discovery started on %s\n", hw_net_dev->base.name);
+        } else {
+            kprintf("[NET] Automatic DHCP start failed (%d)\n", dhcp_rc);
+        }
+    }
+#else
+    (void)hw_net_dev;
+#endif
 }
 #endif /* ZEFITE_COMPONENT_NET */
 
@@ -595,6 +611,7 @@ void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t
 #if ZEFITE_COMPONENT_NET
         virtio_net_pci_poll_all();
         e1000_pci_poll_all();
+        dhcp_auto_tick(timer_get_uptime_ms());
 #endif
 #if ZEFITE_COMPONENT_DESKTOP
         if (g_desktop_session.initialized) {
