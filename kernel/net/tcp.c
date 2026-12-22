@@ -85,18 +85,20 @@ uint16_t tcp_checksum(uint32_t src_ip,
         return 0;
     }
 
-    tcp_pseudo_header_t ph;
-    kmemset(&ph, 0, sizeof(ph));
-    ph.src_ip = src_ip;
-    ph.dest_ip = dest_ip;
-    ph.zero = 0;
-    ph.protocol = IP_PROTO_TCP;
-    ph.tcp_length = net_htons((uint16_t)len);
+    /* Serialize the 12-byte pseudo-header into bytes so GCC cannot treat the
+     * struct fields as dead under strict aliasing when summing 16-bit words. */
+    uint8_t pseudo[12];
+    kmemcpy(pseudo, &src_ip, 4);
+    kmemcpy(pseudo + 4, &dest_ip, 4);
+    pseudo[8] = 0U;
+    pseudo[9] = IP_PROTO_TCP;
+    uint16_t nlen = net_htons((uint16_t)len);
+    kmemcpy(pseudo + 10, &nlen, 2);
 
     uint32_t sum = 0;
-    const uint16_t* p = (const uint16_t*)&ph;
-    for (size_t i = 0; i < sizeof(ph) / 2; ++i) {
-        sum += net_ntohs(p[i]);
+    for (size_t i = 0; i < sizeof(pseudo); i += 2U) {
+        uint16_t word = (uint16_t)(((uint16_t)pseudo[i] << 8) | (uint16_t)pseudo[i + 1U]);
+        sum += word;
     }
 
     /* Sum TCP Header and Payload (treating checksum field at offset 16..17 as 0) */
