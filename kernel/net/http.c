@@ -301,3 +301,103 @@ int http_parse_response(const char *buf,
     }
     return EOK;
 }
+
+static int parse_hex_size(const char *s, size_t len, size_t *out_val) {
+    if (len == 0U) {
+        return -EBADMSG;
+    }
+    size_t val = 0U;
+    for (size_t i = 0U; i < len; i++) {
+        char c = s[i];
+        size_t nibble = 0U;
+        if (c >= '0' && c <= '9') {
+            nibble = (size_t)(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            nibble = (size_t)(c - 'a' + 10);
+        } else if (c >= 'A' && c <= 'F') {
+            nibble = (size_t)(c - 'A' + 10);
+        } else {
+            return -EBADMSG;
+        }
+        if (val > (SIZE_MAX - nibble) / 16U) {
+            return -EOVERFLOW;
+        }
+        val = val * 16U + nibble;
+    }
+    *out_val = val;
+    return EOK;
+}
+
+int http_decode_chunked(const char *src,
+                        size_t src_len,
+                        char *out_buf,
+                        size_t out_cap,
+                        size_t *out_len) {
+    if (!src || !out_len || (out_cap > 0U && !out_buf)) {
+        return -EINVAL;
+    }
+    *out_len = 0U;
+
+    size_t pos = 0U;
+    size_t written = 0U;
+
+    for (;;) {
+        size_t line_end = pos;
+        while (line_end + 1U < src_len &&
+               !(src[line_end] == '\r' && src[line_end + 1U] == '\n')) {
+            line_end++;
+        }
+        if (line_end + 1U >= src_len) {
+            return -EAGAIN;
+        }
+
+        /* Optional chunk extension starts at ';' */
+        size_t size_end = pos;
+        while (size_end < line_end && src[size_end] != ';' &&
+               src[size_end] != ' ' && src[size_end] != '\t') {
+            size_end++;
+        }
+        size_t chunk_size = 0U;
+        int rc = parse_hex_size(src + pos, size_end - pos, &chunk_size);
+        if (rc != EOK) {
+            return rc;
+        }
+        pos = line_end + 2U;
+
+        if (chunk_size == 0U) {
+            /* Consume optional trailer lines until the terminating empty CRLF. */
+            for (;;) {
+                if (pos + 1U >= src_len) {
+                    return -EAGAIN;
+                }
+                if (src[pos] == '\r' && src[pos + 1U] == '\n') {
+                    *out_len = written;
+                    return EOK;
+                }
+                size_t tend = pos;
+                while (tend + 1U < src_len &&
+                       !(src[tend] == '\r' && src[tend + 1U] == '\n')) {
+                    tend++;
+                }
+                if (tend + 1U >= src_len) {
+                    return -EAGAIN;
+                }
+                pos = tend + 2U;
+            }
+        }
+
+        if (chunk_size > src_len - pos || src_len - pos - chunk_size < 2U) {
+            return -EAGAIN;
+        }
+        if (chunk_size > out_cap - written) {
+            return -ENOSPC;
+        }
+        if (src[pos + chunk_size] != '\r' || src[pos + chunk_size + 1U] != '\n') {
+            return -EBADMSG;
+        }
+
+        kmemcpy(out_buf + written, src + pos, chunk_size);
+        written += chunk_size;
+        pos += chunk_size + 2U;
+    }
+}

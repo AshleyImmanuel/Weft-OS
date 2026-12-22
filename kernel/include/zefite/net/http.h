@@ -42,4 +42,14 @@ int http_parse_response(const char *buf,
                         bool require_complete,
                         http_response_t *out_resp);
 
+/* Decode an HTTP/1.1 Transfer-Encoding: chunked body (RFC 9112 Section 7.1).
+ * Returns EOK on a complete terminating zero-length chunk, -EAGAIN when more
+ * input bytes are required, -ENOSPC if out_cap is insufficient, or -EBADMSG
+ * on malformed framing or size overflow. */
+int http_decode_chunked(const char *src,
+                        size_t src_len,
+                        char *out_buf,
+                        size_t out_cap,
+                        size_t *out_len);
+
 #endif /* ZEFITE_NET_HTTP_H */
