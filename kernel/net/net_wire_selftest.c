@@ -236,6 +236,23 @@ static int dns_wire_check(net_device_t *dev) {
     return EOK;
 }
 
+static void tcp_selftest_diag(const char *stage, int rc, tcp_state_t state,
+                              size_t rx_total) {
+    tcp_stats_t st;
+    tcp_get_stats(&st);
+    uint8_t mac[ETH_ALEN];
+    int arp_ok = (arp_table_lookup(arp_get_default_table(), NET_SELFTEST_TCP_IP, mac) == EOK) ? 1 : 0;
+    char buf[160];
+    ksnprintf(buf, sizeof(buf),
+              "[NET_SELFTEST_TCP_DIAG] stage=%s rc=%d state=%d rx=%u arp=%d tx=%llu rxseg=%llu badcsum=%llu abort=%llu\n",
+              stage, rc, (int)state, (unsigned)rx_total, arp_ok,
+              (unsigned long long)st.tx_segments,
+              (unsigned long long)st.rx_segments,
+              (unsigned long long)st.bad_checksum,
+              (unsigned long long)st.conn_aborted);
+    serial_puts(buf);
+}
+
 static int tcp_wire_check(net_device_t *dev) {
     static const char echo_payload[] = "zefite-tcp-wire";
     const size_t payload_len = sizeof(echo_payload) - 1U;
@@ -243,10 +260,12 @@ static int tcp_wire_check(net_device_t *dev) {
     tcp_socket_t *sock = NULL;
     int rc = tcp_socket_create(&sock);
     if (rc != EOK || !sock) {
+        tcp_selftest_diag("create", rc, TCP_STATE_CLOSED, 0);
         return rc != EOK ? rc : -EIO;
     }
     rc = tcp_socket_bind(sock, 0, NET_SELFTEST_TCP_LOCAL_PORT);
     if (rc != EOK) {
+        tcp_selftest_diag("bind", rc, sock->state, 0);
         (void)tcp_socket_close(sock);
         return rc;
     }
@@ -254,6 +273,7 @@ static int tcp_wire_check(net_device_t *dev) {
     uint64_t last_send_ms = 0;
     uint64_t iters_since_send = 0;
     bool connect_attempted = false;
+    int last_connect_rc = EOK;
     uint64_t deadline = timer_get_uptime_ms() + NET_SELFTEST_TIMEOUT_MS;
 
     for (uint64_t iteration = 0; iteration < NET_SELFTEST_MAX_ITERATIONS; iteration++) {
@@ -271,7 +291,7 @@ static int tcp_wire_check(net_device_t *dev) {
         if (sock->state == TCP_STATE_CLOSED) {
             if (!connect_attempted || now - last_send_ms >= 1000ULL ||
                 iters_since_send >= NET_SELFTEST_RETRY_ITERATIONS) {
-                (void)tcp_socket_connect(sock, NET_SELFTEST_TCP_IP, NET_SELFTEST_TCP_PORT);
+                last_connect_rc = tcp_socket_connect(sock, NET_SELFTEST_TCP_IP, NET_SELFTEST_TCP_PORT);
                 last_send_ms = now;
                 iters_since_send = 0;
                 connect_attempted = true;
@@ -280,12 +300,14 @@ static int tcp_wire_check(net_device_t *dev) {
     }
 
     if (sock->state != TCP_STATE_ESTABLISHED) {
+        tcp_selftest_diag("connect", last_connect_rc, sock->state, 0);
         (void)tcp_socket_close(sock);
         return -ETIMEDOUT;
     }
 
     rc = tcp_socket_send(sock, echo_payload, payload_len);
     if (rc != (int)payload_len && rc != EOK) {
+        tcp_selftest_diag("send", rc, sock->state, 0);
         (void)tcp_socket_close(sock);
         return rc;
     }
@@ -307,6 +329,7 @@ static int tcp_wire_check(net_device_t *dev) {
         }
     }
 
+    tcp_state_t end_state = sock->state;
     (void)tcp_socket_close(sock);
     /* Pump briefly so FIN-ACK/FIN from peer drains cleanly. */
     for (uint64_t i = 0; i < 64ULL; i++) {
@@ -315,9 +338,11 @@ static int tcp_wire_check(net_device_t *dev) {
     }
 
     if (rx_total != payload_len) {
+        tcp_selftest_diag("recv", -ETIMEDOUT, end_state, rx_total);
         return -ETIMEDOUT;
     }
     if (kmemcmp(rx_buf, echo_payload, payload_len) != 0) {
+        tcp_selftest_diag("cmp", -EBADMSG, end_state, rx_total);
         return -EBADMSG;
     }
     return EOK;
