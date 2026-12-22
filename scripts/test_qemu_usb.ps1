@@ -87,6 +87,7 @@ $echoStream = $null
 $echoBuf = New-Object byte[] 256
 $echoAccepted = $false
 $echoBytes = 0
+$pcapPath = Join-Path $run.FullName "net.pcap"
 try {
     Copy-Item -LiteralPath $OvmfVars -Destination $vars
     (Get-Item -LiteralPath $vars).IsReadOnly = $false
@@ -148,7 +149,9 @@ try {
             $echoPort = ([System.Net.IPEndPoint]$echoListener.LocalEndpoint).Port
             $qemuArgs += @(
                 "-chardev", "socket,id=zfecho,host=127.0.0.1,port=$echoPort,server=off",
-                "-nic", "user,model=$effectiveNic,guestfwd=tcp:10.0.2.100:7777-chardev:zfecho"
+                "-netdev", "user,id=zfnet,guestfwd=tcp:10.0.2.100:7777-chardev:zfecho",
+                "-device", "$effectiveNic,netdev=zfnet",
+                "-object", "filter-dump,id=zfdump,netdev=zfnet,file=net.pcap"
             )
         } else {
             # User-mode networking (slirp) behind the selected PCI NIC model:
@@ -253,6 +256,22 @@ function Show-SerialTail {
     }
     if ($ExpectNetSelftest) {
         Write-Host "echo_accepted=$echoAccepted echo_bytes=$echoBytes"
+        if (Test-Path -LiteralPath $pcapPath) {
+            $raw = [IO.File]::ReadAllBytes($pcapPath)
+            Write-Host "--- net.pcap ($($raw.Length) bytes) ---"
+            $off = 24
+            $idx = 0
+            while ($off + 16 -le $raw.Length -and $idx -lt 24) {
+                $incl = [BitConverter]::ToUInt32($raw, $off + 8)
+                $off += 16
+                if ($off + $incl -gt $raw.Length) { break }
+                $sliceLen = [Math]::Min([int]$incl, 64)
+                $hex = ($raw[$off..($off + $sliceLen - 1)] | ForEach-Object { $_.ToString("x2") }) -join " "
+                Write-Host "pkt[$idx] len=$incl : $hex"
+                $off += $incl
+                $idx++
+            }
+        }
     }
 }
 if (!$booted) { Show-SerialTail $log; throw "Kernel entry or boot-info validation missing from $log." }
