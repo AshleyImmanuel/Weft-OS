@@ -40,6 +40,7 @@
 #include "zefite/drivers/loopback.h"
 #include "zefite/drivers/virtio_net.h"
 #include "zefite/drivers/virtio_net_pci.h"
+#include "zefite/drivers/e1000_pci.h"
 #endif
 #include "zefite/video/surface.h"
 #include "zefite/video/framebuffer.h"
@@ -406,7 +407,7 @@ static void init_network(void) {
         kprintf("[NET] Error initializing loopback: %d\n", rc);
     }
 
-    /* Probe Legacy/Transitional VirtIO-Net PCI NIC(s), else fall back to virtual net0 */
+    /* Probe VirtIO-Net PCI, then e1000 PCI, then the virtual net0 fallback */
     int vnp_rc = virtio_net_pci_init();
     if (vnp_rc == EOK) {
         const virtio_net_pci_nic_t *nic0 = virtio_net_pci_get_nic(0U);
@@ -421,13 +422,28 @@ static void init_network(void) {
                     (unsigned int)virtio_net_pci_get_nic_count());
         }
     } else {
-        /* Fallback paravirtualized software VirtIO-Net device net0 */
-        static virtio_net_device_t default_net0;
-        rc = virtio_net_init(&default_net0, NULL);
-        if (rc == EOK) {
-            kprintf("[NET] No hardware PCI NIC present; initialized software-emulated fallback (net0, no external link)\n");
+        int e1k_rc = e1000_pci_init();
+        if (e1k_rc == EOK) {
+            const e1000_pci_nic_t *e1k0 = e1000_pci_get_nic(0U);
+            char mac_str[18];
+            if (e1k0 && net_mac_format(&e1k0->base.mac, mac_str, sizeof(mac_str)) == EOK) {
+                kprintf("[E1000] PCI NIC initialized (%u NIC(s), net0 mac=%s link=%s)\n",
+                        (unsigned int)e1000_pci_get_nic_count(),
+                        mac_str,
+                        e1k0->link_up ? "up" : "down");
+            } else {
+                kprintf("[E1000] PCI NIC initialized (%u NIC(s))\n",
+                        (unsigned int)e1000_pci_get_nic_count());
+            }
         } else {
-            kprintf("[NET] Error initializing software-emulated net0 fallback: %d\n", rc);
+            /* Fallback paravirtualized software VirtIO-Net device net0 */
+            static virtio_net_device_t default_net0;
+            rc = virtio_net_init(&default_net0, NULL);
+            if (rc == EOK) {
+                kprintf("[NET] No hardware PCI NIC present; initialized software-emulated fallback (net0, no external link)\n");
+            } else {
+                kprintf("[NET] Error initializing software-emulated net0 fallback: %d\n", rc);
+            }
         }
     }
 
@@ -578,6 +594,7 @@ void kernel_main(struct zefite_boot_info *info, uintptr_t image_start, uintptr_t
         ps2_poll();
 #if ZEFITE_COMPONENT_NET
         virtio_net_pci_poll_all();
+        e1000_pci_poll_all();
 #endif
 #if ZEFITE_COMPONENT_DESKTOP
         if (g_desktop_session.initialized) {

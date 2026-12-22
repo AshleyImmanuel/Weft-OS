@@ -128,6 +128,7 @@ set(ZEFITE_DRIVERS_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/loopback.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/virtio_net.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/virtio_net_pci.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/e1000_pci.c
 )
 
 # Core platform and diagnostics
@@ -351,6 +352,7 @@ set(ZEFITE_KERNEL_FULL_CORE
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/virtio_net.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/virtio_net_pci.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/net/e1000_pci.c
 )
 list(REMOVE_DUPLICATES ZEFITE_KERNEL_FULL_CORE)
 
