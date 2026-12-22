@@ -2,6 +2,7 @@
 
 set(_bootmgr_deps
     ${CMAKE_SOURCE_DIR}/kernel/bootmgr/bootmgr.c
+    ${CMAKE_SOURCE_DIR}/kernel/bootmgr/bootmgr_efi_var.c
     ${CMAKE_SOURCE_DIR}/kernel/bootmgr/bootmgr_uninstall.c
     ${CMAKE_SOURCE_DIR}/kernel/bootmgr/bootmgr_update.c
     ${CMAKE_SOURCE_DIR}/kernel/bootmgr/dualboot_matrix.c
@@ -14,6 +15,7 @@ set(_bootmgr_deps
 
 foreach(bm_test_name IN ITEMS
     bootmgr
+    bootmgr_efi_var
     bootmgr_uninstall
     bootmgr_update
 )
