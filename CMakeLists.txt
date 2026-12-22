@@ -120,6 +120,7 @@ set(ZEFITE_DRIVERS_SOURCES
     ${CMAKE_SOURCE_DIR}/kernel/drivers/part.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/vinput.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/ps2.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/usb_hid_boot.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/pci.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/ahci.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/nvme.c
@@ -339,6 +340,7 @@ set(ZEFITE_KERNEL_FULL_CORE
     ${CMAKE_SOURCE_DIR}/kernel/drivers/part.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/vinput.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/ps2.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/usb_hid_boot.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/pci.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/ahci.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/nvme.c
