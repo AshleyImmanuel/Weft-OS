@@ -81,6 +81,10 @@ $log = Join-Path $run.FullName "serial.log"
 $dummy = Join-Path $run.FullName "internal.img"
 $vars = Join-Path $run.FullName "vars.fd"
 $proc = $null
+$echoListener = $null
+$echoClient = $null
+$echoStream = $null
+$echoBuf = New-Object byte[] 256
 try {
     Copy-Item -LiteralPath $OvmfVars -Destination $vars
     (Get-Item -LiteralPath $vars).IsReadOnly = $false
@@ -133,9 +137,19 @@ try {
         }
     }
     if ($effectiveNic) {
-        # User-mode networking (slirp) behind the selected PCI NIC model:
-        # gateway 10.0.2.2 answers DHCP (leasing 10.0.2.15) and ICMP echo.
-        $qemuArgs += @("-nic", "user,model=$effectiveNic")
+        if ($ExpectNetSelftest) {
+            # Ephemeral loopback TCP echo server exposed to the guest at
+            # 10.0.2.100:7777 via QEMU slirp guestfwd so the TCP leg runs
+            # without external network dependencies.
+            $echoListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+            $echoListener.Start()
+            $echoPort = ([System.Net.IPEndPoint]$echoListener.LocalEndpoint).Port
+            $qemuArgs += @("-nic", "user,model=$effectiveNic,guestfwd=tcp:10.0.2.100:7777-tcp:127.0.0.1:$echoPort")
+        } else {
+            # User-mode networking (slirp) behind the selected PCI NIC model:
+            # gateway 10.0.2.2 answers DHCP (leasing 10.0.2.15) and ICMP echo.
+            $qemuArgs += @("-nic", "user,model=$effectiveNic")
+        }
     }
     Write-Host "QEMU logs: $($run.FullName)"
     $startParams = @{
@@ -151,6 +165,19 @@ try {
     $proc = Start-Process @startParams
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
+        if ($echoListener) {
+            if (!$echoClient -and $echoListener.Pending()) {
+                $echoClient = $echoListener.AcceptTcpClient()
+                $echoStream = $echoClient.GetStream()
+            }
+            if ($echoStream -and $echoStream.DataAvailable) {
+                $n = $echoStream.Read($echoBuf, 0, $echoBuf.Length)
+                if ($n -gt 0) {
+                    $echoStream.Write($echoBuf, 0, $n)
+                    $echoStream.Flush()
+                }
+            }
+        }
         $serial = Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue
         $booted = $serial -and $serial.Contains("[ZEFITE_KERNEL_BOOT_OK]") -and
             $serial.Contains("Boot Info Validated.")
@@ -170,7 +197,7 @@ try {
                 (!$ExpectNetSelftest -or $netReady) -and
                 (!$ExpectE1000Probe -or $e1000Ready) -and
                 (!$ExpectAutoDhcp -or $autoDhcpReady -or $autoDhcpFailed)) -or $proc.HasExited) { break }
-        Start-Sleep -Milliseconds 200
+        Start-Sleep -Milliseconds ($(if ($echoListener) { 50 } else { 200 }))
     } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
 
     if ($TimerDriftSeconds -gt 0 -and !$proc.HasExited) {
@@ -188,6 +215,9 @@ try {
         $driftWallMs = $timer.Elapsed.TotalMilliseconds - $driftWallStartMs
     }
 } finally {
+    if ($echoStream) { $echoStream.Dispose() }
+    if ($echoClient) { $echoClient.Dispose() }
+    if ($echoListener) { $echoListener.Stop() }
     if ($proc) {
         if (!$proc.HasExited) { $proc.Kill() }
         $proc.WaitForExit()
@@ -240,8 +270,8 @@ if ($ExpectNetSelftest) {
     if (!$serial.Contains("[NET_SELFTEST_TRIGGERED]")) { Show-SerialTail $log; throw "The DHCP wire self-test did not start a discover over the virtio-net NIC. See $log." }
     if ($serial.Contains("[NET_SELFTEST_FAIL]")) { Show-SerialTail $log; throw "The DHCP wire self-test reported failure. See $log." }
     if (!$serial.Contains("[NET_SELFTEST_OK]")) { Show-SerialTail $log; throw "The DHCP wire self-test completion marker is missing from $log." }
-    if ($serial -notmatch '\[NET_SELFTEST_OK\] lease=10\.0\.2\.15 icmp=ok dns=ok') { Show-SerialTail $log; throw "The network wire self-test did not record the expected slirp lease, ICMP echo, and DNS A query results. See $log." }
-    Write-Host "[PASS] The kernel completed DHCP DISCOVER..BOUND (10.0.2.15), ARP/ICMP echo, and DNS A query over the emulated virtio-net NIC."
+    if ($serial -notmatch '\[NET_SELFTEST_OK\] lease=10\.0\.2\.15 icmp=ok dns=ok tcp=ok') { Show-SerialTail $log; throw "The network wire self-test did not record the expected slirp lease, ICMP echo, DNS A query, and TCP echo results. See $log." }
+    Write-Host "[PASS] The kernel completed DHCP DISCOVER..BOUND (10.0.2.15), ARP/ICMP echo, DNS A query, and TCP echo over the emulated virtio-net NIC."
 }
 if ($ExpectE1000Probe) {
     if ($serial -cnotmatch '\[E1000\] PCI NIC initialized') { Show-SerialTail $log; throw "The Intel e1000 PCI NIC did not initialize. See $log." }

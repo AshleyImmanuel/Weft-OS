@@ -15,6 +15,7 @@
 #include "zefite/net/arp.h"
 #include "zefite/net/ipv4.h"
 #include "zefite/net/icmp.h"
+#include "zefite/net/tcp.h"
 #include "zefite/net/udp.h"
 #include "zefite/net/dhcp.h"
 #include "zefite/net/dns.h"
@@ -31,7 +32,7 @@ void pit_init(uint32_t frequency_hz) { (void)frequency_hz; }
     } \
 } while(0)
 
-#define MOCK_TX_CAPACITY 16
+#define MOCK_TX_CAPACITY 32
 
 static uint8_t  g_tx_frames[MOCK_TX_CAPACITY][NET_PKT_BUFFER_SIZE];
 static size_t   g_tx_len[MOCK_TX_CAPACITY];
@@ -39,6 +40,10 @@ static size_t   g_tx_count;
 static size_t   g_tx_arp_requests;
 static size_t   g_tx_icmp_requests;
 static size_t   g_tx_dns_queries;
+static size_t   g_tx_tcp_syn;
+static size_t   g_tx_tcp_data;
+static size_t   g_tx_tcp_fin;
+static uint32_t g_tcp_srv_seq;
 
 static const uint8_t CLIENT_MAC[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
 static const uint8_t SERVER_MAC[6] = { 0x52, 0x54, 0x00, 0x12, 0x35, 0x02 };
@@ -249,6 +254,61 @@ static void reply_to_dns(net_device_t *dev, const uint8_t *frame, size_t len) {
     inject_rx(dev, out, (size_t)ETH_H + ip_total);
 }
 
+/* Answers captured TCP segments for the echo fixture at 10.0.2.100:7777. */
+static void send_tcp_reply(net_device_t *dev, uint32_t client_ip, uint16_t client_port,
+                           uint32_t seq, uint32_t ack, uint8_t flags,
+                           const void *payload, size_t payload_len) {
+    uint32_t srv_ip = net_ipv4(10, 0, 2, 100);
+    net_pkt_t seg;
+    TEST_ASSERT(tcp_build_segment(&seg, srv_ip, client_ip, 7777U, client_port,
+                                  seq, ack, flags, TCP_DEFAULT_WINDOW,
+                                  payload, payload_len) == EOK);
+    net_pkt_t ip_pkt;
+    TEST_ASSERT(ipv4_build_packet(&ip_pkt, srv_ip, client_ip, IP_PROTO_TCP, 64,
+                                  seg.data, seg.length) == EOK);
+    net_pkt_t out;
+    TEST_ASSERT(eth_encapsulate(&out, CLIENT_MAC, SERVER_MAC, ETHERTYPE_IPV4,
+                                ip_pkt.data, ip_pkt.length) == EOK);
+    inject_rx(dev, out.data, out.length);
+}
+
+static void reply_to_tcp(net_device_t *dev, const uint8_t *frame, size_t len) {
+    enum { ETH_H = 14, IP_H = 20 };
+    TEST_ASSERT(len >= ETH_H + IP_H + TCP_HEADER_MIN_LEN);
+    /* Slice strictly to IPv4 total length so Ethernet 60-byte padding is not
+     * mistaken for TCP payload octets. */
+    uint16_t ip_total = (uint16_t)(((uint16_t)frame[ETH_H + 2] << 8) | frame[ETH_H + 3]);
+    TEST_ASSERT(ip_total >= IP_H + TCP_HEADER_MIN_LEN && (size_t)ETH_H + ip_total <= len);
+    uint32_t client_ip = 0;
+    memcpy(&client_ip, &frame[ETH_H + 12], 4);
+    tcp_header_t hdr;
+    const void *payload = NULL;
+    size_t payload_len = 0;
+    TEST_ASSERT(tcp_parse_segment(&frame[ETH_H + IP_H], (size_t)(ip_total - IP_H),
+                                  &hdr, &payload, &payload_len) == EOK);
+    uint16_t client_port = hdr.src_port;
+    uint32_t c_seq = hdr.seq_num;
+
+    if ((hdr.flags & TCP_FLAG_SYN) != 0U && (hdr.flags & TCP_FLAG_ACK) == 0U) {
+        g_tx_tcp_syn++;
+        g_tcp_srv_seq = 0x10203040U;
+        send_tcp_reply(dev, client_ip, client_port, g_tcp_srv_seq, c_seq + 1U,
+                       TCP_FLAG_SYN | TCP_FLAG_ACK, NULL, 0U);
+        g_tcp_srv_seq++;
+    } else if (payload_len > 0U) {
+        g_tx_tcp_data++;
+        send_tcp_reply(dev, client_ip, client_port, g_tcp_srv_seq,
+                       c_seq + (uint32_t)payload_len,
+                       TCP_FLAG_ACK | TCP_FLAG_PSH, payload, payload_len);
+        g_tcp_srv_seq += (uint32_t)payload_len;
+    } else if ((hdr.flags & TCP_FLAG_FIN) != 0U) {
+        g_tx_tcp_fin++;
+        send_tcp_reply(dev, client_ip, client_port, g_tcp_srv_seq, c_seq + 1U,
+                       TCP_FLAG_FIN | TCP_FLAG_ACK, NULL, 0U);
+        g_tcp_srv_seq++;
+    }
+}
+
 static int mock_transmit(net_device_t *dev, const void *frame, size_t length) {
     TEST_ASSERT(g_tx_count < MOCK_TX_CAPACITY);
     TEST_ASSERT(length <= NET_PKT_BUFFER_SIZE && length >= 42);
@@ -279,6 +339,10 @@ static int mock_transmit(net_device_t *dev, const void *frame, size_t length) {
                 reply_to_dns(dev, cur, cur_len);
                 return EOK;
             }
+        }
+        if (proto == IP_PROTO_TCP) {
+            reply_to_tcp(dev, cur, cur_len);
+            return EOK;
         }
     }
 
@@ -357,18 +421,23 @@ static void reset_mock(void) {
     g_tx_arp_requests = 0;
     g_tx_icmp_requests = 0;
     g_tx_dns_queries = 0;
+    g_tx_tcp_syn = 0;
+    g_tx_tcp_data = 0;
+    g_tx_tcp_fin = 0;
+    g_tcp_srv_seq = 0;
 }
 
 static void test_wire_exchange_reaches_bound(void) {
     reset_mock();
 
-    /* The execute path dispatches through the live eth/ARP/IPv4/UDP/ICMP
+    /* The execute path dispatches through the live eth/ARP/IPv4/UDP/TCP/ICMP
      * registries. */
     eth_registry_init(eth_get_default_registry());
     arp_init();
     ipv4_init();
     icmp_init();
     udp_init();
+    tcp_init();
 
     net_device_t dev;
     net_mac_addr_t mac_addr;
@@ -385,6 +454,9 @@ static void test_wire_exchange_reaches_bound(void) {
     TEST_ASSERT(g_tx_arp_requests >= 1);
     TEST_ASSERT(g_tx_icmp_requests >= 1);
     TEST_ASSERT(g_tx_dns_queries == 1);
+    TEST_ASSERT(g_tx_tcp_syn == 1);
+    TEST_ASSERT(g_tx_tcp_data == 1);
+    TEST_ASSERT(g_tx_tcp_fin == 1);
     TEST_ASSERT(g_tx_count >= 3);
     TEST_ASSERT(dhcp_msg_type(g_tx_frames[0], g_tx_len[0]) == DHCP_MSG_DISCOVER);
 
