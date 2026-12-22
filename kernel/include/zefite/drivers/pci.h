@@ -19,8 +19,16 @@
 #define PCI_REG_CLASS_CODE     0x0BU
 #define PCI_REG_HEADER_TYPE    0x0EU
 #define PCI_REG_BAR0           0x10U
+#define PCI_REG_CAP_PTR        0x34U
 #define PCI_REG_IRQ_LINE       0x3CU
 #define PCI_REG_IRQ_PIN        0x3DU
+
+/* PCI Status Register Bits */
+#define PCI_STATUS_CAP_LIST    (1U << 4)
+
+/* Standard PCI Capability IDs */
+#define PCI_CAP_ID_VENDOR      0x09U
+#define PCI_CAP_LIST_MAX_STEPS 48U
 
 /* PCI Command Register Bits */
 #define PCI_CMD_IO_SPACE       (1U << 0)
@@ -101,5 +109,9 @@ const pci_device_t *pci_find_by_class(uint8_t class_code, uint8_t subclass, int 
 int pci_enable_io(const pci_device_t *pdev);
 int pci_enable_mmio(const pci_device_t *pdev);
 int pci_enable_bus_master(const pci_device_t *pdev);
+
+/* Bounded, cycle-safe PCI capability list lookup starting at start_offset
+ * (pass 0 to start from PCI_REG_CAP_PTR). Returns offset or 0 if not found. */
+uint8_t pci_find_cap(const pci_device_t *pdev, uint8_t cap_id, uint8_t start_offset);
 
 #endif /* ZEFITE_DRIVERS_PCI_H */

@@ -185,3 +185,15 @@ target_include_directories(unit_tests_e1000_pci PRIVATE ${CMAKE_SOURCE_DIR}/kern
 target_compile_definitions(unit_tests_e1000_pci PRIVATE ZEFITE_HOST_TEST=1)
 target_compile_options(unit_tests_e1000_pci PRIVATE -Wall -Wextra)
 add_test(NAME unit_tests_e1000_pci COMMAND unit_tests_e1000_pci)
+
+add_executable(unit_tests_virtio_modern
+    test_virtio_modern.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/virtio_modern.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/pci.c
+    ${CMAKE_SOURCE_DIR}/kernel/core/sync.c
+    ${CMAKE_SOURCE_DIR}/kernel/lib/kstring.c
+)
+target_include_directories(unit_tests_virtio_modern PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_virtio_modern PRIVATE ZEFITE_HOST_TEST=1)
+target_compile_options(unit_tests_virtio_modern PRIVATE -Wall -Wextra)
+add_test(NAME unit_tests_virtio_modern COMMAND unit_tests_virtio_modern)

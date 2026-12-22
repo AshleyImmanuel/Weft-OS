@@ -280,3 +280,32 @@ int pci_enable_mmio(const pci_device_t *pdev) {
 int pci_enable_bus_master(const pci_device_t *pdev) {
     return pci_set_command_bits(pdev, PCI_CMD_BUS_MASTER);
 }
+
+uint8_t pci_find_cap(const pci_device_t *pdev, uint8_t cap_id, uint8_t start_offset) {
+    if (!pdev || !g_pci.initialized) {
+        return 0U;
+    }
+    uint16_t status = pci_cfg_read16(pdev->bus, pdev->dev, pdev->func, PCI_REG_STATUS);
+    if ((status & PCI_STATUS_CAP_LIST) == 0U) {
+        return 0U;
+    }
+
+    uint8_t ptr = (start_offset == 0U)
+                      ? pci_cfg_read8(pdev->bus, pdev->dev, pdev->func, PCI_REG_CAP_PTR)
+                      : pci_cfg_read8(pdev->bus, pdev->dev, pdev->func, (uint8_t)(start_offset + 1U));
+    ptr &= 0xFCU;
+
+    for (uint8_t step = 0U; step < PCI_CAP_LIST_MAX_STEPS && ptr >= 0x40U && ptr <= 0xFCU; step++) {
+        uint8_t id = pci_cfg_read8(pdev->bus, pdev->dev, pdev->func, ptr);
+        if (id == cap_id) {
+            return ptr;
+        }
+        uint8_t next = (uint8_t)(pci_cfg_read8(pdev->bus, pdev->dev, pdev->func,
+                                               (uint8_t)(ptr + 1U)) & 0xFCU);
+        if (next == 0U || next == ptr) {
+            break;
+        }
+        ptr = next;
+    }
+    return 0U;
+}
