@@ -66,6 +66,12 @@ jobs:
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 30 -MkUsbPath build-host/mkzefite_usb -SkipBuild
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 30 -Graphics -MkUsbPath build-host/mkzefite_usb -SkipBuild
 
+      - name: Run production auto-DHCP and e1000 PCI probes in QEMU
+        shell: pwsh
+        run: |
+          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -NicModel virtio-net-pci -ExpectAutoDhcp -MkUsbPath build-host/mkzefite_usb -SkipBuild
+          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -NicModel e1000 -ExpectE1000Probe -ExpectAutoDhcp -MkUsbPath build-host/mkzefite_usb -SkipBuild
+
       - name: Build disk write+flush self-test kernel
         run: |
           cmake -B build-diskselftest -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake -DZEFITE_BUILD_TESTS=OFF -DZEFITE_DISK_SELFTEST=ON

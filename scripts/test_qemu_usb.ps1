@@ -8,6 +8,9 @@ param (
     [switch]$ExpectDiskSelftest,
     [ValidateSet("", "virtio", "ahci", "nvme")][string]$ScratchBus = "",
     [switch]$ExpectNetSelftest,
+    [ValidateSet("", "virtio-net-pci", "e1000")][string]$NicModel = "",
+    [switch]$ExpectE1000Probe,
+    [switch]$ExpectAutoDhcp,
     [ValidateRange(0, 600)][int]$TimerDriftSeconds = 0,
     [string]$MkUsbPath,
     [switch]$SkipBuild
@@ -121,10 +124,18 @@ try {
         }
     }
     if ($Graphics) { $qemuArgs += @("-device", "VGA") }
-    if ($ExpectNetSelftest) {
-        # User-mode networking (slirp) behind a virtio-net NIC: the DHCP
-        # self-test's server at 10.0.2.2 leases 10.0.2.15 to the guest.
-        $qemuArgs += @("-nic", "user,model=virtio-net-pci")
+    $effectiveNic = $NicModel
+    if (!$effectiveNic) {
+        if ($ExpectNetSelftest -or $ExpectAutoDhcp) {
+            $effectiveNic = "virtio-net-pci"
+        } elseif ($ExpectE1000Probe) {
+            $effectiveNic = "e1000"
+        }
+    }
+    if ($effectiveNic) {
+        # User-mode networking (slirp) behind the selected PCI NIC model:
+        # gateway 10.0.2.2 answers DHCP (leasing 10.0.2.15) and ICMP echo.
+        $qemuArgs += @("-nic", "user,model=$effectiveNic")
     }
     Write-Host "QEMU logs: $($run.FullName)"
     $startParams = @{
@@ -149,11 +160,16 @@ try {
         $sspReady = $serial -cmatch '\[SSP_SELFTEST_TRIGGERED\]'
         $diskReady = $serial -cmatch '\[DISK_SELFTEST_(OK|FAIL)\]'
         $netReady = $serial -cmatch '\[NET_SELFTEST_(OK|FAIL)\]'
+        $e1000Ready = $serial -cmatch '\[E1000\] PCI NIC initialized'
+        $autoDhcpReady = $serial -cmatch '\[NET\] DHCP lease acquired: 10\.0\.2\.15 gw=10\.0\.2\.2'
+        $autoDhcpFailed = $serial -cmatch '\[NET\] DHCP auto-configuration failed'
         if (($booted -and $rootReady -and (!$Graphics -or $framebufferReady) -and
                 (!$ExpectRing3Selftest -or $selftestReady) -and
                 (!$ExpectSspSelftest -or $sspReady) -and
                 (!$ExpectDiskSelftest -or $diskReady) -and
-                (!$ExpectNetSelftest -or $netReady)) -or $proc.HasExited) { break }
+                (!$ExpectNetSelftest -or $netReady) -and
+                (!$ExpectE1000Probe -or $e1000Ready) -and
+                (!$ExpectAutoDhcp -or $autoDhcpReady -or $autoDhcpFailed)) -or $proc.HasExited) { break }
         Start-Sleep -Milliseconds 200
     } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
 
@@ -226,6 +242,16 @@ if ($ExpectNetSelftest) {
     if (!$serial.Contains("[NET_SELFTEST_OK]")) { Show-SerialTail $log; throw "The DHCP wire self-test completion marker is missing from $log." }
     if ($serial -notmatch '\[NET_SELFTEST_OK\] lease=10\.0\.2\.15 icmp=ok dns=ok') { Show-SerialTail $log; throw "The network wire self-test did not record the expected slirp lease, ICMP echo, and DNS A query results. See $log." }
     Write-Host "[PASS] The kernel completed DHCP DISCOVER..BOUND (10.0.2.15), ARP/ICMP echo, and DNS A query over the emulated virtio-net NIC."
+}
+if ($ExpectE1000Probe) {
+    if ($serial -cnotmatch '\[E1000\] PCI NIC initialized') { Show-SerialTail $log; throw "The Intel e1000 PCI NIC did not initialize. See $log." }
+    Write-Host "[PASS] The kernel mapped BAR0 and initialized the emulated Intel e1000 PCI NIC."
+}
+if ($ExpectAutoDhcp) {
+    if ($serial -cnotmatch '\[NET\] Automatic DHCP discovery started on net0') { Show-SerialTail $log; throw "Production automatic DHCP discovery did not start on net0. See $log." }
+    if ($serial -cmatch '\[NET\] DHCP auto-configuration failed') { Show-SerialTail $log; throw "Production automatic DHCP failed after retries. See $log." }
+    if ($serial -cnotmatch '\[NET\] DHCP lease acquired: 10\.0\.2\.15 gw=10\.0\.2\.2') { Show-SerialTail $log; throw "Production automatic DHCP did not acquire the expected slirp lease (10.0.2.15 gw=10.0.2.2). See $log." }
+    Write-Host "[PASS] Production boot acquired DHCP lease 10.0.2.15 gw=10.0.2.2 over $effectiveNic."
 }
 if ($TimerDriftSeconds -gt 0) {
     if (!$driftWallMs) { throw "The timer drift reference window did not run; QEMU exited early. See $log." }
