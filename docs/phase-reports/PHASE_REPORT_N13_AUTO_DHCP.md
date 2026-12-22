@@ -33,11 +33,11 @@ Previously, `eth_dispatch_frame` was called only from `net_wire_selftest.c` and 
 | `cmake --build build/kexcl --target zefite_kernel zefite_efi -j8` | 0 | PASS (`zefite_kernel.bin` 13,855,104 B; zero warnings) |
 | `cmake --build build/knonet --target zefite_kernel zefite_efi -j8` | 0 | PASS (`zefite_kernel.bin` 2,214,624 B, exact ADR-0137 Stage 1 baseline; zero `dhcp_auto` symbols via `nm`) |
 | `objdump -d build/kdef/kernel/CMakeFiles/zefite_kernel_objects.dir/net/dhcp_auto.c.obj` | 0 | PASS (zero XMM/YMM/SSE instructions) |
-| QEMU live-USB boot with `-nic user,model=virtio-net-pci` (production auto-DHCP) | N/A | BLOCKED / NOT RUN (`qemu-system-x86_64` is not installed or on `PATH` on this host) |
+| QEMU live-USB boot with `-nic user,model=virtio-net-pci` (production auto-DHCP) | 0 | PASS in GitHub Actions `live-usb-and-e2e.yml` run `51136507193` (PR #7) and `main` run `51137111501` (`[PASS] Production boot acquired DHCP lease 10.0.2.15 gw=10.0.2.2 over virtio-net-pci.` and over `e1000`); local run remains `BLOCKED` (`qemu-system-x86_64` absent) |
 
 ## Limits
 
-- Tier 3 QEMU verification of production auto-DHCP (`[NET] DHCP lease acquired: 10.0.2.15 gw=10.0.2.2`) is `BLOCKED` locally because `qemu-system-x86_64` is absent on this host.
+- Tier 3 QEMU verification of production auto-DHCP (`[NET] DHCP lease acquired: 10.0.2.15 gw=10.0.2.2`) passed in CI over both `virtio-net-pci` and `e1000` (`51136507193`, `51137111501`); local QEMU remains `BLOCKED` (`qemu-system-x86_64` absent).
 - Single managed hardware NIC (`net0`); does not renew leases proactively at T1/T2 (re-acquires after expiry returns `dhcp_client` to `DHCP_STATE_INIT`).
 - RX frame pumping runs only while `dhcp_auto` has an active hardware NIC attached.
 
