@@ -1,5 +1,6 @@
 #include "zefite/net/net_wire_selftest.h"
 
+#include "zefite/drivers/e1000_pci.h"
 #include "zefite/drivers/virtio_net_pci.h"
 #include "zefite/errno.h"
 #include "zefite/kstring.h"
@@ -87,6 +88,11 @@ static int dhcp_send_broadcast(const dhcp_packet_t *pkt, size_t len) {
     return dev->net_ops->transmit(dev, frame.data, frame.length);
 }
 
+static void poll_hardware_nics(void) {
+    virtio_net_pci_poll_all();
+    e1000_pci_poll_all();
+}
+
 static void pump_device_frames(net_device_t *dev) {
     uint8_t frame_buf[NET_PKT_BUFFER_SIZE];
     size_t frame_len = 0;
@@ -122,7 +128,7 @@ static int icmp_wire_check(net_device_t *dev) {
         if (now >= deadline) {
             break;
         }
-        virtio_net_pci_poll_all();
+        poll_hardware_nics();
         pump_device_frames(dev);
         iters_since_send++;
 
@@ -208,7 +214,7 @@ static int dns_wire_check(net_device_t *dev) {
         if (now >= deadline || g_dns_result.seen) {
             break;
         }
-        virtio_net_pci_poll_all();
+        poll_hardware_nics();
         pump_device_frames(dev);
         iters_since_send++;
 
@@ -285,7 +291,7 @@ static int tcp_wire_check(net_device_t *dev) {
         if (now >= deadline) {
             break;
         }
-        virtio_net_pci_poll_all();
+        poll_hardware_nics();
         pump_device_frames(dev);
         iters_since_send++;
 
@@ -323,7 +329,7 @@ static int tcp_wire_check(net_device_t *dev) {
         if (timer_get_uptime_ms() >= deadline || rx_total >= payload_len) {
             break;
         }
-        virtio_net_pci_poll_all();
+        poll_hardware_nics();
         pump_device_frames(dev);
 
         size_t chunk = 0;
@@ -337,7 +343,7 @@ static int tcp_wire_check(net_device_t *dev) {
     (void)tcp_socket_close(sock);
     /* Pump briefly so FIN-ACK/FIN from peer drains cleanly. */
     for (uint64_t i = 0; i < 64ULL; i++) {
-        virtio_net_pci_poll_all();
+        poll_hardware_nics();
         pump_device_frames(dev);
     }
 
@@ -404,7 +410,7 @@ int net_wire_selftest_execute(net_device_t *dev) {
         if (timer_get_uptime_ms() >= deadline) {
             break;
         }
-        virtio_net_pci_poll_all();
+        poll_hardware_nics();
         pump_device_frames(dev);
 
         dhcp_state_t state = dhcp_client_get_state(client);
@@ -475,10 +481,14 @@ cleanup:
 }
 
 void net_wire_selftest_run(void) {
-    virtio_net_pci_nic_t *nic = virtio_net_pci_get_nic(0U);
-    net_device_t *dev = nic ? &nic->base : NULL;
+    virtio_net_pci_nic_t *vnic = virtio_net_pci_get_nic(0U);
+    net_device_t *dev = vnic ? &vnic->base : NULL;
     if (!dev) {
-        net_selftest_fail("no virtio-net NIC probed");
+        e1000_pci_nic_t *enic = e1000_pci_get_nic(0U);
+        dev = enic ? &enic->base : NULL;
+    }
+    if (!dev) {
+        net_selftest_fail("no hardware NIC probed");
         return;
     }
     (void)net_wire_selftest_execute(dev);
