@@ -34,7 +34,7 @@ Scope: Extend the CI-only `ZEFITE_NET_SELFTEST` boot self-test to select and pol
 | `./scripts/build_usb_image.ps1 -MkUsbPath build/b02/mkzefite_usb.exe -KernelPath build/knet/zefite_kernel.bin -EfiPath build/knet/BOOTX64.EFI -SkipBuild` | 0 | PASS, deterministic SHA-256 `31DDA6442D5B82039F5FDFE9FE2EFAAD3204779ADFD68E72C6A2CFD272C13F40` |
 | `scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectNetSelftest -NicModel virtio-net-pci` (local QEMU slirp) | 0 | PASS (`build/qemu-usb-89e64582-6d01-4394-b43d-422380ece5d2`) |
 | `scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectNetSelftest -ExpectE1000Probe -NicModel e1000` (local QEMU slirp) | 0 | PASS: `[E1000] PCI NIC initialized (1 NIC(s), net0 mac=52:54:00:12:34:56 link=up)` and `[NET_SELFTEST_OK] lease=10.0.2.15 icmp=ok dns=ok tcp=ok` (`build/qemu-usb-92f94b6e-9a7a-46b6-ada4-f9afbe1b2cad/serial.log`) |
-| GitHub Actions CI | — | NOT RUN yet (runs on PR) |
+| GitHub Actions CI | 0 | PASS on PR #9 (all 14 checks green, including `Live USB Reproducibility & E2E` run `51381830040`, 3m50s) and post-merge `main` (`2946b2b`) `Live USB Reproducibility & E2E` run `51387233248` (2m41s) |
 
 ## Debug iterations
 
