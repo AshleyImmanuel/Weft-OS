@@ -304,11 +304,11 @@ if ($ExpectDiskSelftest) {
     Write-Host "[PASS] The kernel wrote, flushed, verified, and restored the scratch disk last sector."
 }
 if ($ExpectNetSelftest) {
-    if (!$serial.Contains("[NET_SELFTEST_TRIGGERED]")) { Show-SerialTail $log; throw "The DHCP wire self-test did not start a discover over the virtio-net NIC. See $log." }
+    if (!$serial.Contains("[NET_SELFTEST_TRIGGERED]")) { Show-SerialTail $log; throw "The DHCP wire self-test did not start a discover over $effectiveNic. See $log." }
     if ($serial.Contains("[NET_SELFTEST_FAIL]")) { Show-SerialTail $log; throw "The DHCP wire self-test reported failure. See $log." }
     if (!$serial.Contains("[NET_SELFTEST_OK]")) { Show-SerialTail $log; throw "The DHCP wire self-test completion marker is missing from $log." }
     if ($serial -notmatch '\[NET_SELFTEST_OK\] lease=10\.0\.2\.15 icmp=ok dns=ok tcp=ok') { Show-SerialTail $log; throw "The network wire self-test did not record the expected slirp lease, ICMP echo, DNS A query, and TCP echo results. See $log." }
-    Write-Host "[PASS] The kernel completed DHCP DISCOVER..BOUND (10.0.2.15), ARP/ICMP echo, DNS A query, and TCP echo over the emulated virtio-net NIC."
+    Write-Host "[PASS] The kernel completed DHCP DISCOVER..BOUND (10.0.2.15), ARP/ICMP echo, DNS A query, and TCP echo over the emulated $effectiveNic NIC."
 }
 if ($ExpectE1000Probe) {
     if ($serial -cnotmatch '\[E1000\] PCI NIC initialized') { Show-SerialTail $log; throw "The Intel e1000 PCI NIC did not initialize. See $log." }

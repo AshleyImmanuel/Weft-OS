@@ -107,7 +107,8 @@ jobs:
             -EfiPath build-netselftest/BOOTX64.EFI `
             -SkipBuild
 
-      - name: Run DHCP wire self-test against QEMU user-mode networking
+      - name: Run network wire self-test against QEMU user-mode networking (virtio-net-pci, e1000)
         shell: pwsh
         run: |
-          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectNetSelftest -MkUsbPath build-host/mkzefite_usb -SkipBuild
+          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectNetSelftest -NicModel virtio-net-pci -MkUsbPath build-host/mkzefite_usb -SkipBuild
+          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectNetSelftest -ExpectE1000Probe -NicModel e1000 -MkUsbPath build-host/mkzefite_usb -SkipBuild
