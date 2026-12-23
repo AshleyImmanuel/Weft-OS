@@ -51,7 +51,7 @@ The parked H19 WIP commit (`025cac5`) halted in QEMU when dereferencing raw phys
 - Bare-metal QEMU runtime verification is verified in CI (`51136507193`, `51137111501`); local QEMU execution remains `BLOCKED` (`qemu-system-x86_64` absent on this host).
 - Polled operation only (no MSI/MSI-X, no TX/RX checksum offload, no jumbo frames, legacy 16-byte descriptors only).
 - Single-active-NIC probe ordering (`virtio-net-pci` -> `e1000-pci` -> software `virtio_net`) means QEMU invocations attaching `virtio-net-pci` keep their existing behavior unchanged.
-- `net_wire_selftest.c` still targets `virtio_net_pci_get_nic(0U)` specifically; extending wire self-testing to e1000 is left for a follow-up phase.
+- `net_wire_selftest.c` now falls back to `e1000_pci_get_nic(0U)` and polls both hardware drivers (NT06; see `PHASE_REPORT_NT06_E1000_WIRE.md`).
 
 ## Next Step
 
