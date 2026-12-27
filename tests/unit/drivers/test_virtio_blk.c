@@ -355,6 +355,231 @@ static void test_vblk_error_and_capability_paths(void) {
     virtio_blk_reset();
 }
 
+typedef struct mock_modern_blk {
+    uint32_t dev_feat_sel;
+    uint32_t dev_feat[2];
+    uint32_t drv_feat_sel;
+    uint32_t drv_feat[2];
+    uint16_t queue_sel;
+    uint16_t queue_size;
+    uint16_t queue_enable;
+    uint16_t queue_notify_off;
+    uint64_t desc_addr;
+    uint64_t avail_addr;
+    uint64_t used_addr;
+    uint8_t  status;
+    uint64_t capacity;
+    uint32_t blk_size;
+    uint16_t last_avail_idx;
+    uint16_t used_idx;
+    uint32_t flush_count;
+    uint8_t  inject_status;
+    bool     reject_features_ok;
+    uint8_t  disk[64 * VIRTIO_BLK_SECTOR_SIZE];
+} mock_modern_blk_t;
+
+static void mm_blk_process(mock_modern_blk_t *m) {
+    if (!m->queue_enable || m->queue_size == 0U) {
+        return;
+    }
+    const virtio_blk_vring_desc_t *desc = (const virtio_blk_vring_desc_t *)(uintptr_t)m->desc_addr;
+    const uint16_t *avail_idx_ptr = (const uint16_t *)(uintptr_t)(m->avail_addr + 2ULL);
+    const uint16_t *avail_ring    = (const uint16_t *)(uintptr_t)(m->avail_addr + 4ULL);
+    uint16_t *used_idx_ptr        = (uint16_t *)(uintptr_t)(m->used_addr + 2ULL);
+    virtio_blk_vring_used_elem_t *used_ring =
+        (virtio_blk_vring_used_elem_t *)(uintptr_t)(m->used_addr + 4ULL);
+
+    while (m->last_avail_idx != *avail_idx_ptr) {
+        uint16_t head = avail_ring[m->last_avail_idx % m->queue_size];
+        m->last_avail_idx++;
+        const virtio_blk_req_hdr_t *hdr = (const virtio_blk_req_hdr_t *)(uintptr_t)desc[head].addr;
+        uint16_t idx1 = desc[head].next;
+        uint8_t *status_ptr = NULL;
+        uint32_t written_len = 1U;
+        if ((desc[idx1].flags & VIRTIO_BLK_DESC_F_NEXT) != 0U) {
+            uint8_t *data = (uint8_t *)(uintptr_t)desc[idx1].addr;
+            uint32_t dlen = desc[idx1].len;
+            uint16_t idx2 = desc[idx1].next;
+            status_ptr = (uint8_t *)(uintptr_t)desc[idx2].addr;
+            if (m->inject_status == VIRTIO_BLK_S_OK) {
+                size_t off = (size_t)hdr->sector * VIRTIO_BLK_SECTOR_SIZE;
+                if (hdr->type == VIRTIO_BLK_T_IN && off + dlen <= sizeof(m->disk)) {
+                    memcpy(data, &m->disk[off], dlen);
+                    written_len = dlen + 1U;
+                } else if (hdr->type == VIRTIO_BLK_T_OUT && off + dlen <= sizeof(m->disk)) {
+                    memcpy(&m->disk[off], data, dlen);
+                }
+            }
+        } else {
+            status_ptr = (uint8_t *)(uintptr_t)desc[idx1].addr;
+            if (hdr->type == VIRTIO_BLK_T_FLUSH) {
+                m->flush_count++;
+            }
+        }
+        *status_ptr = m->inject_status;
+        used_ring[m->used_idx % m->queue_size].id  = head;
+        used_ring[m->used_idx % m->queue_size].len = written_len;
+        m->used_idx++;
+        *used_idx_ptr = m->used_idx;
+    }
+}
+
+static uint8_t mb_c_r8(void *ctx, uint64_t off) {
+    mock_modern_blk_t *m = (mock_modern_blk_t *)ctx;
+    return (off == VIRTIO_COMMON_DEV_STATUS) ? m->status : 0U;
+}
+static uint16_t mb_c_r16(void *ctx, uint64_t off) {
+    mock_modern_blk_t *m = (mock_modern_blk_t *)ctx;
+    if (off == VIRTIO_COMMON_QUEUE_SIZE) { return m->queue_size; }
+    if (off == VIRTIO_COMMON_QUEUE_ENABLE) { return m->queue_enable; }
+    if (off == VIRTIO_COMMON_QUEUE_NOTIFY_OFF) { return m->queue_notify_off; }
+    return 0U;
+}
+static uint32_t mb_c_r32(void *ctx, uint64_t off) {
+    mock_modern_blk_t *m = (mock_modern_blk_t *)ctx;
+    return (off == VIRTIO_COMMON_DEV_FEAT && m->dev_feat_sel < 2U) ? m->dev_feat[m->dev_feat_sel] : 0U;
+}
+static void mb_c_w8(void *ctx, uint64_t off, uint8_t val) {
+    mock_modern_blk_t *m = (mock_modern_blk_t *)ctx;
+    if (off == VIRTIO_COMMON_DEV_STATUS) {
+        if (m->reject_features_ok && (val & VIRTIO_STATUS_FEATURES_OK) != 0U) {
+            val = (uint8_t)(val & ~VIRTIO_STATUS_FEATURES_OK);
+        }
+        m->status = val;
+    }
+}
+static void mb_c_w16(void *ctx, uint64_t off, uint16_t val) {
+    mock_modern_blk_t *m = (mock_modern_blk_t *)ctx;
+    if (off == VIRTIO_COMMON_QUEUE_SEL) { m->queue_sel = val; }
+    else if (off == VIRTIO_COMMON_QUEUE_SIZE) { m->queue_size = val; }
+    else if (off == VIRTIO_COMMON_QUEUE_ENABLE) { m->queue_enable = val; }
+}
+static void mb_c_w32(void *ctx, uint64_t off, uint32_t val) {
+    mock_modern_blk_t *m = (mock_modern_blk_t *)ctx;
+    switch (off) {
+    case VIRTIO_COMMON_DEV_FEAT_SEL: m->dev_feat_sel = val; break;
+    case VIRTIO_COMMON_DRV_FEAT_SEL: m->drv_feat_sel = val; break;
+    case VIRTIO_COMMON_DRV_FEAT:
+        if (m->drv_feat_sel < 2U) { m->drv_feat[m->drv_feat_sel] = val; }
+        break;
+    case VIRTIO_COMMON_QUEUE_DESC_LO:
+        m->desc_addr = (m->desc_addr & 0xFFFFFFFF00000000ULL) | val; break;
+    case VIRTIO_COMMON_QUEUE_DESC_HI:
+        m->desc_addr = (m->desc_addr & 0xFFFFFFFFULL) | ((uint64_t)val << 32); break;
+    case VIRTIO_COMMON_QUEUE_DRV_LO:
+        m->avail_addr = (m->avail_addr & 0xFFFFFFFF00000000ULL) | val; break;
+    case VIRTIO_COMMON_QUEUE_DRV_HI:
+        m->avail_addr = (m->avail_addr & 0xFFFFFFFFULL) | ((uint64_t)val << 32); break;
+    case VIRTIO_COMMON_QUEUE_DEV_LO:
+        m->used_addr = (m->used_addr & 0xFFFFFFFF00000000ULL) | val; break;
+    case VIRTIO_COMMON_QUEUE_DEV_HI:
+        m->used_addr = (m->used_addr & 0xFFFFFFFFULL) | ((uint64_t)val << 32); break;
+    default: break;
+    }
+}
+static void mb_n_w16(void *ctx, uint64_t off, uint16_t val) {
+    (void)off; (void)val;
+    mm_blk_process((mock_modern_blk_t *)ctx);
+}
+static uint32_t mb_d_r32(void *ctx, uint64_t off) {
+    mock_modern_blk_t *m = (mock_modern_blk_t *)ctx;
+    if (off == VIRTIO_BLK_DEV_CFG_CAP_LO) { return (uint32_t)(m->capacity & 0xFFFFFFFFULL); }
+    if (off == VIRTIO_BLK_DEV_CFG_CAP_HI) { return (uint32_t)(m->capacity >> 32); }
+    if (off == VIRTIO_BLK_DEV_CFG_BLK_SIZE) { return m->blk_size; }
+    return 0U;
+}
+
+static virtio_modern_dev_t make_modern_blk_dev(mock_modern_blk_t *m, uint32_t dev_cfg_len) {
+    virtio_modern_dev_t d;
+    memset(&d, 0, sizeof(d));
+    d.caps.common.present = true;
+    d.caps.common.length = VIRTIO_COMMON_MIN_LEN;
+    d.caps.notify.present = true;
+    d.caps.notify.offset = 0x1000U;
+    d.caps.notify.length = 0x100U;
+    d.caps.notify_off_multiplier = 4U;
+    d.caps.isr.present = true;
+    d.caps.isr.length = 4U;
+    d.caps.device.present = true;
+    d.caps.device.length = dev_cfg_len;
+    d.has_device_io = true;
+    d.common_io = (virtio_modern_io_ops_t){
+        .read8 = mb_c_r8, .read16 = mb_c_r16, .read32 = mb_c_r32,
+        .write8 = mb_c_w8, .write16 = mb_c_w16, .write32 = mb_c_w32, .ctx = m
+    };
+    d.notify_io = (virtio_modern_io_ops_t){
+        .read8 = mb_c_r8, .read16 = mb_c_r16, .read32 = mb_c_r32,
+        .write8 = mb_c_w8, .write16 = mb_n_w16, .write32 = mb_c_w32, .ctx = m
+    };
+    d.device_io = (virtio_modern_io_ops_t){
+        .read8 = mb_c_r8, .read16 = mb_c_r16, .read32 = mb_d_r32,
+        .write8 = mb_c_w8, .write16 = mb_c_w16, .write32 = mb_c_w32, .ctx = m
+    };
+    return d;
+}
+
+static void test_vblk_modern_rw_flush_and_errors(void) {
+    mock_modern_blk_t m;
+    memset(&m, 0, sizeof(m));
+    m.dev_feat[0] = VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_BLK_SIZE;
+    m.dev_feat[1] = VIRTIO_F_VERSION_1_HI;
+    m.queue_size = 256U;
+    m.queue_notify_off = 2U;
+    m.capacity = 64ULL;
+    m.blk_size = 1024U;
+    m.inject_status = VIRTIO_BLK_S_OK;
+
+    virtio_modern_dev_t mdev = make_modern_blk_dev(&m, VIRTIO_BLK_DEV_CFG_BLK_LEN);
+    device_subsystem_init();
+    TEST_ASSERT(virtio_blk_modern_init_with_dev(&mdev) == EOK);
+    TEST_ASSERT(m.queue_size == 64U);
+    TEST_ASSERT((m.status & VIRTIO_STATUS_DRIVER_OK) != 0U);
+    TEST_ASSERT((m.drv_feat[1] & VIRTIO_F_VERSION_1_HI) != 0U);
+
+    device_t *dev = device_acquire_by_name("vda");
+    TEST_ASSERT(dev != NULL);
+    TEST_ASSERT(dev->block_info.block_size == 1024U);
+
+    uint8_t wbuf[2 * VIRTIO_BLK_SECTOR_SIZE];
+    uint8_t rbuf[2 * VIRTIO_BLK_SECTOR_SIZE];
+    memset(wbuf, 0xA5, sizeof(wbuf));
+    memset(rbuf, 0x00, sizeof(rbuf));
+    size_t n = 0U;
+    TEST_ASSERT(device_write(dev, 4ULL * VIRTIO_BLK_SECTOR_SIZE, wbuf, sizeof(wbuf), &n) == EOK);
+    TEST_ASSERT(n == sizeof(wbuf));
+    TEST_ASSERT(device_flush(dev) == EOK);
+    TEST_ASSERT(m.flush_count == 1U);
+    TEST_ASSERT(device_read(dev, 4ULL * VIRTIO_BLK_SECTOR_SIZE, rbuf, sizeof(rbuf), &n) == EOK);
+    TEST_ASSERT(n == sizeof(rbuf) && memcmp(rbuf, wbuf, sizeof(wbuf)) == 0);
+
+    m.inject_status = VIRTIO_BLK_S_IOERR;
+    TEST_ASSERT(device_read(dev, 0ULL, rbuf, VIRTIO_BLK_SECTOR_SIZE, &n) == -EIO);
+    device_release(dev);
+
+    /* Reject missing VIRTIO_F_VERSION_1 and truncated device_cfg. */
+    m.dev_feat[1] = 0U;
+    device_subsystem_init();
+    TEST_ASSERT(virtio_blk_modern_init_with_dev(&mdev) == -ENOTSUP);
+    TEST_ASSERT((m.status & VIRTIO_STATUS_FAILED) != 0U);
+
+    virtio_modern_dev_t short_dev = make_modern_blk_dev(&m, 4U);
+    TEST_ASSERT(virtio_blk_modern_init_with_dev(&short_dev) == -EINVAL);
+    TEST_ASSERT(virtio_blk_modern_init_with_dev(NULL) == -EINVAL);
+
+    /* Modern RO feature enforces -EROFS. */
+    m.dev_feat[0] = VIRTIO_BLK_F_RO;
+    m.dev_feat[1] = VIRTIO_F_VERSION_1_HI;
+    m.queue_size = 64U;
+    m.inject_status = VIRTIO_BLK_S_OK;
+    device_subsystem_init();
+    TEST_ASSERT(virtio_blk_modern_init_with_dev(&mdev) == EOK);
+    dev = device_acquire_by_name("vda");
+    TEST_ASSERT(dev != NULL);
+    TEST_ASSERT(device_write(dev, 0ULL, wbuf, VIRTIO_BLK_SECTOR_SIZE, &n) == -EROFS);
+    device_release(dev);
+    virtio_blk_reset();
+}
+
 int main(void) {
     printf("=== Zefite OS Unit Test Suite: VirtIO-Blk PCI Driver ===\n");
     void *pool = alloc_host_heap_pool(sizeof(g_heap_pool));
@@ -365,6 +590,7 @@ int main(void) {
     test_vblk_probe_rw_flush_and_ro_feature();
     test_vblk_bounds_and_multi_chunk();
     test_vblk_error_and_capability_paths();
+    test_vblk_modern_rw_flush_and_errors();
     printf("[PASS] unit_tests_virtio_blk\n");
     return 0;
 }

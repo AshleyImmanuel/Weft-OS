@@ -5,10 +5,19 @@
 #include "zefite/errno.h"
 #include "zefite/sync.h"
 #include "zefite/net/netdev.h"
+#include "zefite/drivers/virtio_modern.h"
 
 /* VirtIO PCI Transitional Network IDs */
 #define VIRTIO_NET_PCI_VENDOR_ID         0x1AF4U
 #define VIRTIO_NET_PCI_DEV_LEGACY        0x1000U
+
+/* Modern VirtIO Network Device Config Offsets (relative to DEVICE_CFG cap) */
+#define VIRTIO_NET_DEV_CFG_MAC0          0x00U
+#define VIRTIO_NET_DEV_CFG_STATUS        0x06U
+#define VIRTIO_NET_DEV_CFG_MAC_LEN       0x06U
+#define VIRTIO_NET_DEV_CFG_STATUS_LEN    0x08U
+#define VIRTIO_NET_PCI_HDR_LEN_LEGACY    10U
+#define VIRTIO_NET_PCI_HDR_LEN_MODERN    12U
 
 /* Legacy VirtIO PCI BAR0 I/O Register Offsets */
 #define VIRTIO_NET_PCI_REG_HOST_FEATURES  0x00U /* 32-bit R */
@@ -91,6 +100,7 @@ typedef struct virtio_net_pci_queue {
     uint16_t buf_count;
     uint16_t avail_idx;
     uint16_t last_used_idx;
+    uint64_t notify_off;
     uint8_t  *vring_mem;
     uint8_t  *buf_mem;
     virtio_net_pci_vring_desc_t *desc;
@@ -105,6 +115,9 @@ typedef struct virtio_net_pci_queue {
 typedef struct virtio_net_pci_nic {
     net_device_t             base;
     virtio_net_pci_io_ops_t  io;
+    virtio_modern_dev_t      modern;
+    bool                     is_modern;
+    size_t                   hdr_len;
     bool                     present;
     bool                     link_up;
     uint32_t                 features;
@@ -116,6 +129,7 @@ typedef struct virtio_net_pci_nic {
 /* Driver Lifecycle & Inspection */
 int  virtio_net_pci_init(void);
 int  virtio_net_pci_init_with_ops(uint16_t io_base, const virtio_net_pci_io_ops_t *ops);
+int  virtio_net_pci_modern_init_with_dev(const virtio_modern_dev_t *mdev);
 void virtio_net_pci_reset(void);
 
 size_t                virtio_net_pci_get_nic_count(void);
