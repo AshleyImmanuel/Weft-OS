@@ -141,6 +141,7 @@ add_test(NAME unit_tests_nvme COMMAND unit_tests_nvme)
 add_executable(unit_tests_virtio_blk
     test_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/virtio_blk.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/virtio_modern.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/pci.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/devmgr.c
@@ -157,6 +158,7 @@ add_test(NAME unit_tests_virtio_blk COMMAND unit_tests_virtio_blk)
 add_executable(unit_tests_virtio_net_pci
     test_virtio_net_pci.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/virtio_net_pci.c
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/virtio_modern.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/net/netdev.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/pci.c
     ${CMAKE_SOURCE_DIR}/kernel/drivers/device.c

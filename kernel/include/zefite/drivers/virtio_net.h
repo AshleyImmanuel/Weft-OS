@@ -11,12 +11,12 @@
 #define VIRTIO_NET_SPEED_MBPS      10000             /* 10 Gbps virtual paravirtualized link */
 
 /* VirtIO Device Status Bits (OASIS VirtIO 1.2 section 2.1) */
-#define VIRTIO_STATUS_ACKNOWLEDGE  1
-#define VIRTIO_STATUS_DRIVER       2
-#define VIRTIO_STATUS_DRIVER_OK    4
-#define VIRTIO_STATUS_FEATURES_OK  8
+#define VIRTIO_STATUS_ACKNOWLEDGE    0x01U
+#define VIRTIO_STATUS_DRIVER         0x02U
+#define VIRTIO_STATUS_DRIVER_OK      0x04U
+#define VIRTIO_STATUS_FEATURES_OK    0x08U
 #define VIRTIO_STATUS_DEVICE_NEEDS_RESET 64
-#define VIRTIO_STATUS_FAILED       128
+#define VIRTIO_STATUS_FAILED         0x80U
 
 /* VirtIO-Net Feature Bits (OASIS VirtIO 1.2 section 5.1.3) */
 #define VIRTIO_NET_F_CSUM          (1ULL << 0)

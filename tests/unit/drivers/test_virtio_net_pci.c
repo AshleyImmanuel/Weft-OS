@@ -405,11 +405,242 @@ static void test_tx_rx_wraparound_and_errors(void) {
     TEST_ASSERT(stats.tx_dropped == 1ULL);
 }
 
+typedef struct mock_modern_net_q {
+    uint16_t queue_size;
+    uint16_t queue_enable;
+    uint16_t notify_off;
+    uint64_t desc_addr;
+    uint64_t avail_addr;
+    uint64_t used_addr;
+    uint16_t last_avail_idx;
+    uint16_t used_idx;
+} mock_modern_net_q_t;
+
+typedef struct mock_modern_net {
+    uint32_t dev_feat_sel;
+    uint32_t dev_feat[2];
+    uint32_t drv_feat_sel;
+    uint32_t drv_feat[2];
+    uint16_t queue_sel;
+    uint8_t  status;
+    uint8_t  mac[NET_MAC_ADDR_LEN];
+    uint16_t link_status;
+    mock_modern_net_q_t q[2];
+    uint32_t tx_count;
+    uint32_t last_tx_desc_len;
+    uint8_t  last_tx_hdr[VIRTIO_NET_PCI_HDR_LEN_MODERN];
+    uint8_t  last_tx_frame[NET_PKT_BUFFER_SIZE];
+    size_t   last_tx_len;
+} mock_modern_net_t;
+
+static void mn_process_tx(mock_modern_net_t *m) {
+    mock_modern_net_q_t *txq = &m->q[VIRTIO_NET_PCI_QUEUE_TX];
+    if (!txq->queue_enable || txq->queue_size == 0U) {
+        return;
+    }
+    const virtio_net_pci_vring_desc_t *desc = (const virtio_net_pci_vring_desc_t *)(uintptr_t)txq->desc_addr;
+    const uint16_t *avail_idx_ptr = (const uint16_t *)(uintptr_t)(txq->avail_addr + 2ULL);
+    const uint16_t *avail_ring    = (const uint16_t *)(uintptr_t)(txq->avail_addr + 4ULL);
+    uint16_t *used_idx_ptr        = (uint16_t *)(uintptr_t)(txq->used_addr + 2ULL);
+    virtio_net_pci_vring_used_elem_t *used_ring =
+        (virtio_net_pci_vring_used_elem_t *)(uintptr_t)(txq->used_addr + 4ULL);
+
+    while (txq->last_avail_idx != *avail_idx_ptr) {
+        uint16_t head = avail_ring[txq->last_avail_idx % txq->queue_size];
+        txq->last_avail_idx++;
+        const uint8_t *buf = (const uint8_t *)(uintptr_t)desc[head].addr;
+        uint32_t len = desc[head].len;
+        m->last_tx_desc_len = len;
+        if (len >= VIRTIO_NET_PCI_HDR_LEN_MODERN) {
+            memcpy(m->last_tx_hdr, buf, VIRTIO_NET_PCI_HDR_LEN_MODERN);
+            m->last_tx_len = len - VIRTIO_NET_PCI_HDR_LEN_MODERN;
+            memcpy(m->last_tx_frame, buf + VIRTIO_NET_PCI_HDR_LEN_MODERN, m->last_tx_len);
+        }
+        m->tx_count++;
+        used_ring[txq->used_idx % txq->queue_size].id  = head;
+        used_ring[txq->used_idx % txq->queue_size].len = len;
+        txq->used_idx++;
+        *used_idx_ptr = txq->used_idx;
+    }
+}
+
+static void mn_deliver_rx(mock_modern_net_t *m, const uint8_t *frame, size_t len) {
+    mock_modern_net_q_t *rxq = &m->q[VIRTIO_NET_PCI_QUEUE_RX];
+    const virtio_net_pci_vring_desc_t *desc = (const virtio_net_pci_vring_desc_t *)(uintptr_t)rxq->desc_addr;
+    const uint16_t *avail_idx_ptr = (const uint16_t *)(uintptr_t)(rxq->avail_addr + 2ULL);
+    const uint16_t *avail_ring    = (const uint16_t *)(uintptr_t)(rxq->avail_addr + 4ULL);
+    uint16_t *used_idx_ptr        = (uint16_t *)(uintptr_t)(rxq->used_addr + 2ULL);
+    virtio_net_pci_vring_used_elem_t *used_ring =
+        (virtio_net_pci_vring_used_elem_t *)(uintptr_t)(rxq->used_addr + 4ULL);
+
+    TEST_ASSERT(rxq->last_avail_idx != *avail_idx_ptr);
+    uint16_t head = avail_ring[rxq->last_avail_idx % rxq->queue_size];
+    rxq->last_avail_idx++;
+    uint8_t *dst = (uint8_t *)(uintptr_t)desc[head].addr;
+    memset(dst, 0, VIRTIO_NET_PCI_HDR_LEN_MODERN);
+    dst[10] = 1U; /* num_buffers = 1 */
+    if (len > 0U) {
+        memcpy(dst + VIRTIO_NET_PCI_HDR_LEN_MODERN, frame, len);
+    }
+    used_ring[rxq->used_idx % rxq->queue_size].id  = head;
+    used_ring[rxq->used_idx % rxq->queue_size].len = (uint32_t)(VIRTIO_NET_PCI_HDR_LEN_MODERN + len);
+    rxq->used_idx++;
+    *used_idx_ptr = rxq->used_idx;
+}
+
+static uint8_t mn_c_r8(void *ctx, uint64_t off) {
+    mock_modern_net_t *m = (mock_modern_net_t *)ctx;
+    return (off == VIRTIO_COMMON_DEV_STATUS) ? m->status : 0U;
+}
+static uint16_t mn_c_r16(void *ctx, uint64_t off) {
+    mock_modern_net_t *m = (mock_modern_net_t *)ctx;
+    mock_modern_net_q_t *q = &m->q[(m->queue_sel < 2U) ? m->queue_sel : 0U];
+    if (off == VIRTIO_COMMON_QUEUE_SIZE) { return q->queue_size; }
+    if (off == VIRTIO_COMMON_QUEUE_ENABLE) { return q->queue_enable; }
+    if (off == VIRTIO_COMMON_QUEUE_NOTIFY_OFF) { return q->notify_off; }
+    return 0U;
+}
+static uint32_t mn_c_r32(void *ctx, uint64_t off) {
+    mock_modern_net_t *m = (mock_modern_net_t *)ctx;
+    return (off == VIRTIO_COMMON_DEV_FEAT && m->dev_feat_sel < 2U) ? m->dev_feat[m->dev_feat_sel] : 0U;
+}
+static void mn_c_w8(void *ctx, uint64_t off, uint8_t val) {
+    mock_modern_net_t *m = (mock_modern_net_t *)ctx;
+    if (off == VIRTIO_COMMON_DEV_STATUS) { m->status = val; }
+}
+static void mn_c_w16(void *ctx, uint64_t off, uint16_t val) {
+    mock_modern_net_t *m = (mock_modern_net_t *)ctx;
+    mock_modern_net_q_t *q = &m->q[(m->queue_sel < 2U) ? m->queue_sel : 0U];
+    if (off == VIRTIO_COMMON_QUEUE_SEL) { m->queue_sel = val; }
+    else if (off == VIRTIO_COMMON_QUEUE_SIZE) { q->queue_size = val; }
+    else if (off == VIRTIO_COMMON_QUEUE_ENABLE) { q->queue_enable = val; }
+}
+static void mn_c_w32(void *ctx, uint64_t off, uint32_t val) {
+    mock_modern_net_t *m = (mock_modern_net_t *)ctx;
+    mock_modern_net_q_t *q = &m->q[(m->queue_sel < 2U) ? m->queue_sel : 0U];
+    switch (off) {
+    case VIRTIO_COMMON_DEV_FEAT_SEL: m->dev_feat_sel = val; break;
+    case VIRTIO_COMMON_DRV_FEAT_SEL: m->drv_feat_sel = val; break;
+    case VIRTIO_COMMON_DRV_FEAT:
+        if (m->drv_feat_sel < 2U) { m->drv_feat[m->drv_feat_sel] = val; }
+        break;
+    case VIRTIO_COMMON_QUEUE_DESC_LO:
+        q->desc_addr = (q->desc_addr & 0xFFFFFFFF00000000ULL) | val; break;
+    case VIRTIO_COMMON_QUEUE_DESC_HI:
+        q->desc_addr = (q->desc_addr & 0xFFFFFFFFULL) | ((uint64_t)val << 32); break;
+    case VIRTIO_COMMON_QUEUE_DRV_LO:
+        q->avail_addr = (q->avail_addr & 0xFFFFFFFF00000000ULL) | val; break;
+    case VIRTIO_COMMON_QUEUE_DRV_HI:
+        q->avail_addr = (q->avail_addr & 0xFFFFFFFFULL) | ((uint64_t)val << 32); break;
+    case VIRTIO_COMMON_QUEUE_DEV_LO:
+        q->used_addr = (q->used_addr & 0xFFFFFFFF00000000ULL) | val; break;
+    case VIRTIO_COMMON_QUEUE_DEV_HI:
+        q->used_addr = (q->used_addr & 0xFFFFFFFFULL) | ((uint64_t)val << 32); break;
+    default: break;
+    }
+}
+static void mn_n_w16(void *ctx, uint64_t off, uint16_t val) {
+    (void)off;
+    if (val == VIRTIO_NET_PCI_QUEUE_TX) {
+        mn_process_tx((mock_modern_net_t *)ctx);
+    }
+}
+static uint8_t mn_d_r8(void *ctx, uint64_t off) {
+    mock_modern_net_t *m = (mock_modern_net_t *)ctx;
+    return (off < NET_MAC_ADDR_LEN) ? m->mac[off] : 0U;
+}
+static uint16_t mn_d_r16(void *ctx, uint64_t off) {
+    mock_modern_net_t *m = (mock_modern_net_t *)ctx;
+    return (off == VIRTIO_NET_DEV_CFG_STATUS) ? m->link_status : 0U;
+}
+
+static virtio_modern_dev_t make_modern_net_dev(mock_modern_net_t *m) {
+    virtio_modern_dev_t d;
+    memset(&d, 0, sizeof(d));
+    d.caps.common.present = true;
+    d.caps.common.length = VIRTIO_COMMON_MIN_LEN;
+    d.caps.notify.present = true;
+    d.caps.notify.offset = 0x1000U;
+    d.caps.notify.length = 0x100U;
+    d.caps.notify_off_multiplier = 4U;
+    d.caps.isr.present = true;
+    d.caps.isr.length = 4U;
+    d.caps.device.present = true;
+    d.caps.device.length = VIRTIO_NET_DEV_CFG_STATUS_LEN;
+    d.has_device_io = true;
+    d.common_io = (virtio_modern_io_ops_t){
+        .read8 = mn_c_r8, .read16 = mn_c_r16, .read32 = mn_c_r32,
+        .write8 = mn_c_w8, .write16 = mn_c_w16, .write32 = mn_c_w32, .ctx = m
+    };
+    d.notify_io = (virtio_modern_io_ops_t){
+        .read8 = mn_c_r8, .read16 = mn_c_r16, .read32 = mn_c_r32,
+        .write8 = mn_c_w8, .write16 = mn_n_w16, .write32 = mn_c_w32, .ctx = m
+    };
+    d.device_io = (virtio_modern_io_ops_t){
+        .read8 = mn_d_r8, .read16 = mn_d_r16, .read32 = mn_c_r32,
+        .write8 = mn_c_w8, .write16 = mn_c_w16, .write32 = mn_c_w32, .ctx = m
+    };
+    return d;
+}
+
+static void test_modern_12byte_hdr_tx_rx_and_errors(void) {
+    mock_modern_net_t m;
+    memset(&m, 0, sizeof(m));
+    m.dev_feat[0] = VIRTIO_NET_PCI_F_MAC | VIRTIO_NET_PCI_F_STATUS;
+    m.dev_feat[1] = VIRTIO_F_VERSION_1_HI;
+    m.mac[0] = 0x52U; m.mac[1] = 0x54U; m.mac[2] = 0x00U;
+    m.mac[3] = 0xABU; m.mac[4] = 0xCDU; m.mac[5] = 0xEFU;
+    m.link_status = VIRTIO_NET_PCI_S_LINK_UP;
+    m.q[0].queue_size = 256U; m.q[0].notify_off = 0U;
+    m.q[1].queue_size = 256U; m.q[1].notify_off = 1U;
+
+    kmalloc_init(alloc_host_heap_pool(sizeof(g_heap_pool)), sizeof(g_heap_pool));
+    device_subsystem_init();
+    virtio_modern_dev_t mdev = make_modern_net_dev(&m);
+    TEST_ASSERT(virtio_net_pci_modern_init_with_dev(&mdev) == EOK);
+    TEST_ASSERT(m.q[0].queue_size == 64U && m.q[1].queue_size == 64U);
+    TEST_ASSERT((m.status & VIRTIO_STATUS_DRIVER_OK) != 0U);
+    TEST_ASSERT((m.drv_feat[1] & VIRTIO_F_VERSION_1_HI) != 0U);
+
+    virtio_net_pci_nic_t *nic = virtio_net_pci_get_nic(0U);
+    const net_device_ops_t *nops = virtio_net_pci_get_ops();
+    TEST_ASSERT(nic != NULL && nic->is_modern && nic->hdr_len == VIRTIO_NET_PCI_HDR_LEN_MODERN);
+    TEST_ASSERT(memcmp(nic->base.mac.addr, m.mac, NET_MAC_ADDR_LEN) == 0);
+
+    /* TX carries 12-byte modern header with num_buffers == 0. */
+    uint8_t frame[60];
+    for (size_t i = 0; i < sizeof(frame); i++) { frame[i] = (uint8_t)(i + 0x10U); }
+    TEST_ASSERT(nops->transmit(&nic->base, frame, sizeof(frame)) == EOK);
+    TEST_ASSERT(m.tx_count == 1U);
+    TEST_ASSERT(m.last_tx_desc_len == VIRTIO_NET_PCI_HDR_LEN_MODERN + sizeof(frame));
+    TEST_ASSERT(m.last_tx_hdr[10] == 0U && m.last_tx_hdr[11] == 0U);
+    TEST_ASSERT(m.last_tx_len == sizeof(frame) && memcmp(m.last_tx_frame, frame, sizeof(frame)) == 0);
+
+    /* RX strips 12-byte modern header and rejects header-only completion. */
+    uint8_t rx_buf[NET_PKT_BUFFER_SIZE];
+    size_t rx_len = 0U;
+    mn_deliver_rx(&m, frame, sizeof(frame));
+    TEST_ASSERT(nops->receive(&nic->base, rx_buf, sizeof(rx_buf), &rx_len) == EOK);
+    TEST_ASSERT(rx_len == sizeof(frame) && memcmp(rx_buf, frame, sizeof(frame)) == 0);
+
+    mn_deliver_rx(&m, NULL, 0U);
+    TEST_ASSERT(nops->receive(&nic->base, rx_buf, sizeof(rx_buf), &rx_len) == -ENODATA);
+    net_stats_t stats;
+    TEST_ASSERT(nops->get_stats(&nic->base, &stats) == EOK && stats.rx_errors == 1ULL);
+
+    /* Reject missing VIRTIO_F_VERSION_1 and NULL dev. */
+    m.dev_feat[1] = 0U;
+    device_subsystem_init();
+    TEST_ASSERT(virtio_net_pci_modern_init_with_dev(&mdev) == -ENOTSUP);
+    TEST_ASSERT(virtio_net_pci_modern_init_with_dev(NULL) == -EINVAL);
+}
+
 int main(void) {
     printf("[TEST] unit_tests_virtio_net_pci starting...\n");
     test_invalid_and_probe_errors();
     test_probe_handshake_mac_and_link_state();
     test_tx_rx_wraparound_and_errors();
-    printf("[PASS] unit_tests_virtio_net_pci (3/3 suites)\n");
+    test_modern_12byte_hdr_tx_rx_and_errors();
+    printf("[PASS] unit_tests_virtio_net_pci (4/4 suites)\n");
     return 0;
 }

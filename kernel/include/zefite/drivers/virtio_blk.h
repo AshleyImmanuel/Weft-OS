@@ -4,10 +4,18 @@
 #include "zefite/types.h"
 #include "zefite/errno.h"
 #include "zefite/drivers/device.h"
+#include "zefite/drivers/virtio_modern.h"
 
 /* VirtIO PCI Transitional Block IDs */
 #define VIRTIO_PCI_VENDOR_ID         0x1AF4U
 #define VIRTIO_PCI_DEV_BLK_LEGACY    0x1001U
+
+/* Modern VirtIO Block Device Config Offsets (relative to DEVICE_CFG cap) */
+#define VIRTIO_BLK_DEV_CFG_CAP_LO    0x00U
+#define VIRTIO_BLK_DEV_CFG_CAP_HI    0x04U
+#define VIRTIO_BLK_DEV_CFG_BLK_SIZE  0x14U
+#define VIRTIO_BLK_DEV_CFG_MIN_LEN   0x08U
+#define VIRTIO_BLK_DEV_CFG_BLK_LEN   0x18U
 
 /* Legacy VirtIO PCI BAR0 I/O Register Offsets */
 #define VIRTIO_PCI_HOST_FEATURES     0x00U /* 32-bit R */
@@ -85,6 +93,9 @@ typedef struct virtio_blk_io_ops {
 typedef struct virtio_blk_drive {
     device_t                  base;
     virtio_blk_io_ops_t       io;
+    virtio_modern_dev_t       modern;
+    uint64_t                  notify_off;
+    bool                      is_modern;
     bool                      present;
     bool                      has_flush;
     bool                      read_only;
@@ -109,6 +120,7 @@ typedef struct virtio_blk_drive {
 /* Driver Lifecycle & Inspection */
 int  virtio_blk_init(void);
 int  virtio_blk_init_with_ops(uint16_t io_base, const virtio_blk_io_ops_t *ops);
+int  virtio_blk_modern_init_with_dev(const virtio_modern_dev_t *mdev);
 void virtio_blk_reset(void);
 
 size_t              virtio_blk_get_drive_count(void);

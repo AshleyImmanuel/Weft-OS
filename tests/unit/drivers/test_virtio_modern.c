@@ -138,9 +138,187 @@ static void test_rejects_cycles_overflow_io_bar_and_missing_required(void) {
     TEST_ASSERT(virtio_modern_notify_offset(&caps, 0U, NULL) == -EINVAL);
 }
 
+typedef struct mock_common {
+    uint32_t dev_feat_sel;
+    uint32_t dev_feat[2];
+    uint32_t drv_feat_sel;
+    uint32_t drv_feat[2];
+    uint16_t queue_sel;
+    uint16_t queue_size[2];
+    uint16_t queue_msix[2];
+    uint16_t queue_enable[2];
+    uint16_t queue_notify_off[2];
+    uint32_t desc_lo[2], desc_hi[2];
+    uint32_t drv_lo[2], drv_hi[2];
+    uint32_t dev_lo[2], dev_hi[2];
+    uint8_t  status;
+    bool     reject_features_ok;
+    bool     reject_queue_enable;
+    uint64_t last_notify_off;
+    uint16_t last_notify_q;
+    uint32_t notify_count;
+} mock_common_t;
+
+static uint8_t mc_r8(void *ctx, uint64_t off) {
+    mock_common_t *m = (mock_common_t *)ctx;
+    return (off == VIRTIO_COMMON_DEV_STATUS) ? m->status : 0U;
+}
+static uint16_t mc_r16(void *ctx, uint64_t off) {
+    mock_common_t *m = (mock_common_t *)ctx;
+    uint16_t q = (m->queue_sel < 2U) ? m->queue_sel : 0U;
+    switch (off) {
+    case VIRTIO_COMMON_QUEUE_SIZE:       return m->queue_size[q];
+    case VIRTIO_COMMON_QUEUE_ENABLE:     return m->queue_enable[q];
+    case VIRTIO_COMMON_QUEUE_NOTIFY_OFF: return m->queue_notify_off[q];
+    default: return 0U;
+    }
+}
+static uint32_t mc_r32(void *ctx, uint64_t off) {
+    mock_common_t *m = (mock_common_t *)ctx;
+    if (off == VIRTIO_COMMON_DEV_FEAT) {
+        return (m->dev_feat_sel < 2U) ? m->dev_feat[m->dev_feat_sel] : 0U;
+    }
+    return 0U;
+}
+static void mc_w8(void *ctx, uint64_t off, uint8_t val) {
+    mock_common_t *m = (mock_common_t *)ctx;
+    if (off == VIRTIO_COMMON_DEV_STATUS) {
+        if (m->reject_features_ok && (val & VIRTIO_STATUS_FEATURES_OK) != 0U) {
+            val = (uint8_t)(val & ~VIRTIO_STATUS_FEATURES_OK);
+        }
+        m->status = val;
+    }
+}
+static void mc_w16(void *ctx, uint64_t off, uint16_t val) {
+    mock_common_t *m = (mock_common_t *)ctx;
+    uint16_t q = (m->queue_sel < 2U) ? m->queue_sel : 0U;
+    switch (off) {
+    case VIRTIO_COMMON_QUEUE_SEL:      m->queue_sel = val; break;
+    case VIRTIO_COMMON_QUEUE_SIZE:     m->queue_size[q] = val; break;
+    case VIRTIO_COMMON_QUEUE_MSIX_VEC: m->queue_msix[q] = val; break;
+    case VIRTIO_COMMON_QUEUE_ENABLE:
+        m->queue_enable[q] = m->reject_queue_enable ? 0U : val;
+        break;
+    default: break;
+    }
+}
+static void mc_w32(void *ctx, uint64_t off, uint32_t val) {
+    mock_common_t *m = (mock_common_t *)ctx;
+    uint16_t q = (m->queue_sel < 2U) ? m->queue_sel : 0U;
+    switch (off) {
+    case VIRTIO_COMMON_DEV_FEAT_SEL: m->dev_feat_sel = val; break;
+    case VIRTIO_COMMON_DRV_FEAT_SEL: m->drv_feat_sel = val; break;
+    case VIRTIO_COMMON_DRV_FEAT:
+        if (m->drv_feat_sel < 2U) { m->drv_feat[m->drv_feat_sel] = val; }
+        break;
+    case VIRTIO_COMMON_QUEUE_DESC_LO: m->desc_lo[q] = val; break;
+    case VIRTIO_COMMON_QUEUE_DESC_HI: m->desc_hi[q] = val; break;
+    case VIRTIO_COMMON_QUEUE_DRV_LO:  m->drv_lo[q] = val; break;
+    case VIRTIO_COMMON_QUEUE_DRV_HI:  m->drv_hi[q] = val; break;
+    case VIRTIO_COMMON_QUEUE_DEV_LO:  m->dev_lo[q] = val; break;
+    case VIRTIO_COMMON_QUEUE_DEV_HI:  m->dev_hi[q] = val; break;
+    default: break;
+    }
+}
+
+static void mn_w16(void *ctx, uint64_t off, uint16_t val) {
+    mock_common_t *m = (mock_common_t *)ctx;
+    m->last_notify_off = off;
+    m->last_notify_q = val;
+    m->notify_count++;
+}
+
+static void test_transport_helpers(void) {
+    mock_common_t mc;
+    memset(&mc, 0, sizeof(mc));
+    mc.status = VIRTIO_STATUS_DRIVER_OK;
+    mc.dev_feat[0] = 0x00000240U;
+    mc.dev_feat[1] = VIRTIO_F_VERSION_1_HI;
+    mc.queue_size[0] = 256U;
+    mc.queue_notify_off[0] = 3U;
+
+    virtio_modern_dev_t dev;
+    memset(&dev, 0, sizeof(dev));
+    dev.caps.common.present = true;
+    dev.caps.common.length = VIRTIO_COMMON_MIN_LEN;
+    dev.caps.notify.present = true;
+    dev.caps.notify.offset = 0x1000U;
+    dev.caps.notify.length = 0x100U;
+    dev.caps.notify_off_multiplier = 4U;
+    dev.common_io = (virtio_modern_io_ops_t){
+        .read8 = mc_r8, .read16 = mc_r16, .read32 = mc_r32,
+        .write8 = mc_w8, .write16 = mc_w16, .write32 = mc_w32, .ctx = &mc
+    };
+    dev.notify_io = (virtio_modern_io_ops_t){
+        .read8 = mc_r8, .read16 = mc_r16, .read32 = mc_r32,
+        .write8 = mc_w8, .write16 = mn_w16, .write32 = mc_w32, .ctx = &mc
+    };
+
+    TEST_ASSERT(virtio_modern_reset(&dev) == EOK);
+    TEST_ASSERT(mc.status == 0U);
+
+    uint32_t neg_lo = 0U, neg_hi = 0U;
+    TEST_ASSERT(virtio_modern_negotiate_features(&dev, 0x00000200U, 0U, &neg_lo, &neg_hi) == EOK);
+    TEST_ASSERT(neg_lo == 0x00000200U);
+    TEST_ASSERT(neg_hi == VIRTIO_F_VERSION_1_HI);
+    TEST_ASSERT((mc.status & VIRTIO_STATUS_FEATURES_OK) != 0U);
+
+    size_t avail_off = 0U, used_off = 0U, total = 0U;
+    virtio_modern_calc_ring_layout(64U, 16U, &avail_off, &used_off, &total);
+    TEST_ASSERT(avail_off == 1024U);
+    TEST_ASSERT((used_off & 3U) == 0U && used_off >= avail_off + 6U + 128U);
+    TEST_ASSERT((total & 4095U) == 0U && total >= used_off + 6U + 512U);
+
+    uint16_t chosen = 0U;
+    TEST_ASSERT(virtio_modern_query_queue_size(&dev, 0U, 64U, &chosen) == EOK);
+    TEST_ASSERT(chosen == 64U && mc.queue_size[0] == 64U);
+
+    /* Unaligned physical addresses rejected. */
+    uint64_t rel_off = 0U;
+    TEST_ASSERT(virtio_modern_enable_queue(&dev, 0U, 0x1001ULL, 0x2000ULL, 0x3000ULL, &rel_off) == -EINVAL);
+    TEST_ASSERT(virtio_modern_enable_queue(&dev, 0U, 0x1000ULL, 0x2001ULL, 0x3000ULL, &rel_off) == -EINVAL);
+    TEST_ASSERT(virtio_modern_enable_queue(&dev, 0U, 0x1000ULL, 0x2000ULL, 0x3002ULL, &rel_off) == -EINVAL);
+
+    TEST_ASSERT(virtio_modern_enable_queue(&dev, 0U, 0x100000010ULL, 0x200000002ULL,
+                                           0x300000004ULL, &rel_off) == EOK);
+    TEST_ASSERT(mc.queue_msix[0] == VIRTIO_COMMON_NO_VECTOR);
+    TEST_ASSERT(mc.desc_hi[0] == 1U && mc.desc_lo[0] == 0x00000010U);
+    TEST_ASSERT(mc.drv_hi[0] == 2U && mc.drv_lo[0] == 0x00000002U);
+    TEST_ASSERT(mc.dev_hi[0] == 3U && mc.dev_lo[0] == 0x00000004U);
+    TEST_ASSERT(mc.queue_enable[0] == 1U);
+    TEST_ASSERT(rel_off == 12ULL);
+
+    TEST_ASSERT(virtio_modern_notify_queue(&dev, rel_off, 0U) == EOK);
+    TEST_ASSERT(mc.notify_count == 1U && mc.last_notify_off == 12ULL && mc.last_notify_q == 0U);
+    TEST_ASSERT(virtio_modern_notify_queue(&dev, 0xFFULL, 0U) == -ERANGE);
+
+    virtio_modern_set_driver_ok(&dev);
+    TEST_ASSERT((mc.status & VIRTIO_STATUS_DRIVER_OK) != 0U);
+
+    /* Rejects device without VIRTIO_F_VERSION_1. */
+    mc.dev_feat[1] = 0U;
+    TEST_ASSERT(virtio_modern_negotiate_features(&dev, 0U, 0U, &neg_lo, &neg_hi) == -ENOTSUP);
+    TEST_ASSERT((mc.status & VIRTIO_STATUS_FAILED) != 0U);
+
+    /* Rejects device clearing FEATURES_OK. */
+    mc.dev_feat[1] = VIRTIO_F_VERSION_1_HI;
+    mc.reject_features_ok = true;
+    TEST_ASSERT(virtio_modern_negotiate_features(&dev, 0U, 0U, &neg_lo, &neg_hi) == -ENOTSUP);
+    TEST_ASSERT((mc.status & VIRTIO_STATUS_FAILED) != 0U);
+    mc.reject_features_ok = false;
+
+    /* Rejects non-power-of-two queue size and failed queue_enable readback. */
+    mc.queue_size[0] = 6U;
+    TEST_ASSERT(virtio_modern_query_queue_size(&dev, 0U, 64U, &chosen) == -ENOTSUP);
+    mc.queue_size[0] = 16U;
+    mc.reject_queue_enable = true;
+    TEST_ASSERT(virtio_modern_enable_queue(&dev, 0U, 0x1000ULL, 0x2000ULL, 0x3000ULL, &rel_off) == -EIO);
+}
+
 int main(void) {
     test_parse_all_caps_and_notify_offset();
     test_rejects_cycles_overflow_io_bar_and_missing_required();
+    test_transport_helpers();
     printf("unit_tests_virtio_modern: all tests passed\n");
     return 0;
 }
