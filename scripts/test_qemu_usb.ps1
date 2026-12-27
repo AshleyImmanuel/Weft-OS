@@ -6,9 +6,9 @@ param (
     [switch]$ExpectRing3Selftest,
     [switch]$ExpectSspSelftest,
     [switch]$ExpectDiskSelftest,
-    [ValidateSet("", "virtio", "ahci", "nvme")][string]$ScratchBus = "",
+    [ValidateSet("", "virtio", "virtio-modern", "ahci", "nvme")][string]$ScratchBus = "",
     [switch]$ExpectNetSelftest,
-    [ValidateSet("", "virtio-net-pci", "e1000")][string]$NicModel = "",
+    [ValidateSet("", "virtio-net-pci", "virtio-net-modern", "e1000")][string]$NicModel = "",
     [switch]$ExpectE1000Probe,
     [switch]$ExpectAutoDhcp,
     [ValidateRange(0, 600)][int]$TimerDriftSeconds = 0,
@@ -106,7 +106,7 @@ try {
         "-drive", "if=none,id=internal,format=raw,readonly=on,file=internal.img",
         "-serial", "file:serial.log"
     )
-    $virtioScratch = $ExpectDiskSelftest -and ($ScratchBus -eq "" -or $ScratchBus -eq "virtio")
+    $virtioScratch = $ExpectDiskSelftest -and ($ScratchBus -eq "" -or $ScratchBus -eq "virtio" -or $ScratchBus -eq "virtio-modern")
     if (!$virtioScratch) {
         $qemuArgs += @("-device", "virtio-blk-pci,drive=internal")
     }
@@ -126,6 +126,8 @@ try {
         } elseif ($ScratchBus -eq "nvme") {
             $qemuArgs = @("-machine", "q35") + $qemuArgs
             $qemuArgs += @("-device", "nvme,drive=scratch,serial=ZFSELFTEST")
+        } elseif ($ScratchBus -eq "virtio-modern") {
+            $qemuArgs += @("-device", "virtio-blk-pci,drive=scratch,disable-legacy=on,disable-modern=off")
         } else {
             $qemuArgs += @("-device", "virtio-blk-pci,drive=scratch")
         }
@@ -140,6 +142,11 @@ try {
         }
     }
     if ($effectiveNic) {
+        $nicDevice = if ($effectiveNic -eq "virtio-net-modern") {
+            "virtio-net-pci,disable-legacy=on,disable-modern=off"
+        } else {
+            $effectiveNic
+        }
         if ($ExpectNetSelftest) {
             # Ephemeral loopback TCP echo server exposed to the guest at
             # 10.0.2.100:7777 via QEMU slirp guestfwd so the TCP leg runs
@@ -150,8 +157,13 @@ try {
             $qemuArgs += @(
                 "-chardev", "socket,id=zfecho,host=127.0.0.1,port=$echoPort,server=off",
                 "-netdev", "user,id=zfnet,guestfwd=tcp:10.0.2.100:7777-chardev:zfecho",
-                "-device", "$effectiveNic,netdev=zfnet",
+                "-device", "$nicDevice,netdev=zfnet",
                 "-object", "filter-dump,id=zfdump,netdev=zfnet,file=net.pcap"
+            )
+        } elseif ($effectiveNic -eq "virtio-net-modern") {
+            $qemuArgs += @(
+                "-netdev", "user,id=zfnet",
+                "-device", "$nicDevice,netdev=zfnet"
             )
         } else {
             # User-mode networking (slirp) behind the selected PCI NIC model:

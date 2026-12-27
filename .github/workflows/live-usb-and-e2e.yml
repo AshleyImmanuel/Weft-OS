@@ -70,6 +70,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -NicModel virtio-net-pci -ExpectAutoDhcp -MkUsbPath build-host/mkzefite_usb -SkipBuild
+          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -NicModel virtio-net-modern -ExpectAutoDhcp -MkUsbPath build-host/mkzefite_usb -SkipBuild
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -NicModel e1000 -ExpectE1000Probe -ExpectAutoDhcp -MkUsbPath build-host/mkzefite_usb -SkipBuild
 
       - name: Build disk write+flush self-test kernel
@@ -86,10 +87,11 @@ jobs:
             -EfiPath build-diskselftest/BOOTX64.EFI `
             -SkipBuild
 
-      - name: Run disk write+flush self-test on virtio, AHCI and NVMe scratch disks
+      - name: Run disk write+flush self-test on virtio, virtio-modern, AHCI and NVMe scratch disks
         shell: pwsh
         run: |
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectDiskSelftest -ScratchBus virtio -MkUsbPath build-host/mkzefite_usb -SkipBuild
+          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectDiskSelftest -ScratchBus virtio-modern -MkUsbPath build-host/mkzefite_usb -SkipBuild
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectDiskSelftest -ScratchBus ahci -MkUsbPath build-host/mkzefite_usb -SkipBuild
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectDiskSelftest -ScratchBus nvme -MkUsbPath build-host/mkzefite_usb -SkipBuild
 
@@ -107,8 +109,9 @@ jobs:
             -EfiPath build-netselftest/BOOTX64.EFI `
             -SkipBuild
 
-      - name: Run network wire self-test against QEMU user-mode networking (virtio-net-pci, e1000)
+      - name: Run network wire self-test against QEMU user-mode networking (virtio-net-pci, virtio-net-modern, e1000)
         shell: pwsh
         run: |
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectNetSelftest -NicModel virtio-net-pci -MkUsbPath build-host/mkzefite_usb -SkipBuild
+          ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectNetSelftest -NicModel virtio-net-modern -MkUsbPath build-host/mkzefite_usb -SkipBuild
           ./scripts/test_qemu_usb.ps1 -TimeoutSeconds 40 -ExpectNetSelftest -ExpectE1000Probe -NicModel e1000 -MkUsbPath build-host/mkzefite_usb -SkipBuild

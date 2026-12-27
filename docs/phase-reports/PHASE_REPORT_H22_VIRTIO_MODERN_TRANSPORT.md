@@ -34,7 +34,8 @@ H20 added bounded PCI capability list walking and VirtIO 1.2 capability parsing 
 | `cmake --build build/b02 -j8 && ctest --test-dir build/b02 --output-on-failure -j8` | 0 | PASS (153/153, 32.48 s) |
 | `cmake --build build/kdef --target zefite_kernel zefite_efi -j8` (after `virtio_net.h` token alignment) | 0 | PASS (zero warnings; `zefite_kernel.bin` 14,070,848 B SHA-256 `2a0cbdc768159a90b3ab863b829dc4dec79f4619b5ad390a544f3755aba33136`; `BOOTX64.EFI` 708,096 B SHA-256 `a28b597543bb90b71dba8473f958a57a1607a040c3eee0b38aba1d35d9d2355b`) |
 | `cmake --build build/b02 --target unit_tests_virtio_net unit_tests_virtio_modern unit_tests_virtio_blk unit_tests_virtio_net_pci -j8 && ctest --test-dir build/b02 -R "^unit_tests_virtio_" --output-on-failure` | 0 | PASS (4/4, 0.33 s, zero warnings) |
-| Live QEMU `disable-legacy=on` boot check | N/A | NOT RUN (`qemu-system-x86_64` not installed at default host path) |
+| Live QEMU `disable-legacy=on` boot check | N/A | NOT RUN in H22 (`qemu-system-x86_64` absent locally; added to CI in H23) |
+| GitHub Actions CI (PR #11) | 0 | PASS (all 14/14 checks green, merged to `main` as `19326b1`) |
 
 ## Debug iterations
 
