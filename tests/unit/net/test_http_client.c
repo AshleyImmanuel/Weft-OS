@@ -1,0 +1,416 @@
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "zefite/drivers/device.h"
+#include "zefite/drivers/loopback.h"
+#include "zefite/errno.h"
+#include "zefite/net/ethernet.h"
+#include "zefite/net/http_client.h"
+#include "zefite/net/icmp.h"
+#include "zefite/net/ipv4.h"
+#include "zefite/net/tcp.h"
+
+void pit_init(uint32_t frequency_hz) { (void)frequency_hz; }
+
+#define TEST_ASSERT(cond) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "Assertion failed: %s at %s:%d\n", #cond, __FILE__, __LINE__); \
+        abort(); \
+    } \
+} while (0)
+
+typedef struct mock_http_ctx {
+    const uint8_t *resp_data;
+    size_t         resp_len;
+    size_t         resp_pos;
+    size_t         max_recv_chunk;
+    size_t         max_send_chunk;
+    bool           send_eagain_once;
+    bool           recv_eagain_once;
+    bool           skip_eof;
+    int            connect_rc;
+    int            send_rc;
+    int            recv_rc;
+    uint32_t       connect_calls;
+    uint32_t       close_calls;
+    uint32_t       connected_ip;
+    uint16_t       connected_port;
+    char           sent_buf[512];
+    size_t         sent_len;
+    uint64_t       fake_ms;
+    uint64_t       ms_per_poll;
+} mock_http_ctx_t;
+
+static int mock_connect(void *vctx, uint32_t remote_ip, uint16_t port, uint32_t timeout_ms) {
+    mock_http_ctx_t *ctx = (mock_http_ctx_t *)vctx;
+    (void)timeout_ms;
+    ctx->connect_calls++;
+    ctx->connected_ip = remote_ip;
+    ctx->connected_port = port;
+    return ctx->connect_rc;
+}
+
+static int mock_send(void *vctx, const uint8_t *buf, size_t len, size_t *out_sent) {
+    mock_http_ctx_t *ctx = (mock_http_ctx_t *)vctx;
+    if (ctx->send_rc != EOK) {
+        return ctx->send_rc;
+    }
+    if (ctx->send_eagain_once) {
+        ctx->send_eagain_once = false;
+        return -EAGAIN;
+    }
+    size_t n = len;
+    if (ctx->max_send_chunk > 0U && n > ctx->max_send_chunk) {
+        n = ctx->max_send_chunk;
+    }
+    TEST_ASSERT(ctx->sent_len + n < sizeof(ctx->sent_buf));
+    memcpy(ctx->sent_buf + ctx->sent_len, buf, n);
+    ctx->sent_len += n;
+    ctx->sent_buf[ctx->sent_len] = '\0';
+    *out_sent = n;
+    return EOK;
+}
+
+static int mock_recv(void *vctx, uint8_t *buf, size_t cap, size_t *out_recvd, bool *out_eof) {
+    mock_http_ctx_t *ctx = (mock_http_ctx_t *)vctx;
+    *out_recvd = 0U;
+    *out_eof = false;
+    if (ctx->recv_rc != EOK) {
+        return ctx->recv_rc;
+    }
+    if (ctx->recv_eagain_once) {
+        ctx->recv_eagain_once = false;
+        return -EAGAIN;
+    }
+    if (ctx->resp_pos >= ctx->resp_len) {
+        if (ctx->skip_eof) {
+            return -EAGAIN;
+        }
+        *out_eof = true;
+        return EOK;
+    }
+    size_t n = ctx->resp_len - ctx->resp_pos;
+    if (n > cap) {
+        n = cap;
+    }
+    if (ctx->max_recv_chunk > 0U && n > ctx->max_recv_chunk) {
+        n = ctx->max_recv_chunk;
+    }
+    memcpy(buf, ctx->resp_data + ctx->resp_pos, n);
+    ctx->resp_pos += n;
+    *out_recvd = n;
+    return EOK;
+}
+
+static void mock_close(void *vctx) {
+    mock_http_ctx_t *ctx = (mock_http_ctx_t *)vctx;
+    ctx->close_calls++;
+}
+
+static uint64_t mock_now_ms(void *vctx) {
+    mock_http_ctx_t *ctx = (mock_http_ctx_t *)vctx;
+    return ctx->fake_ms;
+}
+
+static void mock_poll(void *vctx) {
+    mock_http_ctx_t *ctx = (mock_http_ctx_t *)vctx;
+    ctx->fake_ms += ctx->ms_per_poll;
+}
+
+static http_client_transport_t make_transport(mock_http_ctx_t *ctx) {
+    http_client_transport_t t;
+    t.ctx = ctx;
+    t.connect = mock_connect;
+    t.send = mock_send;
+    t.recv = mock_recv;
+    t.close = mock_close;
+    t.now_ms = mock_now_ms;
+    t.poll = mock_poll;
+    return t;
+}
+
+static void test_content_length_fragmented(void) {
+    const char *wire =
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Length: 11\r\n"
+        "Content-Type: text/plain\r\n\r\n"
+        "hello worldTRAILING";
+    mock_http_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.resp_data = (const uint8_t *)wire;
+    ctx.resp_len = strlen(wire);
+    ctx.max_send_chunk = 7U;
+    ctx.max_recv_chunk = 3U;
+    ctx.send_eagain_once = true;
+    ctx.recv_eagain_once = true;
+    ctx.skip_eof = true; /* Must complete as soon as Content-Length bytes arrive. */
+
+    http_client_transport_t t = make_transport(&ctx);
+    uint8_t raw[256];
+    uint8_t body[64];
+    http_client_config_t cfg = { 1000U, 200U, raw, sizeof(raw) };
+    http_client_result_t res;
+
+    int rc = http_client_get_with_transport("http://10.0.2.100:8080/index.txt",
+                                            0x6402000AU, &t, &cfg,
+                                            body, sizeof(body), &res);
+    TEST_ASSERT(rc == EOK);
+    TEST_ASSERT(ctx.connected_ip == 0x6402000AU);
+    TEST_ASSERT(ctx.connected_port == 8080U);
+    TEST_ASSERT(ctx.close_calls == 1U);
+    TEST_ASSERT(strcmp(ctx.sent_buf,
+                       "GET /index.txt HTTP/1.0\r\nHost: 10.0.2.100:8080\r\nConnection: close\r\n\r\n") == 0);
+    TEST_ASSERT(res.status_code == 200U);
+    TEST_ASSERT(res.has_content_length && res.content_length == 11U);
+    TEST_ASSERT(!res.chunked);
+    TEST_ASSERT(res.body_len == 11U);
+    TEST_ASSERT(memcmp(body, "hello world", 11U) == 0);
+}
+
+static void test_chunked_response(void) {
+    const char *wire =
+        "HTTP/1.1 200 OK\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n"
+        "6;ext=1\r\nzefite\r\n"
+        "3\r\n-os\r\n"
+        "0\r\nX-End: yes\r\n\r\n";
+    mock_http_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.resp_data = (const uint8_t *)wire;
+    ctx.resp_len = strlen(wire);
+    ctx.max_recv_chunk = 5U;
+    ctx.skip_eof = true; /* Must complete on terminating zero chunk. */
+
+    http_client_transport_t t = make_transport(&ctx);
+    uint8_t raw[256];
+    uint8_t body[64];
+    http_client_config_t cfg = { 1000U, 200U, raw, sizeof(raw) };
+    http_client_result_t res;
+
+    int rc = http_client_get_with_transport("http://example.local/pkg",
+                                            0x01020304U, &t, &cfg,
+                                            body, sizeof(body), &res);
+    TEST_ASSERT(rc == EOK);
+    TEST_ASSERT(ctx.close_calls == 1U);
+    TEST_ASSERT(res.status_code == 200U);
+    TEST_ASSERT(res.chunked);
+    TEST_ASSERT(res.body_len == 9U);
+    TEST_ASSERT(memcmp(body, "zefite-os", 9U) == 0);
+}
+
+static void test_eof_delimited_and_no_content(void) {
+    const char *eof_wire = "HTTP/1.0 200 OK\r\n\r\nplain-eof";
+    mock_http_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.resp_data = (const uint8_t *)eof_wire;
+    ctx.resp_len = strlen(eof_wire);
+
+    http_client_transport_t t = make_transport(&ctx);
+    uint8_t raw[128];
+    uint8_t body[64];
+    http_client_config_t cfg = { 1000U, 50U, raw, sizeof(raw) };
+    http_client_result_t res;
+
+    int rc = http_client_get_with_transport("http://example.local/raw",
+                                            0x01020304U, &t, &cfg,
+                                            body, sizeof(body), &res);
+    TEST_ASSERT(rc == EOK);
+    TEST_ASSERT(ctx.close_calls == 1U);
+    TEST_ASSERT(res.body_len == 9U);
+    TEST_ASSERT(memcmp(body, "plain-eof", 9U) == 0);
+
+    const char *nocontent_wire = "HTTP/1.1 204 No Content\r\n\r\n";
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.resp_data = (const uint8_t *)nocontent_wire;
+    ctx.resp_len = strlen(nocontent_wire);
+    ctx.skip_eof = true;
+    t = make_transport(&ctx);
+    rc = http_client_get_with_transport("http://example.local/empty",
+                                        0x01020304U, &t, &cfg,
+                                        body, 0U, &res);
+    TEST_ASSERT(rc == EOK);
+    TEST_ASSERT(ctx.close_calls == 1U);
+    TEST_ASSERT(res.status_code == 204U);
+    TEST_ASSERT(res.body_len == 0U);
+}
+
+static void test_error_paths(void) {
+    mock_http_ctx_t ctx;
+    http_client_transport_t t;
+    uint8_t raw[128];
+    uint8_t body[4];
+    http_client_config_t cfg = { 100U, 20U, raw, sizeof(raw) };
+    http_client_result_t res;
+
+    /* Invalid args & CRLF URL rejected before connect. */
+    memset(&ctx, 0, sizeof(ctx));
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_with_transport(NULL, 0, &t, &cfg, body, sizeof(body), &res) == -EINVAL);
+    TEST_ASSERT(http_client_get_with_transport("http://bad\r\nhost/", 0, &t, &cfg, body, sizeof(body), &res) == -EINVAL);
+    TEST_ASSERT(ctx.connect_calls == 0U);
+    TEST_ASSERT(ctx.close_calls == 0U);
+
+    /* Connect failure does not call close. */
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.connect_rc = -ECONNREFUSED;
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_with_transport("http://example.local/", 0, &t, &cfg, body, sizeof(body), &res) == -ECONNREFUSED);
+    TEST_ASSERT(ctx.close_calls == 0U);
+
+    /* Send failure closes once. */
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.send_rc = -EPIPE;
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_with_transport("http://example.local/", 0, &t, &cfg, body, sizeof(body), &res) == -EPIPE);
+    TEST_ASSERT(ctx.close_calls == 1U);
+
+    /* Truncated Content-Length body returns -ENODATA. */
+    const char *trunc_cl = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc";
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.resp_data = (const uint8_t *)trunc_cl;
+    ctx.resp_len = strlen(trunc_cl);
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_with_transport("http://example.local/", 0, &t, &cfg, body, sizeof(body), &res) == -ENODATA);
+    TEST_ASSERT(ctx.close_calls == 1U);
+
+    /* Body buffer smaller than Content-Length returns -ENOSPC. */
+    const char *big_cl = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n12345678";
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.resp_data = (const uint8_t *)big_cl;
+    ctx.resp_len = strlen(big_cl);
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_with_transport("http://example.local/", 0, &t, &cfg, body, sizeof(body), &res) == -ENOSPC);
+    TEST_ASSERT(ctx.close_calls == 1U);
+
+    /* Truncated chunked body returns -ENODATA. */
+    const char *trunc_chk = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n";
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.resp_data = (const uint8_t *)trunc_chk;
+    ctx.resp_len = strlen(trunc_chk);
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_with_transport("http://example.local/", 0, &t, &cfg, body, sizeof(body), &res) == -ENODATA);
+    TEST_ASSERT(ctx.close_calls == 1U);
+
+    /* Malformed chunked body returns -EBADMSG. */
+    const char *bad_chk = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZZ\r\nab\r\n";
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.resp_data = (const uint8_t *)bad_chk;
+    ctx.resp_len = strlen(bad_chk);
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_with_transport("http://example.local/", 0, &t, &cfg, body, sizeof(body), &res) == -EBADMSG);
+    TEST_ASSERT(ctx.close_calls == 1U);
+
+    /* Timeout waiting for headers returns -ETIMEDOUT. */
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.skip_eof = true;
+    ctx.ms_per_poll = 50U;
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_with_transport("http://example.local/", 0, &t, &cfg, body, sizeof(body), &res) == -ETIMEDOUT);
+    TEST_ASSERT(ctx.close_calls == 1U);
+
+    /* Raw buffer too small returns -ENOSPC. */
+    http_client_config_t tiny_cfg = { 100U, 20U, raw, 8U };
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.resp_data = (const uint8_t *)big_cl;
+    ctx.resp_len = strlen(big_cl);
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_with_transport("http://example.local/", 0, &t, &tiny_cfg, body, sizeof(body), &res) == -ENOSPC);
+    TEST_ASSERT(ctx.close_calls == 1U);
+}
+
+typedef struct loopback_server_ctx {
+    net_device_t *lo_dev;
+    tcp_socket_t *server;
+    bool          responded;
+    char          req_seen[256];
+    size_t        req_len;
+} loopback_server_ctx_t;
+
+static void loopback_server_poll(void *vctx) {
+    loopback_server_ctx_t *ctx = (loopback_server_ctx_t *)vctx;
+    uint8_t frame[NET_PKT_BUFFER_SIZE];
+    size_t frame_len = 0U;
+
+    while (ctx->lo_dev->net_ops->receive(ctx->lo_dev, frame, sizeof(frame), &frame_len) == EOK &&
+           frame_len > 0U) {
+        (void)eth_dispatch_frame(eth_get_default_registry(), ctx->lo_dev, frame, frame_len);
+        frame_len = 0U;
+    }
+
+    if (!ctx->responded && ctx->server->state == TCP_STATE_ESTABLISHED) {
+        uint8_t tmp[128];
+        size_t got = 0U;
+        if (tcp_socket_recv(ctx->server, tmp, sizeof(tmp), &got) == EOK && got > 0U) {
+            if (ctx->req_len + got < sizeof(ctx->req_seen)) {
+                memcpy(ctx->req_seen + ctx->req_len, tmp, got);
+                ctx->req_len += got;
+                ctx->req_seen[ctx->req_len] = '\0';
+            }
+            if (strstr(ctx->req_seen, "\r\n\r\n") != NULL) {
+                static const char resp[] =
+                    "HTTP/1.0 200 OK\r\nContent-Length: 13\r\n\r\nloopback-http";
+                TEST_ASSERT(tcp_socket_send(ctx->server, resp, sizeof(resp) - 1U) == EOK);
+                ctx->responded = true;
+            }
+        }
+    }
+}
+
+static void test_ipv4_loopback_get(void) {
+    device_subsystem_init();
+    eth_registry_init(eth_get_default_registry());
+
+    net_device_t lo_dev;
+    TEST_ASSERT(loopback_init(&lo_dev) == EOK);
+    ipv4_init();
+    icmp_init();
+    tcp_init();
+    tcp_reset_stats();
+
+    tcp_socket_t *server = NULL;
+    TEST_ASSERT(tcp_socket_create(&server) == EOK);
+    TEST_ASSERT(tcp_socket_bind(server, net_ipv4(127, 0, 0, 1), 8088U) == EOK);
+    TEST_ASSERT(tcp_socket_listen(server) == EOK);
+
+    loopback_server_ctx_t sctx;
+    memset(&sctx, 0, sizeof(sctx));
+    sctx.lo_dev = &lo_dev;
+    sctx.server = server;
+
+    uint8_t raw[512];
+    uint8_t body[64];
+    http_client_config_t cfg = { 5000U, 2000U, raw, sizeof(raw) };
+    http_client_result_t res;
+
+    int rc = http_client_get_ipv4("http://127.0.0.1:8088/hello",
+                                  net_ipv4(127, 0, 0, 1),
+                                  &cfg,
+                                  loopback_server_poll,
+                                  &sctx,
+                                  body,
+                                  sizeof(body),
+                                  &res);
+    TEST_ASSERT(rc == EOK);
+    TEST_ASSERT(sctx.responded);
+    TEST_ASSERT(strcmp(sctx.req_seen,
+                       "GET /hello HTTP/1.0\r\nHost: 127.0.0.1:8088\r\nConnection: close\r\n\r\n") == 0);
+    TEST_ASSERT(res.status_code == 200U);
+    TEST_ASSERT(res.has_content_length && res.content_length == 13U);
+    TEST_ASSERT(res.body_len == 13U);
+    TEST_ASSERT(memcmp(body, "loopback-http", 13U) == 0);
+
+    (void)tcp_socket_close(server);
+}
+
+int main(void) {
+    test_content_length_fragmented();
+    test_chunked_response();
+    test_eof_delimited_and_no_content();
+    test_error_paths();
+    test_ipv4_loopback_get();
+    printf("unit_tests_http_client: all tests passed\n");
+    return 0;
+}
