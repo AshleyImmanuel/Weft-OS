@@ -152,6 +152,16 @@ target_compile_definitions(unit_tests_http PRIVATE ZEFITE_HOST_TEST=1)
 target_compile_options(unit_tests_http PRIVATE -Wall -Wextra)
 add_test(NAME unit_tests_http COMMAND unit_tests_http)
 
+add_executable(unit_tests_http_client
+    test_http_client.c
+    ${ZEFITE_KERNEL_FULL_CORE}
+    ${CMAKE_SOURCE_DIR}/kernel/drivers/serial.c
+)
+target_include_directories(unit_tests_http_client PRIVATE ${CMAKE_SOURCE_DIR}/kernel/include)
+target_compile_definitions(unit_tests_http_client PRIVATE ZEFITE_HOST_TEST=1)
+target_compile_options(unit_tests_http_client PRIVATE -Wall -Wextra)
+add_test(NAME unit_tests_http_client COMMAND unit_tests_http_client)
+
 add_executable(unit_tests_fuzz_net
     test_net_fuzz.c
     ${ZEFITE_KERNEL_FULL_CORE}
