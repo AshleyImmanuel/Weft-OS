@@ -26,7 +26,9 @@ N14 and N15 implemented pure URL parsing, GET serialization, response framing, a
 | `cmake --build build/b02 --target unit_tests_http_client -j8 && ctest --test-dir build/b02 -R "^unit_tests_http" --output-on-failure` | 0 | PASS (2/2, 0.43 s, zero warnings) |
 | `ctest --test-dir build/b02 --output-on-failure -j8` | 0 | PASS (154/154, 43.67 s) |
 | `cmake --build build/kdef --target zefite_kernel zefite_efi -j8` | 0 | PASS (zero warnings; `zefite_kernel.bin` 14,074,944 B SHA-256 `591c996d4e40d16776cf138f8545c6c1675fa602900277e62543310228c18593`; `BOOTX64.EFI` 711,680 B SHA-256 `7c942dafa079a93d54316fe8fcaaa062406d2e7612016a8aea29ff8a3aa714dd`) |
-| Live QEMU HTTP `guestfwd` probe | N/A | NOT RUN in N16 (`qemu-system-x86_64` absent locally; follow-up CI probe deferred) |
+| GitHub Actions CI (PR #14 `54c5b4e`) | 0 | PASS (all 14/14 checks green, including `ASan + UBSan` run `52621397526`, `CodeQL` run `52621397136`, and `Live USB Reproducibility & E2E` run `52621397505`; merged to `main` as `6aa5cfd`) |
+| GitHub Actions CI (`main` `6aa5cfd`) | 0 | PASS (all 6/6 workflows green: `52621996127`, `52621995997`, `52621996007`, `52621995994`, `52621996024`, `52621996078`) |
+| Live QEMU HTTP `guestfwd` probe | N/A | NOT RUN in N16 (`qemu-system-x86_64` absent locally; added to CI in N17) |
 
 ## Debug iterations
 

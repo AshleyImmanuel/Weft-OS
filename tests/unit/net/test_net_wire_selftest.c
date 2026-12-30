@@ -32,7 +32,7 @@ void pit_init(uint32_t frequency_hz) { (void)frequency_hz; }
     } \
 } while(0)
 
-#define MOCK_TX_CAPACITY 32
+#define MOCK_TX_CAPACITY 64
 
 static uint8_t  g_tx_frames[MOCK_TX_CAPACITY][NET_PKT_BUFFER_SIZE];
 static size_t   g_tx_len[MOCK_TX_CAPACITY];
@@ -43,7 +43,11 @@ static size_t   g_tx_dns_queries;
 static size_t   g_tx_tcp_syn;
 static size_t   g_tx_tcp_data;
 static size_t   g_tx_tcp_fin;
+static size_t   g_tx_http_syn;
+static size_t   g_tx_http_req;
+static size_t   g_tx_http_fin;
 static uint32_t g_tcp_srv_seq;
+static uint32_t g_http_srv_seq;
 
 static const uint8_t CLIENT_MAC[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
 static const uint8_t SERVER_MAC[6] = { 0x52, 0x54, 0x00, 0x12, 0x35, 0x02 };
@@ -254,13 +258,14 @@ static void reply_to_dns(net_device_t *dev, const uint8_t *frame, size_t len) {
     inject_rx(dev, out, (size_t)ETH_H + ip_total);
 }
 
-/* Answers captured TCP segments for the echo fixture at 10.0.2.100:7777. */
-static void send_tcp_reply(net_device_t *dev, uint32_t client_ip, uint16_t client_port,
+/* Answers captured TCP segments for echo (10.0.2.100:7777) and HTTP (10.0.2.100:8080). */
+static void send_tcp_reply(net_device_t *dev, uint32_t client_ip,
+                           uint16_t srv_port, uint16_t client_port,
                            uint32_t seq, uint32_t ack, uint8_t flags,
                            const void *payload, size_t payload_len) {
     uint32_t srv_ip = net_ipv4(10, 0, 2, 100);
     net_pkt_t seg;
-    TEST_ASSERT(tcp_build_segment(&seg, srv_ip, client_ip, 7777U, client_port,
+    TEST_ASSERT(tcp_build_segment(&seg, srv_ip, client_ip, srv_port, client_port,
                                   seq, ack, flags, TCP_DEFAULT_WINDOW,
                                   payload, payload_len) == EOK);
     net_pkt_t ip_pkt;
@@ -287,23 +292,52 @@ static void reply_to_tcp(net_device_t *dev, const uint8_t *frame, size_t len) {
     TEST_ASSERT(tcp_parse_segment(&frame[ETH_H + IP_H], (size_t)(ip_total - IP_H),
                                   &hdr, &payload, &payload_len) == EOK);
     uint16_t client_port = hdr.src_port;
+    uint16_t srv_port = hdr.dest_port;
     uint32_t c_seq = hdr.seq_num;
+
+    if (srv_port == 8080U) {
+        if ((hdr.flags & TCP_FLAG_SYN) != 0U && (hdr.flags & TCP_FLAG_ACK) == 0U) {
+            g_tx_http_syn++;
+            g_http_srv_seq = 0x20304050U;
+            send_tcp_reply(dev, client_ip, srv_port, client_port, g_http_srv_seq, c_seq + 1U,
+                           TCP_FLAG_SYN | TCP_FLAG_ACK, NULL, 0U);
+            g_http_srv_seq++;
+        } else if (payload_len > 0U) {
+            static const char http_resp[] =
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\n\r\n"
+                "7\r\nzefite-\r\n7\r\nhttp-ok\r\n0\r\n\r\n";
+            g_tx_http_req++;
+            TEST_ASSERT(payload_len >= 22U);
+            TEST_ASSERT(memcmp(payload, "GET /health HTTP/1.0\r\n", 22U) == 0);
+            send_tcp_reply(dev, client_ip, srv_port, client_port, g_http_srv_seq,
+                           c_seq + (uint32_t)payload_len,
+                           TCP_FLAG_ACK | TCP_FLAG_PSH,
+                           http_resp, sizeof(http_resp) - 1U);
+            g_http_srv_seq += (uint32_t)(sizeof(http_resp) - 1U);
+        } else if ((hdr.flags & TCP_FLAG_FIN) != 0U) {
+            g_tx_http_fin++;
+            send_tcp_reply(dev, client_ip, srv_port, client_port, g_http_srv_seq, c_seq + 1U,
+                           TCP_FLAG_FIN | TCP_FLAG_ACK, NULL, 0U);
+            g_http_srv_seq++;
+        }
+        return;
+    }
 
     if ((hdr.flags & TCP_FLAG_SYN) != 0U && (hdr.flags & TCP_FLAG_ACK) == 0U) {
         g_tx_tcp_syn++;
         g_tcp_srv_seq = 0x10203040U;
-        send_tcp_reply(dev, client_ip, client_port, g_tcp_srv_seq, c_seq + 1U,
+        send_tcp_reply(dev, client_ip, srv_port, client_port, g_tcp_srv_seq, c_seq + 1U,
                        TCP_FLAG_SYN | TCP_FLAG_ACK, NULL, 0U);
         g_tcp_srv_seq++;
     } else if (payload_len > 0U) {
         g_tx_tcp_data++;
-        send_tcp_reply(dev, client_ip, client_port, g_tcp_srv_seq,
+        send_tcp_reply(dev, client_ip, srv_port, client_port, g_tcp_srv_seq,
                        c_seq + (uint32_t)payload_len,
                        TCP_FLAG_ACK | TCP_FLAG_PSH, payload, payload_len);
         g_tcp_srv_seq += (uint32_t)payload_len;
     } else if ((hdr.flags & TCP_FLAG_FIN) != 0U) {
         g_tx_tcp_fin++;
-        send_tcp_reply(dev, client_ip, client_port, g_tcp_srv_seq, c_seq + 1U,
+        send_tcp_reply(dev, client_ip, srv_port, client_port, g_tcp_srv_seq, c_seq + 1U,
                        TCP_FLAG_FIN | TCP_FLAG_ACK, NULL, 0U);
         g_tcp_srv_seq++;
     }
@@ -424,7 +458,11 @@ static void reset_mock(void) {
     g_tx_tcp_syn = 0;
     g_tx_tcp_data = 0;
     g_tx_tcp_fin = 0;
+    g_tx_http_syn = 0;
+    g_tx_http_req = 0;
+    g_tx_http_fin = 0;
     g_tcp_srv_seq = 0;
+    g_http_srv_seq = 0;
 }
 
 static void test_wire_exchange_reaches_bound(void) {
@@ -457,6 +495,9 @@ static void test_wire_exchange_reaches_bound(void) {
     TEST_ASSERT(g_tx_tcp_syn == 1);
     TEST_ASSERT(g_tx_tcp_data == 1);
     TEST_ASSERT(g_tx_tcp_fin == 1);
+    TEST_ASSERT(g_tx_http_syn == 1);
+    TEST_ASSERT(g_tx_http_req == 1);
+    TEST_ASSERT(g_tx_http_fin == 1);
     TEST_ASSERT(g_tx_count >= 3);
     TEST_ASSERT(dhcp_msg_type(g_tx_frames[0], g_tx_len[0]) == DHCP_MSG_DISCOVER);
 
