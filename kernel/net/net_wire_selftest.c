@@ -8,6 +8,7 @@
 #include "zefite/net/dhcp.h"
 #include "zefite/net/dns.h"
 #include "zefite/net/ethernet.h"
+#include "zefite/net/http_client.h"
 #include "zefite/net/icmp.h"
 #include "zefite/net/ipv4.h"
 #include "zefite/net/tcp.h"
@@ -42,9 +43,13 @@
 #define NET_SELFTEST_DNS_PORT 40000U
 #define NET_SELFTEST_TCP_PORT 7777U
 #define NET_SELFTEST_TCP_LOCAL_PORT 49200U
+#define NET_SELFTEST_HTTP_PORT 8080U
+#define NET_SELFTEST_HTTP_URL "http://10.0.2.100:8080/health"
 
 static udp_socket_t *g_listener;
 static net_device_t *g_self_dev;
+static uint8_t g_http_raw[512];
+static uint8_t g_http_body[64];
 
 static int dhcp_rx_callback(udp_socket_t *sock, uint32_t src_ip, uint16_t src_port,
                             const void *payload, size_t len, void *arg) {
@@ -358,6 +363,46 @@ static int tcp_wire_check(net_device_t *dev) {
     return EOK;
 }
 
+static void http_selftest_poll(void *poll_ctx) {
+    net_device_t *dev = (net_device_t *)poll_ctx;
+    poll_hardware_nics();
+    pump_device_frames(dev);
+}
+
+static int http_wire_check(net_device_t *dev) {
+    static const char expected_body[] = "zefite-http-ok";
+    const size_t expected_len = sizeof(expected_body) - 1U;
+    http_client_config_t cfg;
+    http_client_result_t res;
+
+    cfg.timeout_ms = (uint32_t)NET_SELFTEST_TIMEOUT_MS;
+    cfg.max_iters = 1000000U;
+    cfg.raw_buf = g_http_raw;
+    cfg.raw_cap = sizeof(g_http_raw);
+
+    int rc = http_client_get_ipv4(NET_SELFTEST_HTTP_URL, NET_SELFTEST_TCP_IP,
+                                  &cfg, http_selftest_poll, dev,
+                                  g_http_body, sizeof(g_http_body), &res);
+    if (rc != EOK) {
+        char buf[128];
+        ksnprintf(buf, sizeof(buf), "[NET_SELFTEST_HTTP_DIAG] rc=%d raw=%u\n",
+                  rc, (unsigned)res.raw_bytes);
+        serial_puts(buf);
+        return rc;
+    }
+    if (res.status_code != 200U || !res.chunked ||
+        res.body_len != expected_len ||
+        kmemcmp(g_http_body, expected_body, expected_len) != 0) {
+        char buf[128];
+        ksnprintf(buf, sizeof(buf),
+                  "[NET_SELFTEST_HTTP_DIAG] status=%u chunked=%d body_len=%u\n",
+                  (unsigned)res.status_code, res.chunked ? 1 : 0, (unsigned)res.body_len);
+        serial_puts(buf);
+        return -EBADMSG;
+    }
+    return EOK;
+}
+
 int net_wire_selftest_execute(net_device_t *dev) {
     if (!dev || !(dev->net_flags & NET_FLAG_UP) ||
         !dev->net_ops || !dev->net_ops->transmit || !dev->net_ops->receive) {
@@ -453,6 +498,11 @@ int net_wire_selftest_execute(net_device_t *dev) {
         rc = -EIO;
         goto cleanup;
     }
+    if (http_wire_check(dev) != EOK) {
+        net_selftest_fail("http chunked get");
+        rc = -EIO;
+        goto cleanup;
+    }
 
 cleanup:
     if (g_listener) {
@@ -473,9 +523,9 @@ cleanup:
                   (unsigned)((ip >> 8) & 0xFFU), (unsigned)(ip & 0xFFU));
         serial_puts("[NET_SELFTEST_OK] lease=");
         serial_puts(ip_str);
-        serial_puts(" icmp=ok dns=ok tcp=ok\n");
+        serial_puts(" icmp=ok dns=ok tcp=ok http=ok\n");
     } else {
-        serial_puts("[NET_SELFTEST_OK] icmp=ok dns=ok tcp=ok\n");
+        serial_puts("[NET_SELFTEST_OK] icmp=ok dns=ok tcp=ok http=ok\n");
     }
     return EOK;
 }

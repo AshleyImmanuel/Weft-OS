@@ -87,6 +87,13 @@ $echoStream = $null
 $echoBuf = New-Object byte[] 256
 $echoAccepted = $false
 $echoBytes = 0
+$httpListener = $null
+$httpClient = $null
+$httpStream = $null
+$httpBuf = New-Object byte[] 512
+$httpReqText = ""
+$httpAccepted = $false
+$httpResponded = $false
 $pcapPath = Join-Path $run.FullName "net.pcap"
 try {
     Copy-Item -LiteralPath $OvmfVars -Destination $vars
@@ -148,15 +155,19 @@ try {
             $effectiveNic
         }
         if ($ExpectNetSelftest) {
-            # Ephemeral loopback TCP echo server exposed to the guest at
-            # 10.0.2.100:7777 via QEMU slirp guestfwd so the TCP leg runs
-            # without external network dependencies.
+            # Ephemeral loopback TCP echo (10.0.2.100:7777) and HTTP/1.1 chunked
+            # health (10.0.2.100:8080) servers exposed via QEMU slirp guestfwd
+            # so both legs run without external network dependencies.
             $echoListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
             $echoListener.Start()
             $echoPort = ([System.Net.IPEndPoint]$echoListener.LocalEndpoint).Port
+            $httpListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+            $httpListener.Start()
+            $httpPort = ([System.Net.IPEndPoint]$httpListener.LocalEndpoint).Port
             $qemuArgs += @(
                 "-chardev", "socket,id=zfecho,host=127.0.0.1,port=$echoPort,server=off",
-                "-netdev", "user,id=zfnet,guestfwd=tcp:10.0.2.100:7777-chardev:zfecho",
+                "-chardev", "socket,id=zfhttp,host=127.0.0.1,port=$httpPort,server=off",
+                "-netdev", "user,id=zfnet,guestfwd=tcp:10.0.2.100:7777-chardev:zfecho,guestfwd=tcp:10.0.2.100:8080-chardev:zfhttp",
                 "-device", "$nicDevice,netdev=zfnet",
                 "-object", "filter-dump,id=zfdump,netdev=zfnet,file=net.pcap"
             )
@@ -200,6 +211,32 @@ try {
                 }
             }
         }
+        if ($httpListener) {
+            if (!$httpClient -and $httpListener.Pending()) {
+                $httpClient = $httpListener.AcceptTcpClient()
+                $httpStream = $httpClient.GetStream()
+                $httpAccepted = $true
+            }
+            if ($httpStream -and !$httpResponded -and $httpStream.DataAvailable) {
+                $hn = $httpStream.Read($httpBuf, 0, $httpBuf.Length)
+                if ($hn -gt 0) {
+                    $httpReqText += [System.Text.Encoding]::ASCII.GetString($httpBuf, 0, $hn)
+                    if ($httpReqText.Contains("`r`n`r`n")) {
+                        if ($httpReqText.StartsWith("GET /health HTTP/1.0`r`n")) {
+                            $httpResp = "HTTP/1.1 200 OK`r`nTransfer-Encoding: chunked`r`nContent-Type: text/plain`r`n`r`n7`r`nzefite-`r`n7`r`nhttp-ok`r`n0`r`n`r`n"
+                        } else {
+                            $httpResp = "HTTP/1.1 400 Bad Request`r`nContent-Length: 0`r`n`r`n"
+                        }
+                        $respBytes = [System.Text.Encoding]::ASCII.GetBytes($httpResp)
+                        $httpStream.Write($respBytes, 0, $respBytes.Length)
+                        $httpStream.Flush()
+                        $httpResponded = $true
+                        $httpStream.Dispose(); $httpStream = $null
+                        $httpClient.Dispose(); $httpClient = $null
+                    }
+                }
+            }
+        }
         $serial = Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue
         $booted = $serial -and $serial.Contains("[ZEFITE_KERNEL_BOOT_OK]") -and
             $serial.Contains("Boot Info Validated.")
@@ -240,6 +277,9 @@ try {
     if ($echoStream) { $echoStream.Dispose() }
     if ($echoClient) { $echoClient.Dispose() }
     if ($echoListener) { $echoListener.Stop() }
+    if ($httpStream) { $httpStream.Dispose() }
+    if ($httpClient) { $httpClient.Dispose() }
+    if ($httpListener) { $httpListener.Stop() }
     if ($proc) {
         if (!$proc.HasExited) { $proc.Kill() }
         $proc.WaitForExit()
@@ -267,7 +307,7 @@ function Show-SerialTail {
         }
     }
     if ($ExpectNetSelftest) {
-        Write-Host "echo_accepted=$echoAccepted echo_bytes=$echoBytes"
+        Write-Host "echo_accepted=$echoAccepted echo_bytes=$echoBytes http_accepted=$httpAccepted http_responded=$httpResponded"
         if (Test-Path -LiteralPath $pcapPath) {
             $raw = [IO.File]::ReadAllBytes($pcapPath)
             Write-Host "--- net.pcap ($($raw.Length) bytes) ---"
@@ -319,8 +359,8 @@ if ($ExpectNetSelftest) {
     if (!$serial.Contains("[NET_SELFTEST_TRIGGERED]")) { Show-SerialTail $log; throw "The DHCP wire self-test did not start a discover over $effectiveNic. See $log." }
     if ($serial.Contains("[NET_SELFTEST_FAIL]")) { Show-SerialTail $log; throw "The DHCP wire self-test reported failure. See $log." }
     if (!$serial.Contains("[NET_SELFTEST_OK]")) { Show-SerialTail $log; throw "The DHCP wire self-test completion marker is missing from $log." }
-    if ($serial -notmatch '\[NET_SELFTEST_OK\] lease=10\.0\.2\.15 icmp=ok dns=ok tcp=ok') { Show-SerialTail $log; throw "The network wire self-test did not record the expected slirp lease, ICMP echo, DNS A query, and TCP echo results. See $log." }
-    Write-Host "[PASS] The kernel completed DHCP DISCOVER..BOUND (10.0.2.15), ARP/ICMP echo, DNS A query, and TCP echo over the emulated $effectiveNic NIC."
+    if ($serial -notmatch '\[NET_SELFTEST_OK\] lease=10\.0\.2\.15 icmp=ok dns=ok tcp=ok http=ok') { Show-SerialTail $log; throw "The network wire self-test did not record the expected slirp lease, ICMP echo, DNS A query, TCP echo, and HTTP chunked GET results. See $log." }
+    Write-Host "[PASS] The kernel completed DHCP DISCOVER..BOUND (10.0.2.15), ARP/ICMP echo, DNS A query, TCP echo, and HTTP chunked GET over the emulated $effectiveNic NIC."
 }
 if ($ExpectE1000Probe) {
     if ($serial -cnotmatch '\[E1000\] PCI NIC initialized') { Show-SerialTail $log; throw "The Intel e1000 PCI NIC did not initialize. See $log." }
