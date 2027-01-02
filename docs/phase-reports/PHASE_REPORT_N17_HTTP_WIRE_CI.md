@@ -28,7 +28,14 @@ N16 verified `http_client.{h,c}` over host mock transports and loopback IPv4/TCP
 | PowerShell parser check on `scripts/test_qemu_usb.ps1` | 0 | PASS (`test_qemu_usb.ps1 syntax OK`) |
 | `cmake --build build/b02 --target unit_tests_net_wire_selftest -j8 && ctest --test-dir build/b02 -R "^unit_tests_net_wire_selftest$" --output-on-failure` | 0 | PASS (1/1, 0.31 s, zero warnings) |
 | `cmake --build build/knet --target zefite_kernel zefite_efi -j8` | 0 | PASS (zero warnings; `zefite_kernel.bin` 14,079,680 B SHA-256 `c0a4266b9cf80156a1ba911502ca6b5db89a97ad6531ed4867b42aaa5e062a6c`; `BOOTX64.EFI` 716,800 B SHA-256 `f24483c9f23c89cf978aeb32779735bb5c0e74d0114891430e70ea89ef97e3dd`) |
-| GitHub Actions `Live USB Reproducibility & E2E` (PR) | PENDING | Will run after PR creation |
+| GitHub Actions `Live USB Reproducibility & E2E` (PR #15 `fb3d202`) | 0 | PASS (run `52711296384`, 2m41s; all 14/14 PR #15 checks green; merged to `main` as `2c1a41a`) |
+| GitHub Actions CI (`main` `2c1a41a`) | 0 | PASS (all 6/6 workflows green: `52712572511`, `52712572713`, `52712572531`, `52712572560`, `52712572693` 2m37s, `52712572667`) |
+
+Observed `[PASS]` lines in both runs `52711296384` and `52712572693`:
+
+- `[PASS] The kernel completed DHCP DISCOVER..BOUND (10.0.2.15), ARP/ICMP echo, DNS A query, TCP echo, and HTTP chunked GET over the emulated virtio-net-pci NIC.`
+- `[PASS] The kernel completed DHCP DISCOVER..BOUND (10.0.2.15), ARP/ICMP echo, DNS A query, TCP echo, and HTTP chunked GET over the emulated virtio-net-modern NIC.`
+- `[PASS] The kernel completed DHCP DISCOVER..BOUND (10.0.2.15), ARP/ICMP echo, DNS A query, TCP echo, and HTTP chunked GET over the emulated e1000 NIC.`
 
 ## Limits
 

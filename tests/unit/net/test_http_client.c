@@ -7,6 +7,7 @@
 #include "zefite/drivers/device.h"
 #include "zefite/drivers/loopback.h"
 #include "zefite/errno.h"
+#include "zefite/net/dns.h"
 #include "zefite/net/ethernet.h"
 #include "zefite/net/http_client.h"
 #include "zefite/net/icmp.h"
@@ -405,12 +406,211 @@ static void test_ipv4_loopback_get(void) {
     (void)tcp_socket_close(server);
 }
 
+typedef struct mock_resolve_ctx {
+    uint32_t calls;
+    char     last_host[HTTP_HOST_MAX];
+    int      rc;
+    uint32_t ip;
+} mock_resolve_ctx_t;
+
+static int mock_resolve(void *vctx, const char *hostname, uint32_t *out_ip) {
+    mock_resolve_ctx_t *rctx = (mock_resolve_ctx_t *)vctx;
+    rctx->calls++;
+    strncpy(rctx->last_host, hostname, sizeof(rctx->last_host) - 1U);
+    rctx->last_host[sizeof(rctx->last_host) - 1U] = '\0';
+    if (rctx->rc != EOK) {
+        return rctx->rc;
+    }
+    *out_ip = rctx->ip;
+    return EOK;
+}
+
+static void test_ipv4_literal_and_resolved(void) {
+    uint32_t ip = 0U;
+    TEST_ASSERT(http_client_parse_ipv4_literal("0.0.0.0", &ip) == EOK);
+    TEST_ASSERT(ip == net_ipv4(0, 0, 0, 0));
+    TEST_ASSERT(http_client_parse_ipv4_literal("127.0.0.1", &ip) == EOK);
+    TEST_ASSERT(ip == net_ipv4(127, 0, 0, 1));
+    TEST_ASSERT(http_client_parse_ipv4_literal("10.0.2.100", &ip) == EOK);
+    TEST_ASSERT(ip == net_ipv4(10, 0, 2, 100));
+    TEST_ASSERT(http_client_parse_ipv4_literal("255.255.255.255", &ip) == EOK);
+    TEST_ASSERT(ip == net_ipv4(255, 255, 255, 255));
+
+    static const char *const bad_ips[] = {
+        "",
+        "localhost",
+        "256.0.0.1",
+        "1.2.3",
+        "1.2.3.4.5",
+        "01.2.3.4",
+        "1.02.3.4",
+        "1.2.3.4a",
+        "1..2.3",
+        "1.2.3. 4",
+        ".1.2.3.4",
+        "1.2.3.4.",
+        "999.999.999.999",
+    };
+    TEST_ASSERT(http_client_parse_ipv4_literal(NULL, &ip) == -EINVAL);
+    TEST_ASSERT(http_client_parse_ipv4_literal("127.0.0.1", NULL) == -EINVAL);
+    for (size_t i = 0U; i < sizeof(bad_ips) / sizeof(bad_ips[0]); i++) {
+        TEST_ASSERT(http_client_parse_ipv4_literal(bad_ips[i], &ip) == -EINVAL);
+    }
+
+    static const char ok_resp[] = "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    uint8_t raw[128];
+    uint8_t body[16];
+    http_client_config_t cfg = { 1000U, 100U, raw, sizeof(raw) };
+    http_client_result_t res;
+    mock_http_ctx_t ctx;
+    mock_resolve_ctx_t rctx;
+    http_client_transport_t t;
+
+    /* IPv4 literal bypasses resolver entirely. */
+    memset(&ctx, 0, sizeof(ctx));
+    memset(&rctx, 0, sizeof(rctx));
+    ctx.resp_data = (const uint8_t *)ok_resp;
+    ctx.resp_len = strlen(ok_resp);
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_resolved("http://10.0.2.100:8080/ping",
+                                         mock_resolve, &rctx, &t, &cfg,
+                                         body, sizeof(body), &res) == EOK);
+    TEST_ASSERT(rctx.calls == 0U);
+    TEST_ASSERT(ctx.connect_calls == 1U);
+    TEST_ASSERT(ctx.connected_ip == net_ipv4(10, 0, 2, 100));
+    TEST_ASSERT(ctx.connected_port == 8080U);
+    TEST_ASSERT(ctx.close_calls == 1U);
+    TEST_ASSERT(res.status_code == 200U && res.body_len == 2U);
+    TEST_ASSERT(memcmp(body, "ok", 2U) == 0);
+
+    /* Hostname invokes resolver and connects to returned IP. */
+    memset(&ctx, 0, sizeof(ctx));
+    memset(&rctx, 0, sizeof(rctx));
+    ctx.resp_data = (const uint8_t *)ok_resp;
+    ctx.resp_len = strlen(ok_resp);
+    rctx.ip = net_ipv4(10, 0, 2, 55);
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_resolved("http://api.zefite.local/status",
+                                         mock_resolve, &rctx, &t, &cfg,
+                                         body, sizeof(body), &res) == EOK);
+    TEST_ASSERT(rctx.calls == 1U);
+    TEST_ASSERT(strcmp(rctx.last_host, "api.zefite.local") == 0);
+    TEST_ASSERT(ctx.connect_calls == 1U);
+    TEST_ASSERT(ctx.connected_ip == net_ipv4(10, 0, 2, 55));
+    TEST_ASSERT(ctx.connected_port == 80U);
+    TEST_ASSERT(ctx.close_calls == 1U);
+
+    /* Resolver error aborts before connect. */
+    memset(&ctx, 0, sizeof(ctx));
+    memset(&rctx, 0, sizeof(rctx));
+    rctx.rc = -ENOENT;
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_resolved("http://missing.local/",
+                                         mock_resolve, &rctx, &t, &cfg,
+                                         body, sizeof(body), &res) == -ENOENT);
+    TEST_ASSERT(rctx.calls == 1U);
+    TEST_ASSERT(ctx.connect_calls == 0U);
+    TEST_ASSERT(ctx.close_calls == 0U);
+
+    /* Zero IP from resolver aborts with -ENOENT before connect. */
+    memset(&ctx, 0, sizeof(ctx));
+    memset(&rctx, 0, sizeof(rctx));
+    rctx.ip = 0U;
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_resolved("http://zero.local/",
+                                         mock_resolve, &rctx, &t, &cfg,
+                                         body, sizeof(body), &res) == -ENOENT);
+    TEST_ASSERT(ctx.connect_calls == 0U);
+
+    /* NULL resolver rejects hostname before connect. */
+    memset(&ctx, 0, sizeof(ctx));
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_resolved("http://example.local/",
+                                         NULL, NULL, &t, &cfg,
+                                         body, sizeof(body), &res) == -EINVAL);
+    TEST_ASSERT(ctx.connect_calls == 0U);
+
+    /* Invalid URL fails before resolver is called. */
+    memset(&ctx, 0, sizeof(ctx));
+    memset(&rctx, 0, sizeof(rctx));
+    t = make_transport(&ctx);
+    TEST_ASSERT(http_client_get_resolved("https://example.local/",
+                                         mock_resolve, &rctx, &t, &cfg,
+                                         body, sizeof(body), &res) == -EINVAL);
+    TEST_ASSERT(rctx.calls == 0U);
+    TEST_ASSERT(ctx.connect_calls == 0U);
+}
+
+static void test_ipv4_loopback_get_url(void) {
+    device_subsystem_init();
+    eth_registry_init(eth_get_default_registry());
+
+    net_device_t lo_dev;
+    TEST_ASSERT(loopback_init(&lo_dev) == EOK);
+    ipv4_init();
+    icmp_init();
+    tcp_init();
+    tcp_reset_stats();
+
+    dns_resolver_t *dns = dns_get_default_resolver();
+    dns_resolver_init(dns);
+    TEST_ASSERT(dns_cache_insert(&dns->cache, "loop.zefite.test",
+                                 net_ipv4(127, 0, 0, 1), 60U) == EOK);
+
+    tcp_socket_t *server = NULL;
+    TEST_ASSERT(tcp_socket_create(&server) == EOK);
+    TEST_ASSERT(tcp_socket_bind(server, net_ipv4(127, 0, 0, 1), 8089U) == EOK);
+    TEST_ASSERT(tcp_socket_listen(server) == EOK);
+
+    loopback_server_ctx_t sctx;
+    memset(&sctx, 0, sizeof(sctx));
+    sctx.lo_dev = &lo_dev;
+    sctx.server = server;
+
+    uint8_t raw[512];
+    uint8_t body[64];
+    http_client_config_t cfg = { 5000U, 2000U, raw, sizeof(raw) };
+    http_client_result_t res;
+
+    int rc = http_client_get_url("http://loop.zefite.test:8089/cached",
+                                 &cfg, loopback_server_poll, &sctx,
+                                 body, sizeof(body), &res);
+    TEST_ASSERT(rc == EOK);
+    TEST_ASSERT(sctx.responded);
+    TEST_ASSERT(strcmp(sctx.req_seen,
+                       "GET /cached HTTP/1.0\r\nHost: loop.zefite.test:8089\r\nConnection: close\r\n\r\n") == 0);
+    TEST_ASSERT(res.status_code == 200U && res.body_len == 13U);
+    TEST_ASSERT(memcmp(body, "loopback-http", 13U) == 0);
+
+    (void)tcp_socket_close(server);
+
+    /* Literal IPv4 URL works without DNS entry. */
+    TEST_ASSERT(tcp_socket_create(&server) == EOK);
+    TEST_ASSERT(tcp_socket_bind(server, net_ipv4(127, 0, 0, 1), 8090U) == EOK);
+    TEST_ASSERT(tcp_socket_listen(server) == EOK);
+    memset(&sctx, 0, sizeof(sctx));
+    sctx.lo_dev = &lo_dev;
+    sctx.server = server;
+
+    rc = http_client_get_url("http://127.0.0.1:8090/lit",
+                             &cfg, loopback_server_poll, &sctx,
+                             body, sizeof(body), &res);
+    TEST_ASSERT(rc == EOK);
+    TEST_ASSERT(sctx.responded);
+    TEST_ASSERT(res.status_code == 200U && res.body_len == 13U);
+    TEST_ASSERT(memcmp(body, "loopback-http", 13U) == 0);
+
+    (void)tcp_socket_close(server);
+}
+
 int main(void) {
     test_content_length_fragmented();
     test_chunked_response();
     test_eof_delimited_and_no_content();
     test_error_paths();
     test_ipv4_loopback_get();
+    test_ipv4_literal_and_resolved();
+    test_ipv4_loopback_get_url();
     printf("unit_tests_http_client: all tests passed\n");
     return 0;
 }

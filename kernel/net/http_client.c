@@ -2,6 +2,8 @@
 
 #include "zefite/errno.h"
 #include "zefite/kstring.h"
+#include "zefite/net/arp.h"
+#include "zefite/net/dns.h"
 #include "zefite/net/tcp.h"
 #include "zefite/timer.h"
 
@@ -57,30 +59,58 @@ static int send_all(const http_client_transport_t *t,
     return EOK;
 }
 
-int http_client_get_with_transport(const char *url,
-                                   uint32_t remote_ip,
-                                   const http_client_transport_t *transport,
-                                   const http_client_config_t *cfg,
-                                   uint8_t *out_body,
-                                   size_t out_cap,
-                                   http_client_result_t *out_result) {
-    if (!url || !transport || !cfg || !out_result ||
-        !transport->connect || !transport->send || !transport->recv ||
-        !transport->close || !cfg->raw_buf || cfg->raw_cap == 0U ||
-        (out_cap > 0U && !out_body)) {
+int http_client_parse_ipv4_literal(const char *host, uint32_t *out_ip) {
+    if (!host || !out_ip || host[0] == '\0') {
         return -EINVAL;
     }
-    kmemset(out_result, 0, sizeof(*out_result));
 
-    http_url_t parsed;
-    int rc = http_parse_url(url, &parsed);
-    if (rc != EOK) {
-        return rc;
+    uint8_t octets[4];
+    size_t idx = 0U;
+
+    for (size_t part = 0U; part < 4U; part++) {
+        if (host[idx] < '0' || host[idx] > '9') {
+            return -EINVAL;
+        }
+        uint32_t val = 0U;
+        size_t digits = 0U;
+        bool leading_zero = (host[idx] == '0');
+        while (host[idx] >= '0' && host[idx] <= '9') {
+            if (digits > 0U && leading_zero) {
+                return -EINVAL;
+            }
+            val = val * 10U + (uint32_t)(host[idx] - '0');
+            if (val > 255U) {
+                return -EINVAL;
+            }
+            idx++;
+            digits++;
+        }
+        octets[part] = (uint8_t)val;
+
+        if (part < 3U) {
+            if (host[idx] != '.') {
+                return -EINVAL;
+            }
+            idx++;
+        } else if (host[idx] != '\0') {
+            return -EINVAL;
+        }
     }
 
+    *out_ip = net_ipv4(octets[0], octets[1], octets[2], octets[3]);
+    return EOK;
+}
+
+static int http_client_get_parsed(const http_url_t *parsed,
+                                  uint32_t remote_ip,
+                                  const http_client_transport_t *transport,
+                                  const http_client_config_t *cfg,
+                                  uint8_t *out_body,
+                                  size_t out_cap,
+                                  http_client_result_t *out_result) {
     char req_buf[HTTP_CLIENT_REQ_BUF_SIZE];
     size_t req_len = 0U;
-    rc = http_build_get_request(&parsed, req_buf, sizeof(req_buf), &req_len);
+    int rc = http_build_get_request(parsed, req_buf, sizeof(req_buf), &req_len);
     if (rc != EOK) {
         return rc;
     }
@@ -88,7 +118,7 @@ int http_client_get_with_transport(const char *url,
     uint32_t timeout_ms = (cfg->timeout_ms > 0U) ? cfg->timeout_ms : HTTP_CLIENT_DEFAULT_TIMEOUT_MS;
     uint32_t max_iters = (cfg->max_iters > 0U) ? cfg->max_iters : HTTP_CLIENT_DEFAULT_MAX_ITERS;
 
-    rc = transport->connect(transport->ctx, remote_ip, parsed.port, timeout_ms);
+    rc = transport->connect(transport->ctx, remote_ip, parsed->port, timeout_ms);
     if (rc != EOK) {
         return rc;
     }
@@ -251,6 +281,81 @@ cleanup:
     return rc;
 }
 
+static int http_client_validate_args(const char *url,
+                                     const http_client_transport_t *transport,
+                                     const http_client_config_t *cfg,
+                                     const uint8_t *out_body,
+                                     size_t out_cap,
+                                     http_client_result_t *out_result) {
+    if (!url || !transport || !cfg || !out_result ||
+        !transport->connect || !transport->send || !transport->recv ||
+        !transport->close || !cfg->raw_buf || cfg->raw_cap == 0U ||
+        (out_cap > 0U && !out_body)) {
+        return -EINVAL;
+    }
+    kmemset(out_result, 0, sizeof(*out_result));
+    return EOK;
+}
+
+int http_client_get_with_transport(const char *url,
+                                   uint32_t remote_ip,
+                                   const http_client_transport_t *transport,
+                                   const http_client_config_t *cfg,
+                                   uint8_t *out_body,
+                                   size_t out_cap,
+                                   http_client_result_t *out_result) {
+    int rc = http_client_validate_args(url, transport, cfg, out_body, out_cap, out_result);
+    if (rc != EOK) {
+        return rc;
+    }
+
+    http_url_t parsed;
+    rc = http_parse_url(url, &parsed);
+    if (rc != EOK) {
+        return rc;
+    }
+
+    return http_client_get_parsed(&parsed, remote_ip, transport, cfg,
+                                  out_body, out_cap, out_result);
+}
+
+int http_client_get_resolved(const char *url,
+                             http_client_resolve_fn resolve_fn,
+                             void *resolve_ctx,
+                             const http_client_transport_t *transport,
+                             const http_client_config_t *cfg,
+                             uint8_t *out_body,
+                             size_t out_cap,
+                             http_client_result_t *out_result) {
+    int rc = http_client_validate_args(url, transport, cfg, out_body, out_cap, out_result);
+    if (rc != EOK) {
+        return rc;
+    }
+
+    http_url_t parsed;
+    rc = http_parse_url(url, &parsed);
+    if (rc != EOK) {
+        return rc;
+    }
+
+    uint32_t remote_ip = 0U;
+    if (http_client_parse_ipv4_literal(parsed.host, &remote_ip) != EOK) {
+        if (!resolve_fn) {
+            return -EINVAL;
+        }
+        rc = resolve_fn(resolve_ctx, parsed.host, &remote_ip);
+        if (rc != EOK) {
+            return rc;
+        }
+        if (remote_ip == 0U) {
+            return -ENOENT;
+        }
+    }
+
+    return http_client_get_parsed(&parsed, remote_ip, transport, cfg,
+                                  out_body, out_cap, out_result);
+}
+
 typedef struct tcp_http_ctx {
     tcp_socket_t       *sock;
     http_client_poll_fn poll_fn;
@@ -350,6 +455,34 @@ static void tcp_http_close(void *vctx) {
     }
 }
 
+static void init_tcp_transport(tcp_http_ctx_t *ctx,
+                               http_client_transport_t *t,
+                               const http_client_config_t *cfg,
+                               http_client_poll_fn poll_fn,
+                               void *poll_ctx) {
+    kmemset(ctx, 0, sizeof(*ctx));
+    ctx->poll_fn = poll_fn;
+    ctx->poll_ctx = poll_ctx;
+    ctx->max_iters = cfg->max_iters;
+
+    t->ctx = ctx;
+    t->connect = tcp_http_connect;
+    t->send = tcp_http_send;
+    t->recv = tcp_http_recv;
+    t->close = tcp_http_close;
+    t->now_ms = tcp_http_now_ms;
+    t->poll = tcp_http_poll;
+}
+
+static int default_dns_resolve(void *vctx, const char *hostname, uint32_t *out_ip) {
+    (void)vctx;
+    dns_resolver_t *res = dns_get_default_resolver();
+    if (!res) {
+        return -ENETUNREACH;
+    }
+    return dns_resolver_lookup(res, hostname, out_ip);
+}
+
 int http_client_get_ipv4(const char *url,
                          uint32_t remote_ip,
                          const http_client_config_t *cfg,
@@ -362,20 +495,27 @@ int http_client_get_ipv4(const char *url,
         return -EINVAL;
     }
     tcp_http_ctx_t ctx;
-    kmemset(&ctx, 0, sizeof(ctx));
-    ctx.poll_fn = poll_fn;
-    ctx.poll_ctx = poll_ctx;
-    ctx.max_iters = cfg->max_iters;
-
     http_client_transport_t t;
-    t.ctx = &ctx;
-    t.connect = tcp_http_connect;
-    t.send = tcp_http_send;
-    t.recv = tcp_http_recv;
-    t.close = tcp_http_close;
-    t.now_ms = tcp_http_now_ms;
-    t.poll = tcp_http_poll;
+    init_tcp_transport(&ctx, &t, cfg, poll_fn, poll_ctx);
 
     return http_client_get_with_transport(url, remote_ip, &t, cfg,
                                           out_body, out_cap, out_result);
+}
+
+int http_client_get_url(const char *url,
+                        const http_client_config_t *cfg,
+                        http_client_poll_fn poll_fn,
+                        void *poll_ctx,
+                        uint8_t *out_body,
+                        size_t out_cap,
+                        http_client_result_t *out_result) {
+    if (!cfg) {
+        return -EINVAL;
+    }
+    tcp_http_ctx_t ctx;
+    http_client_transport_t t;
+    init_tcp_transport(&ctx, &t, cfg, poll_fn, poll_ctx);
+
+    return http_client_get_resolved(url, default_dns_resolve, NULL, &t, cfg,
+                                    out_body, out_cap, out_result);
 }
