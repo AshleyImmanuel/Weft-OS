@@ -12,6 +12,8 @@
 #define DNS_CACHE_CAPACITY           32
 #define DNS_DEFAULT_TTL             300
 #define DNS_MAX_COMPRESSION_DEPTH     8
+#define DNS_DEFAULT_TIMEOUT_MS     5000U
+#define DNS_DEFAULT_MAX_ITERS   1000000U
 
 /* DNS Resource Record Types */
 #define DNS_TYPE_A                    1   /* IPv4 host address */
@@ -97,10 +99,20 @@ int  dns_cache_insert(dns_cache_t* cache, const char* hostname, uint32_t ip, uin
 int  dns_cache_lookup(dns_cache_t* cache, const char* hostname, uint32_t* out_ip);
 void dns_cache_flush(dns_cache_t* cache);
 
+typedef void (*dns_resolver_poll_fn)(void* poll_ctx);
+
 /* Stub Resolver Management APIs */
 void dns_resolver_init(dns_resolver_t* res);
 void dns_resolver_set_servers(dns_resolver_t* res, uint32_t primary, uint32_t secondary);
 int  dns_resolver_lookup(dns_resolver_t* res, const char* hostname, uint32_t* out_ip);
+/* Cache-first DNS A lookup using UDP + caller poll callback for RX pumping. */
+int  dns_resolver_lookup_polled(dns_resolver_t* res,
+                                const char* hostname,
+                                uint32_t timeout_ms,
+                                uint32_t max_iters,
+                                dns_resolver_poll_fn poll_fn,
+                                void* poll_ctx,
+                                uint32_t* out_ip);
 
 /* Global Singleton Accessor */
 dns_resolver_t* dns_get_default_resolver(void);

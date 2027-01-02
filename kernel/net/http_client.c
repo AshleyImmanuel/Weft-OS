@@ -360,6 +360,7 @@ typedef struct tcp_http_ctx {
     tcp_socket_t       *sock;
     http_client_poll_fn poll_fn;
     void               *poll_ctx;
+    uint32_t            timeout_ms;
     uint32_t            max_iters;
 } tcp_http_ctx_t;
 
@@ -463,6 +464,7 @@ static void init_tcp_transport(tcp_http_ctx_t *ctx,
     kmemset(ctx, 0, sizeof(*ctx));
     ctx->poll_fn = poll_fn;
     ctx->poll_ctx = poll_ctx;
+    ctx->timeout_ms = cfg->timeout_ms;
     ctx->max_iters = cfg->max_iters;
 
     t->ctx = ctx;
@@ -475,12 +477,15 @@ static void init_tcp_transport(tcp_http_ctx_t *ctx,
 }
 
 static int default_dns_resolve(void *vctx, const char *hostname, uint32_t *out_ip) {
-    (void)vctx;
+    tcp_http_ctx_t *ctx = (tcp_http_ctx_t *)vctx;
     dns_resolver_t *res = dns_get_default_resolver();
     if (!res) {
         return -ENETUNREACH;
     }
-    return dns_resolver_lookup(res, hostname, out_ip);
+    uint32_t timeout_ms = ctx ? ctx->timeout_ms : HTTP_CLIENT_DEFAULT_TIMEOUT_MS;
+    uint32_t max_iters = ctx ? ctx->max_iters : HTTP_CLIENT_DEFAULT_MAX_ITERS;
+    return dns_resolver_lookup_polled(res, hostname, timeout_ms, max_iters,
+                                      tcp_http_poll, ctx, out_ip);
 }
 
 int http_client_get_ipv4(const char *url,
@@ -516,6 +521,6 @@ int http_client_get_url(const char *url,
     http_client_transport_t t;
     init_tcp_transport(&ctx, &t, cfg, poll_fn, poll_ctx);
 
-    return http_client_get_resolved(url, default_dns_resolve, NULL, &t, cfg,
+    return http_client_get_resolved(url, default_dns_resolve, &ctx, &t, cfg,
                                     out_body, out_cap, out_result);
 }
