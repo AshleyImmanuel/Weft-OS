@@ -13,6 +13,7 @@
 #include "zefite/net/icmp.h"
 #include "zefite/net/ipv4.h"
 #include "zefite/net/tcp.h"
+#include "zefite/net/udp.h"
 
 void pit_init(uint32_t frequency_hz) { (void)frequency_hz; }
 
@@ -603,6 +604,179 @@ static void test_ipv4_loopback_get_url(void) {
     (void)tcp_socket_close(server);
 }
 
+typedef struct mock_dns_server_ctx {
+    uint32_t queries_seen;
+    uint32_t answer_ip;
+    bool     send_bad_xid_first;
+    bool     send_wrong_port_first;
+    bool     drop_all;
+} mock_dns_server_ctx_t;
+
+static int build_dns_a_reply(uint16_t xid,
+                             const uint8_t *query,
+                             size_t query_len,
+                             uint32_t answer_ip,
+                             uint8_t *out,
+                             size_t out_cap,
+                             size_t *out_len) {
+    if (query_len < sizeof(dns_header_t) || query_len + 16U > out_cap) {
+        return -EINVAL;
+    }
+    memcpy(out, query, query_len);
+    dns_header_t hdr;
+    memcpy(&hdr, out, sizeof(hdr));
+    hdr.id = net_htons(xid);
+    hdr.flags = net_htons(DNS_FLAG_QR | DNS_FLAG_RD | DNS_FLAG_RA);
+    hdr.qdcount = net_htons(1U);
+    hdr.ancount = net_htons(1U);
+    hdr.nscount = 0U;
+    hdr.arcount = 0U;
+    memcpy(out, &hdr, sizeof(hdr));
+
+    size_t off = query_len;
+    out[off++] = 0xC0U;
+    out[off++] = 0x0CU;
+    out[off++] = 0x00U; out[off++] = 0x01U; /* TYPE A */
+    out[off++] = 0x00U; out[off++] = 0x01U; /* CLASS IN */
+    out[off++] = 0x00U; out[off++] = 0x00U; out[off++] = 0x00U; out[off++] = 0x3CU; /* TTL 60 */
+    out[off++] = 0x00U; out[off++] = 0x04U; /* RDLENGTH 4 */
+    memcpy(out + off, &answer_ip, 4U);
+    off += 4U;
+    *out_len = off;
+    return EOK;
+}
+
+static int mock_dns_rx_cb(udp_socket_t *sock,
+                          uint32_t src_ip,
+                          uint16_t src_port,
+                          const void *payload,
+                          size_t len,
+                          void *arg) {
+    (void)sock;
+    mock_dns_server_ctx_t *dctx = (mock_dns_server_ctx_t *)arg;
+    if (!dctx || len < sizeof(dns_header_t)) {
+        return -EINVAL;
+    }
+    dctx->queries_seen++;
+    if (dctx->drop_all) {
+        return EOK;
+    }
+    dns_header_t qhdr;
+    memcpy(&qhdr, payload, sizeof(qhdr));
+    uint16_t xid = net_ntohs(qhdr.id);
+    uint8_t reply[256];
+    size_t reply_len = 0U;
+
+    if (dctx->send_wrong_port_first) {
+        dctx->send_wrong_port_first = false;
+        TEST_ASSERT(build_dns_a_reply(xid, payload, len, net_ipv4(10, 9, 9, 9),
+                                      reply, sizeof(reply), &reply_len) == EOK);
+        (void)udp_send(net_ipv4(127, 0, 0, 1), src_ip, 5353U, src_port, reply, reply_len);
+    }
+    if (dctx->send_bad_xid_first) {
+        dctx->send_bad_xid_first = false;
+        TEST_ASSERT(build_dns_a_reply((uint16_t)(xid ^ 0x1234U), payload, len,
+                                      net_ipv4(10, 8, 8, 8), reply, sizeof(reply), &reply_len) == EOK);
+        (void)udp_send(net_ipv4(127, 0, 0, 1), src_ip, DNS_PORT, src_port, reply, reply_len);
+    }
+    TEST_ASSERT(build_dns_a_reply(xid, payload, len, dctx->answer_ip,
+                                  reply, sizeof(reply), &reply_len) == EOK);
+    return udp_send(net_ipv4(127, 0, 0, 1), src_ip, DNS_PORT, src_port, reply, reply_len);
+}
+
+static void pump_loopback_only(void *vctx) {
+    net_device_t *lo_dev = (net_device_t *)vctx;
+    uint8_t frame[NET_PKT_BUFFER_SIZE];
+    size_t frame_len = 0U;
+    while (lo_dev->net_ops->receive(lo_dev, frame, sizeof(frame), &frame_len) == EOK &&
+           frame_len > 0U) {
+        (void)eth_dispatch_frame(eth_get_default_registry(), lo_dev, frame, frame_len);
+        frame_len = 0U;
+    }
+}
+
+static void test_dns_polled_and_http_get_url(void) {
+    device_subsystem_init();
+    eth_registry_init(eth_get_default_registry());
+
+    net_device_t lo_dev;
+    TEST_ASSERT(loopback_init(&lo_dev) == EOK);
+    ipv4_init();
+    icmp_init();
+    udp_init();
+    tcp_init();
+    tcp_reset_stats();
+
+    dns_resolver_t *dns = dns_get_default_resolver();
+    dns_resolver_init(dns);
+
+    /* No DNS server configured returns -ENETUNREACH. */
+    uint32_t out_ip = 0U;
+    TEST_ASSERT(dns_resolver_lookup_polled(dns, "noserver.zefite.test",
+                                           100U, 20U, pump_loopback_only, &lo_dev,
+                                           &out_ip) == -ENETUNREACH);
+
+    dns_resolver_set_servers(dns, net_ipv4(127, 0, 0, 1), 0U);
+
+    udp_socket_t *dns_sock = NULL;
+    TEST_ASSERT(udp_socket_create(&dns_sock) == EOK);
+    TEST_ASSERT(udp_socket_bind(dns_sock, net_ipv4(127, 0, 0, 1), DNS_PORT) == EOK);
+
+    mock_dns_server_ctx_t dctx;
+    memset(&dctx, 0, sizeof(dctx));
+    dctx.answer_ip = net_ipv4(127, 0, 0, 1);
+    dctx.send_wrong_port_first = true;
+    dctx.send_bad_xid_first = true;
+    TEST_ASSERT(udp_socket_set_callback(dns_sock, mock_dns_rx_cb, &dctx) == EOK);
+
+    /* Uncached hostname resolves over loopback UDP DNS (ignoring bad port/XID)
+     * and fetches over TCP HTTP/1.0 GET. */
+    tcp_socket_t *server = NULL;
+    TEST_ASSERT(tcp_socket_create(&server) == EOK);
+    TEST_ASSERT(tcp_socket_bind(server, net_ipv4(127, 0, 0, 1), 8091U) == EOK);
+    TEST_ASSERT(tcp_socket_listen(server) == EOK);
+
+    loopback_server_ctx_t sctx;
+    memset(&sctx, 0, sizeof(sctx));
+    sctx.lo_dev = &lo_dev;
+    sctx.server = server;
+
+    uint8_t raw[512];
+    uint8_t body[64];
+    http_client_config_t cfg = { 5000U, 2000U, raw, sizeof(raw) };
+    http_client_result_t res;
+
+    int rc = http_client_get_url("http://polled.zefite.test:8091/e2e",
+                                 &cfg, loopback_server_poll, &sctx,
+                                 body, sizeof(body), &res);
+    TEST_ASSERT(rc == EOK);
+    TEST_ASSERT(dctx.queries_seen == 1U);
+    TEST_ASSERT(sctx.responded);
+    TEST_ASSERT(strcmp(sctx.req_seen,
+                       "GET /e2e HTTP/1.0\r\nHost: polled.zefite.test:8091\r\nConnection: close\r\n\r\n") == 0);
+    TEST_ASSERT(res.status_code == 200U && res.body_len == 13U);
+    TEST_ASSERT(memcmp(body, "loopback-http", 13U) == 0);
+
+    (void)tcp_socket_close(server);
+
+    /* Subsequent lookup hits DNS cache without sending another UDP query. */
+    out_ip = 0U;
+    TEST_ASSERT(dns_resolver_lookup_polled(dns, "polled.zefite.test",
+                                           1000U, 200U, pump_loopback_only, &lo_dev,
+                                           &out_ip) == EOK);
+    TEST_ASSERT(out_ip == net_ipv4(127, 0, 0, 1));
+    TEST_ASSERT(dctx.queries_seen == 1U);
+
+    /* Dropped replies time out cleanly. */
+    dctx.drop_all = true;
+    TEST_ASSERT(dns_resolver_lookup_polled(dns, "timeout.zefite.test",
+                                           100U, 20U, pump_loopback_only, &lo_dev,
+                                           &out_ip) == -ETIMEDOUT);
+    TEST_ASSERT(dctx.queries_seen == 2U);
+
+    (void)udp_socket_close(dns_sock);
+}
+
 int main(void) {
     test_content_length_fragmented();
     test_chunked_response();
@@ -611,6 +785,7 @@ int main(void) {
     test_ipv4_loopback_get();
     test_ipv4_literal_and_resolved();
     test_ipv4_loopback_get_url();
+    test_dns_polled_and_http_get_url();
     printf("unit_tests_http_client: all tests passed\n");
     return 0;
 }

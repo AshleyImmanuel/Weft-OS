@@ -29,7 +29,7 @@ N16 and N17 required callers to pre-resolve every URL host into `remote_ip` befo
 |---|---:|---|
 | `cmake --build build/b02 --target unit_tests_http_client unit_tests_http unit_tests_net_wire_selftest -j8 && ctest --test-dir build/b02 -R "^unit_tests_(http|http_client|net_wire_selftest)$" --output-on-failure` | 0 | PASS (3/3, 1.09 s, zero warnings) |
 | `cmake --build build/kdef --target zefite_kernel zefite_efi -j8` | 0 | PASS (zero warnings; `zefite_kernel.bin` 14,074,944 B SHA-256 `a7cad3403836ab03eed3aa47e0dd84e5efcfead22e2048cdae7ca78d8d77e6b8`; `BOOTX64.EFI` 712,704 B SHA-256 `9c81eb1e9ac2fc0f0c2d19c2adadef2463175ad4e16c8552cccc05532703d8c8`) |
-| GitHub Actions CI (PR) | PENDING | Will run after push and PR creation |
+| GitHub Actions CI (PR #16 `2669e1e`) | 0 | PASS (all 14/14 checks green: `53337656751`, `53337656792`, `53337656763`, `53337656865`, `53337656785`, `53337656854`; merged to `main` as `6c4a916`) |
 
 ## Limits
 
