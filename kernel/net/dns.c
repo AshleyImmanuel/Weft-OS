@@ -500,34 +500,22 @@ static int dns_polled_rx_callback(udp_socket_t* sock,
     return wait->rc;
 }
 
-int dns_resolver_lookup_polled(dns_resolver_t* res,
-                               const char* hostname,
-                               uint32_t timeout_ms,
-                               uint32_t max_iters,
-                               dns_resolver_poll_fn poll_fn,
-                               void* poll_ctx,
-                               uint32_t* out_ip) {
-    if (!res || !hostname || !out_ip) {
-        return -EINVAL;
-    }
-
-    int rc = dns_cache_lookup(&res->cache, hostname, out_ip);
-    if (rc == EOK) {
-        return EOK;
-    }
-
+static int dns_polled_query_server(dns_resolver_t* res,
+                                   uint32_t server,
+                                   const char* hostname,
+                                   uint32_t timeout_ms,
+                                   uint32_t max_iters,
+                                   dns_resolver_poll_fn poll_fn,
+                                   void* poll_ctx,
+                                   uint32_t* out_ip,
+                                   uint32_t* out_ttl) {
     spinlock_acquire(&res->lock);
-    uint32_t server = res->primary_server ? res->primary_server : res->secondary_server;
     uint16_t xid = ++res->next_xid;
     spinlock_release(&res->lock);
 
-    if (server == 0U) {
-        return -ENETUNREACH;
-    }
-
     uint8_t qbuf[512];
     size_t qlen = 0U;
-    rc = dns_build_query(xid, hostname, DNS_TYPE_A, qbuf, sizeof(qbuf), &qlen);
+    int rc = dns_build_query(xid, hostname, DNS_TYPE_A, qbuf, sizeof(qbuf), &qlen);
     if (rc != EOK) {
         return rc;
     }
@@ -556,14 +544,12 @@ int dns_resolver_lookup_polled(dns_resolver_t* res,
         return rc;
     }
 
-    uint32_t eff_timeout = (timeout_ms > 0U) ? timeout_ms : DNS_DEFAULT_TIMEOUT_MS;
-    uint32_t eff_iters = (max_iters > 0U) ? max_iters : DNS_DEFAULT_MAX_ITERS;
-    uint64_t deadline = timer_get_uptime_ms() + eff_timeout;
+    uint64_t deadline = timer_get_uptime_ms() + timeout_ms;
     uint64_t last_send_ms = 0ULL;
     uint32_t iters_since_send = 0U;
     bool sent_once = false;
 
-    for (uint32_t iter = 0U; iter < eff_iters; iter++) {
+    for (uint32_t iter = 0U; iter < max_iters; iter++) {
         uint64_t now = timer_get_uptime_ms();
         if (now >= deadline || wait.seen) {
             break;
@@ -596,8 +582,75 @@ int dns_resolver_lookup_polled(dns_resolver_t* res,
         return -ENOENT;
     }
     *out_ip = wait.ip;
-    (void)dns_cache_insert(&res->cache, hostname, wait.ip, wait.ttl);
+    *out_ttl = wait.ttl;
     return EOK;
+}
+
+int dns_resolver_lookup_polled(dns_resolver_t* res,
+                               const char* hostname,
+                               uint32_t timeout_ms,
+                               uint32_t max_iters,
+                               dns_resolver_poll_fn poll_fn,
+                               void* poll_ctx,
+                               uint32_t* out_ip) {
+    if (!res || !hostname || !out_ip) {
+        return -EINVAL;
+    }
+
+    int rc = dns_cache_lookup(&res->cache, hostname, out_ip);
+    if (rc == EOK) {
+        return EOK;
+    }
+
+    spinlock_acquire(&res->lock);
+    uint32_t primary = res->primary_server;
+    uint32_t secondary = res->secondary_server;
+    spinlock_release(&res->lock);
+
+    uint32_t servers[2];
+    size_t server_count = 0U;
+    if (primary != 0U) {
+        servers[server_count++] = primary;
+    }
+    if (secondary != 0U && secondary != primary) {
+        servers[server_count++] = secondary;
+    }
+    if (server_count == 0U) {
+        return -ENETUNREACH;
+    }
+
+    uint32_t eff_timeout = (timeout_ms > 0U) ? timeout_ms : DNS_DEFAULT_TIMEOUT_MS;
+    uint32_t eff_iters = (max_iters > 0U) ? max_iters : DNS_DEFAULT_MAX_ITERS;
+    uint32_t per_timeout = eff_timeout / (uint32_t)server_count;
+    uint32_t per_iters = eff_iters / (uint32_t)server_count;
+    if (per_timeout == 0U) {
+        per_timeout = 1U;
+    }
+    if (per_iters == 0U) {
+        per_iters = 1U;
+    }
+
+    int last_rc = -ETIMEDOUT;
+    for (size_t i = 0U; i < server_count; i++) {
+        uint32_t ip = 0U;
+        uint32_t ttl = 0U;
+        rc = dns_polled_query_server(res, servers[i], hostname,
+                                     per_timeout, per_iters,
+                                     poll_fn, poll_ctx, &ip, &ttl);
+        if (rc == EOK) {
+            *out_ip = ip;
+            (void)dns_cache_insert(&res->cache, hostname, ip, ttl);
+            return EOK;
+        }
+        last_rc = rc;
+        /* Only fail over on timeout or transient server error (-EIO).
+         * Authoritative NXDOMAIN (-ENOENT) and validation errors stop now. */
+        if (rc != -ETIMEDOUT && rc != -EIO) {
+            return rc;
+        }
+    }
+
+    return last_rc;
 }
 
 dns_resolver_t* dns_get_default_resolver(void) {

@@ -605,12 +605,69 @@ static void test_ipv4_loopback_get_url(void) {
 }
 
 typedef struct mock_dns_server_ctx {
-    uint32_t queries_seen;
-    uint32_t answer_ip;
-    bool     send_bad_xid_first;
-    bool     send_wrong_port_first;
-    bool     drop_all;
+    net_device_t *lo_dev;
+    uint32_t      queries_seen;
+    uint32_t      server_ip;
+    uint32_t      answer_ip;
+    uint16_t      rcode;
+    bool          send_bad_xid_first;
+    bool          send_wrong_port_first;
+    bool          drop_all;
 } mock_dns_server_ctx_t;
+
+static int send_mock_udp_from(net_device_t *lo_dev,
+                              uint32_t src_ip,
+                              uint32_t dst_ip,
+                              uint16_t src_port,
+                              uint16_t dst_port,
+                              const void *payload,
+                              size_t len) {
+    if (!lo_dev) {
+        return udp_send(src_ip, dst_ip, src_port, dst_port, payload, len);
+    }
+    net_pkt_t udp_pkt;
+    int rc = udp_build_packet(&udp_pkt, src_ip, dst_ip, src_port, dst_port, payload, len);
+    if (rc != EOK) {
+        return rc;
+    }
+    net_pkt_t ip_pkt;
+    rc = ipv4_build_packet(&ip_pkt, src_ip, dst_ip, IP_PROTO_UDP, IPV4_DEFAULT_TTL,
+                           udp_pkt.data, udp_pkt.length);
+    if (rc != EOK) {
+        return rc;
+    }
+    net_pkt_t eth_pkt;
+    rc = eth_encapsulate(&eth_pkt, lo_dev->mac.addr, lo_dev->mac.addr,
+                         ETHERTYPE_IPV4, ip_pkt.data, ip_pkt.length);
+    if (rc != EOK) {
+        return rc;
+    }
+    return lo_dev->net_ops->transmit(lo_dev, eth_pkt.data, eth_pkt.length);
+}
+
+static int build_dns_rcode_reply(uint16_t xid,
+                                 uint16_t rcode,
+                                 const uint8_t *query,
+                                 size_t query_len,
+                                 uint8_t *out,
+                                 size_t out_cap,
+                                 size_t *out_len) {
+    if (query_len < sizeof(dns_header_t) || query_len > out_cap) {
+        return -EINVAL;
+    }
+    memcpy(out, query, query_len);
+    dns_header_t hdr;
+    memcpy(&hdr, out, sizeof(hdr));
+    hdr.id = net_htons(xid);
+    hdr.flags = net_htons((uint16_t)(DNS_FLAG_QR | DNS_FLAG_RD | DNS_FLAG_RA | (rcode & DNS_RCODE_MASK)));
+    hdr.qdcount = net_htons(1U);
+    hdr.ancount = 0U;
+    hdr.nscount = 0U;
+    hdr.arcount = 0U;
+    memcpy(out, &hdr, sizeof(hdr));
+    *out_len = query_len;
+    return EOK;
+}
 
 static int build_dns_a_reply(uint16_t xid,
                              const uint8_t *query,
@@ -664,24 +721,31 @@ static int mock_dns_rx_cb(udp_socket_t *sock,
     dns_header_t qhdr;
     memcpy(&qhdr, payload, sizeof(qhdr));
     uint16_t xid = net_ntohs(qhdr.id);
+    uint32_t reply_src = dctx->server_ip ? dctx->server_ip : net_ipv4(127, 0, 0, 1);
     uint8_t reply[256];
     size_t reply_len = 0U;
+
+    if (dctx->rcode != DNS_RCODE_OK) {
+        TEST_ASSERT(build_dns_rcode_reply(xid, dctx->rcode, payload, len,
+                                          reply, sizeof(reply), &reply_len) == EOK);
+        return send_mock_udp_from(dctx->lo_dev, reply_src, src_ip, DNS_PORT, src_port, reply, reply_len);
+    }
 
     if (dctx->send_wrong_port_first) {
         dctx->send_wrong_port_first = false;
         TEST_ASSERT(build_dns_a_reply(xid, payload, len, net_ipv4(10, 9, 9, 9),
                                       reply, sizeof(reply), &reply_len) == EOK);
-        (void)udp_send(net_ipv4(127, 0, 0, 1), src_ip, 5353U, src_port, reply, reply_len);
+        (void)send_mock_udp_from(dctx->lo_dev, reply_src, src_ip, 5353U, src_port, reply, reply_len);
     }
     if (dctx->send_bad_xid_first) {
         dctx->send_bad_xid_first = false;
         TEST_ASSERT(build_dns_a_reply((uint16_t)(xid ^ 0x1234U), payload, len,
                                       net_ipv4(10, 8, 8, 8), reply, sizeof(reply), &reply_len) == EOK);
-        (void)udp_send(net_ipv4(127, 0, 0, 1), src_ip, DNS_PORT, src_port, reply, reply_len);
+        (void)send_mock_udp_from(dctx->lo_dev, reply_src, src_ip, DNS_PORT, src_port, reply, reply_len);
     }
     TEST_ASSERT(build_dns_a_reply(xid, payload, len, dctx->answer_ip,
                                   reply, sizeof(reply), &reply_len) == EOK);
-    return udp_send(net_ipv4(127, 0, 0, 1), src_ip, DNS_PORT, src_port, reply, reply_len);
+    return send_mock_udp_from(dctx->lo_dev, reply_src, src_ip, DNS_PORT, src_port, reply, reply_len);
 }
 
 static void pump_loopback_only(void *vctx) {
@@ -777,6 +841,78 @@ static void test_dns_polled_and_http_get_url(void) {
     (void)udp_socket_close(dns_sock);
 }
 
+static void test_dns_secondary_failover(void) {
+    device_subsystem_init();
+    eth_registry_init(eth_get_default_registry());
+
+    net_device_t lo_dev;
+    TEST_ASSERT(loopback_init(&lo_dev) == EOK);
+    ipv4_init();
+    icmp_init();
+    udp_init();
+
+    dns_resolver_t *dns = dns_get_default_resolver();
+    dns_resolver_init(dns);
+    dns_resolver_set_servers(dns, net_ipv4(127, 0, 0, 1), net_ipv4(127, 0, 0, 2));
+
+    udp_socket_t *primary_sock = NULL;
+    udp_socket_t *secondary_sock = NULL;
+    TEST_ASSERT(udp_socket_create(&primary_sock) == EOK);
+    TEST_ASSERT(udp_socket_bind(primary_sock, net_ipv4(127, 0, 0, 1), DNS_PORT) == EOK);
+    TEST_ASSERT(udp_socket_create(&secondary_sock) == EOK);
+    TEST_ASSERT(udp_socket_bind(secondary_sock, net_ipv4(127, 0, 0, 2), DNS_PORT) == EOK);
+
+    mock_dns_server_ctx_t pctx;
+    mock_dns_server_ctx_t sctx;
+    memset(&pctx, 0, sizeof(pctx));
+    memset(&sctx, 0, sizeof(sctx));
+    pctx.lo_dev = &lo_dev;
+    sctx.lo_dev = &lo_dev;
+    pctx.server_ip = net_ipv4(127, 0, 0, 1);
+    sctx.server_ip = net_ipv4(127, 0, 0, 2);
+    sctx.answer_ip = net_ipv4(10, 0, 2, 77);
+    TEST_ASSERT(udp_socket_set_callback(primary_sock, mock_dns_rx_cb, &pctx) == EOK);
+    TEST_ASSERT(udp_socket_set_callback(secondary_sock, mock_dns_rx_cb, &sctx) == EOK);
+
+    /* 1. Primary timeout fails over to secondary and caches answer. */
+    pctx.drop_all = true;
+    uint32_t out_ip = 0U;
+    TEST_ASSERT(dns_resolver_lookup_polled(dns, "failover-to.zefite.test",
+                                           100U, 40U, pump_loopback_only, &lo_dev,
+                                           &out_ip) == EOK);
+    TEST_ASSERT(out_ip == net_ipv4(10, 0, 2, 77));
+    TEST_ASSERT(pctx.queries_seen == 1U && sctx.queries_seen == 1U);
+
+    /* 2. Primary SERVFAIL (-EIO) fails over to secondary. */
+    pctx.drop_all = false;
+    pctx.rcode = DNS_RCODE_SERVER_FAILURE;
+    out_ip = 0U;
+    TEST_ASSERT(dns_resolver_lookup_polled(dns, "failover-sf.zefite.test",
+                                           100U, 40U, pump_loopback_only, &lo_dev,
+                                           &out_ip) == EOK);
+    TEST_ASSERT(out_ip == net_ipv4(10, 0, 2, 77));
+    TEST_ASSERT(pctx.queries_seen == 2U && sctx.queries_seen == 2U);
+
+    /* 3. Authoritative NXDOMAIN (-ENOENT) stops without querying secondary. */
+    pctx.rcode = DNS_RCODE_NXDOMAIN;
+    TEST_ASSERT(dns_resolver_lookup_polled(dns, "nxdomain.zefite.test",
+                                           100U, 40U, pump_loopback_only, &lo_dev,
+                                           &out_ip) == -ENOENT);
+    TEST_ASSERT(pctx.queries_seen == 3U && sctx.queries_seen == 2U);
+
+    /* 4. Duplicate primary == secondary queries only once. */
+    dns_resolver_set_servers(dns, net_ipv4(127, 0, 0, 1), net_ipv4(127, 0, 0, 1));
+    pctx.drop_all = true;
+    pctx.rcode = DNS_RCODE_OK;
+    TEST_ASSERT(dns_resolver_lookup_polled(dns, "dedup.zefite.test",
+                                           100U, 40U, pump_loopback_only, &lo_dev,
+                                           &out_ip) == -ETIMEDOUT);
+    TEST_ASSERT(pctx.queries_seen == 4U && sctx.queries_seen == 2U);
+
+    (void)udp_socket_close(primary_sock);
+    (void)udp_socket_close(secondary_sock);
+}
+
 int main(void) {
     test_content_length_fragmented();
     test_chunked_response();
@@ -786,6 +922,7 @@ int main(void) {
     test_ipv4_literal_and_resolved();
     test_ipv4_loopback_get_url();
     test_dns_polled_and_http_get_url();
+    test_dns_secondary_failover();
     printf("unit_tests_http_client: all tests passed\n");
     return 0;
 }

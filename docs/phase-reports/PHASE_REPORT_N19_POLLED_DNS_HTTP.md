@@ -27,7 +27,7 @@ N18 wired `http_client_get_url` to `dns_resolver_lookup`, which called `socket_r
 |---|---:|---|
 | `cmake --build build/b02 --target unit_tests_http_client unit_tests_net_wire_selftest unit_tests_net_services -j8 && ctest --test-dir build/b02 -R "^unit_tests_(http_client|net_wire_selftest|net_services)$" --output-on-failure` | 0 | PASS (3/3, 0.79 s, zero warnings) |
 | `cmake --build build/kdef --target zefite_kernel zefite_efi -j8` | 0 | PASS (zero warnings; `zefite_kernel.bin` 14,079,040 B SHA-256 `602f4c89df2610df53b2f0b8a9fb651a7ec567335da076789d69debb9c993300`; `BOOTX64.EFI` 714,240 B SHA-256 `9e682e3da5df076e216630eefb178c1b8f7f0108a563ae0fbed3105bef820fb9`) |
-| GitHub Actions CI (PR) | PENDING | Will run after push and PR creation |
+| GitHub Actions CI (PR #17 `a4c5be1`) | 0 | PASS (all 14/14 checks green: `53340925450`, `53340925438`, `53340925437`, `53340925430`, `53340925519`, `53340925462`; merged to `main` as `cf0bc68`) |
 
 ## Limits
 
